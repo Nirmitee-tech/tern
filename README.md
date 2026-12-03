@@ -38,6 +38,24 @@ The first version of Tern was built on Electron (removed; see the git history). 
 | 300,000 lines printed at once | 613 MB after | 242 MB after | **118–123 MB after, 15–16%** |
 | App size | 266 MB | 266 MB | **22 MB** |
 
+### Compared with other terminals
+
+`node tests/compare.mjs <three folders>` runs the same work in each app: three terminals, each running Claude Code,
+in a 1512×949 window; then 1,000,000 lines printed at once and 50 lines a second, in the first terminal. Memory counts
+every process of the app but not the shells and programs in it. Measured 3 December 2026 on an M4 Pro, one run:
+
+| | Tern | Terminal (macOS) | Warp |
+| --- | --- | --- | --- |
+| Three Claude Code sessions, idle | **111 MB, 0%** | 167 MB, 0.1% | 623 MB, 1.6% |
+| 1,000,000 lines at once | **3.0 s** (108% while running), 131 MB after | 14.7 s (22%), 180 MB after | — |
+| 50 lines a second | **0.6%**, 114 MB | 10.2%, 257 MB | — |
+| Settled after the output tests | **118 MB** | 229 MB | — |
+
+Warp was measured as it was in use, not restarted: four Claude Code tabs, open for 11 hours, so its figure includes
+their history; its CPU is from the one 5-second slice in which its sessions were idle (3.9% while they worked).
+Terminal's three sessions are three stacked windows of the same size, since scripts cannot open its tabs without
+Accessibility permission.
+
 Why it is small:
 
 - One process, drawn on the GPU by [GPUI](https://www.gpui.rs) (the framework behind the Zed editor), with
