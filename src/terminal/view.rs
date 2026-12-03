@@ -19,6 +19,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::keys::{self, Mods};
+use super::mouse::{self, Wheel};
 use super::{GridSize, Session};
 use crate::settings::Settings;
 use crate::store::TerminalState;
@@ -460,14 +461,24 @@ impl TerminalView {
             return;
         }
         self.scroll_px -= lines as f32 * f32::from(l.line_h);
-        let mode = *s.term.lock().mode();
-        if mode.contains(TermMode::ALT_SCREEN) && mode.contains(TermMode::ALTERNATE_SCROLL) {
-            // Full-screen programs (less, vim) get arrow keys instead.
-            let key = if lines > 0 { "\x1bOA" } else { "\x1bOB" };
-            self.write(key.repeat(lines.unsigned_abs() as usize).into_bytes());
-        } else {
-            s.term.lock().scroll_display(Scroll::Delta(lines));
-            cx.notify();
+        let Some((point, _)) = self.grid_point(e.position) else { return };
+        let m = &e.modifiers;
+        let mods = Mods { ctrl: m.control, alt: m.alt, shift: m.shift, cmd: m.platform };
+        let action = {
+            let term = s.term.lock();
+            let row = (point.line.0 + term.grid().display_offset() as i32).max(0) as usize;
+            mouse::wheel(*term.mode(), lines, point.column.0, row, mods)
+        };
+        match action {
+            Wheel::Send(bytes) => {
+                if !bytes.is_empty() {
+                    self.write(bytes);
+                }
+            }
+            Wheel::Scrollback(n) => {
+                s.term.lock().scroll_display(Scroll::Delta(n));
+                cx.notify();
+            }
         }
     }
 

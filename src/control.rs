@@ -139,7 +139,7 @@ fn handle(req: &Value, testing: bool, cx: &mut App) -> Value {
     }
 }
 
-/// A real click (`mouse`: x, y, button "left"/"right", kind "click"/"move") or key press
+/// A real click (`mouse`: x, y, button "left"/"right", kind "click"/"move"/"scroll" with `lines`) or key press
 /// (`key`: "down", "enter", "escape"…), in logical window pixels.
 fn send_input(req: &Value, window: &mut Window, cx: &mut App) -> Value {
     let modifiers = Modifiers::default();
@@ -152,6 +152,13 @@ fn send_input(req: &Value, window: &mut Window, cx: &mut App) -> Value {
     let position = point(px(req["x"].as_f64().unwrap_or(0.) as f32), px(req["y"].as_f64().unwrap_or(0.) as f32));
     let button = if req["button"] == "right" { MouseButton::Right } else { MouseButton::Left };
     window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: None, modifiers }), cx);
+    if req["kind"] == "scroll" {
+        // Wheel notches: positive `lines` scrolls up (towards older output), as a mouse wheel does.
+        let lines = req["lines"].as_f64().unwrap_or(1.) as f32;
+        let delta = ScrollDelta::Lines(point(0., lines));
+        window.dispatch_event(PlatformInput::Scroll(ScrollEvent { position, delta, modifiers, ..Default::default() }), cx);
+        return json!({"ok": true});
+    }
     if req["kind"] != "move" {
         window.dispatch_event(PlatformInput::MouseDown(MouseDownEvent { button, position, modifiers, click_count: 1, first_mouse: false }), cx);
         window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent { button, position, modifiers, click_count: 1 }), cx);

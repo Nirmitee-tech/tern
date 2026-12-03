@@ -1,6 +1,7 @@
 //! A shell running in a pseudo-terminal, parsed by alacritty's terminal engine.
 
 pub mod keys;
+pub mod mouse;
 pub mod view;
 
 use std::borrow::Cow;
