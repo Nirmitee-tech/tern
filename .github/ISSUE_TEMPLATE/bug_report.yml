@@ -1,0 +1,36 @@
+name: Bug report
+description: Something in Tern doesn't work as it should.
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you saw, and what you expected instead. Screenshots or a short recording help a lot.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How to make it happen
+      placeholder: |
+        1. Open a terminal in a git repository
+        2. Run …
+        3. …
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Tern version
+      description: The commit you built from (`git rev-parse --short HEAD` in your Tern folder).
+  - type: input
+    id: macos
+    attributes:
+      label: macOS version and Mac
+      placeholder: macOS 15.2, MacBook Pro M3
+  - type: textarea
+    id: more
+    attributes:
+      label: Anything else
+      description: The shell, programs running in the terminal (Claude Code, vim, tmux…), or anything unusual about your setup.

@@ -2,8 +2,13 @@
 name = "tern"
 version = "0.2.0"
 edition = "2024"
-description = "A small terminal workspace: terminals with saved folders, a file browser, git status and an editor."
+description = "Replace your IDE with your terminal: terminals with saved folders, file search, an editor and git history in one small native app."
 license = "MIT"
+authors = ["Gulshan Prajapati"]
+repository = "https://github.com/gulshanAI/tern"
+readme = "README.md"
+keywords = ["terminal", "ide", "git", "gpui", "developer-tools"]
+categories = ["command-line-utilities", "development-tools"]
 
 [dependencies]
 # The same crate gpui-kit uses, named `gpui` so derive macros resolve.

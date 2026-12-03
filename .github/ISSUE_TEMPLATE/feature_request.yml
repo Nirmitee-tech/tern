@@ -1,0 +1,21 @@
+name: Feature idea
+description: Something you still open your IDE for, that Tern could do.
+labels: [idea]
+body:
+  - type: textarea
+    id: task
+    attributes:
+      label: What are you trying to do?
+      description: The task you leave Tern for today, and how often it happens.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: How could Tern help?
+      description: What you'd like to see. Tern keeps few features and stays light, so the simplest way to do the job wins.
+  - type: textarea
+    id: elsewhere
+    attributes:
+      label: How other tools do it
+      description: Optional. How VS Code, Warp or another tool handles this, and what you like or dislike about it.

@@ -17,28 +17,27 @@ Scope rule: few features. A new feature has to serve one of the four above.
 
 ## Timeline (all on 2026-12-03)
 
-1. **Reverse-engineering Warp was dropped.** The starting idea was to reverse engineer Warp using two
-   reverse-engineering link lists (morluto/rea, awesome-reverse-engineer-anything). Warp is closed source and much
-   larger than the four features needed, so Tern was written from scratch instead.
-2. **Electron version** (commit `69b6192`). Electron with xterm.js and node-pty for terminals, Monaco for files,
+1. **Written from scratch.** Warp was the reference point for a modern terminal, but it does far more than the four
+   features needed, so Tern started from an empty folder with only those.
+2. **Electron version** (commit `305ef3f`). Electron with xterm.js and node-pty for terminals, Monaco for files,
    bundled by esbuild, Playwright for end-to-end tests. It worked but idled at 484 MB in 4 processes.
 3. **Electron optimised.** Down to 147 MB idle and 1.0% CPU, still 4 processes and a 266 MB app.
-4. **Native rewrite in Rust.** Asked for "native or Rust" with Windows support later. Chosen stack: GPUI (the
+4. **Native rewrite in Rust.** To cut memory and CPU further, with Windows support possible later. Chosen stack: GPUI (the
    framework behind the Zed editor) through GPUI Kit 0.12 and gpui-component, with alacritty_terminal 0.26 as the
    terminal engine. Result: 1 process, about 85 MB idle, 0–0.5% CPU, a 22–23 MB app.
 5. **Terminal menu, colours and groups.** A ⋯ button and right-click menu on each terminal (Rename, Copy path,
    Show in Finder, Colour, group options, Close). Named groups plus a one-click "group this project's terminals".
-6. **Electron removed** (commit `604504c`). The Rust app moved to the repository root.
+6. **Electron removed** (commit `80e5cb5`). The Rust app moved to the repository root.
 7. **Duplicate in Spotlight fixed.** The bundle script now builds into `target/app.noindex/`, which Spotlight
    skips, and `--install` copies the app into /Applications.
 8. **Mouse wheel in Claude Code fixed** (details under Problems fixed).
-9. **File browser: search, new files and folders, drag to terminal.** Asked for so files can be found and created
+9. **File browser: search, new files and folders, drag to terminal.** So files can be found and created
    without an editor, and dragged straight into Claude Code running in a terminal.
-10. **Git: list or tree view, commit history with a graph, a branch switcher.** Asked for to match what VS Code
+10. **Git: list or tree view, commit history with a graph, a branch switcher.** To match what VS Code
     shows: changed files by folder, every commit and branch, and switching branches from the top right.
 11. **Compared with Warp and Terminal** (`tests/compare.mjs`): with three Claude Code sessions Tern used 111 MB,
-    Terminal 167 MB and the user's running Warp 623 MB; Tern printed a million lines about 5× faster than Terminal
-    and used 0.6% CPU for steady output against Terminal's 10.2%. Warp was left running at the user's request.
+    Terminal 167 MB and a Warp already in use 623 MB; Tern printed a million lines about 5× faster than Terminal
+    and used 0.6% CPU for steady output against Terminal's 10.2%. Warp was measured as it was, not restarted.
 
 ## Decisions and why
 
