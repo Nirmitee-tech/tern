@@ -161,9 +161,33 @@ fn split_position(token: &str) -> (String, Option<u32>, Option<u32>) {
     }
 }
 
+/// Paths as a shell (or Claude Code) reads them when they are dropped on a terminal: each one with a
+/// backslash before characters the shell would treat specially, as Terminal.app does, separated by spaces
+/// and followed by a space.
+pub fn drop_text(paths: &[PathBuf]) -> String {
+    let mut out = String::new();
+    for p in paths {
+        for ch in p.to_string_lossy().chars() {
+            if !(ch.is_alphanumeric() || "/._-+,@%:=".contains(ch)) {
+                out.push('\\');
+            }
+            out.push(ch);
+        }
+        out.push(' ');
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dropped_paths_are_escaped_for_the_shell() {
+        let paths = [PathBuf::from("/Users/me/Screen Shot (2).png"), PathBuf::from("/tmp/it's&$x;~/café.rs")];
+        assert_eq!(drop_text(&paths), "/Users/me/Screen\\ Shot\\ \\(2\\).png /tmp/it\\'s\\&\\$x\\;\\~/café.rs ");
+        assert_eq!(drop_text(&[PathBuf::from("/a/b-c_d.e")]), "/a/b-c_d.e ");
+    }
 
     fn home() -> PathBuf {
         PathBuf::from("/Users/me")

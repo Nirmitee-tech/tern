@@ -56,12 +56,12 @@ pub struct WorkspaceView {
 
 impl WorkspaceView {
     pub fn new(ws: Workspace, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let explorer = cx.new(|_| Explorer::new());
+        let explorer = cx.new(|cx| Explorer::new(window, cx));
         let git = cx.new(|_| GitPanel::new());
         let editor = cx.new(EditorArea::new);
         let mut subs = vec![
             cx.subscribe(&explorer, |this, _, e: &ExplorerEvent, cx| match e {
-                ExplorerEvent::OpenFile(p) => this.open_file(p.clone(), None, cx),
+                ExplorerEvent::OpenFile(p, line) => this.open_file(p.clone(), line.map(|l| (l, 1)), cx),
                 ExplorerEvent::NewTerminal(dir) => this.new_terminal_at(dir.clone(), cx),
             }),
             cx.subscribe(&git, |this, _, e: &GitPanelEvent, cx| match e {
@@ -683,6 +683,23 @@ impl WorkspaceView {
                     }
                     None => serde_json::json!({"error": "no such changed file"}),
                 }
+            }
+            "explorer" => {
+                // The file browser: "search" (text), "new_file" / "new_folder" (dir, default the root), "name" (text).
+                let text = req["text"].as_str().unwrap_or("").to_string();
+                let dir = req["dir"].as_str().map(PathBuf::from);
+                let op = req["op"].as_str().unwrap_or("").to_string();
+                self.explorer.update(cx, |ex, cx| match op.as_str() {
+                    "search" => ex.set_search_text(&text, window, cx),
+                    "new_file" | "new_folder" => {
+                        if let Some(dir) = dir.or_else(|| ex.root()) {
+                            ex.start_create(dir, op == "new_folder", window, cx);
+                        }
+                    }
+                    "name" => ex.set_create_name(&text, window, cx),
+                    _ => {}
+                });
+                ok
             }
             "action" => {
                 // Handlers are called directly: GPUI routes dispatched actions through the last

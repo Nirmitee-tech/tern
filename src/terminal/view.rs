@@ -21,6 +21,7 @@ use gpui_kit::*;
 use super::keys::{self, Mods};
 use super::mouse::{self, Wheel};
 use super::{GridSize, Session};
+use crate::explorer::DraggedPath;
 use crate::settings::Settings;
 use crate::store::TerminalState;
 use crate::theme::{self, c, ca};
@@ -368,6 +369,17 @@ impl TerminalView {
         let bracketed = session.term.lock().mode().contains(TermMode::BRACKETED_PASTE);
         session.term.lock().scroll_display(Scroll::Bottom);
         self.write(keys::paste_bytes(&text, bracketed));
+    }
+
+    /// Files dropped from the file browser or Finder: their paths are typed at the prompt (as a paste, so
+    /// Claude Code attaches dropped images), and the terminal takes focus.
+    fn drop_paths(&mut self, dropped: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = &self.session else { return };
+        let bracketed = session.term.lock().mode().contains(TermMode::BRACKETED_PASTE);
+        session.term.lock().scroll_display(Scroll::Bottom);
+        self.write(keys::paste_bytes(&paths::drop_text(dropped), bracketed));
+        window.focus(&self.focus, cx);
+        cx.notify();
     }
 
     fn select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
@@ -809,6 +821,10 @@ impl Render for TerminalView {
             .on_mouse_move(cx.listener(Self::mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_scroll(cx.listener(Self::scroll))
+            .drag_over::<DraggedPath>(|s, _, _, _| s.bg(c(theme::HOVER)))
+            .drag_over::<ExternalPaths>(|s, _, _, _| s.bg(c(theme::HOVER)))
+            .on_drop(cx.listener(|this, p: &DraggedPath, window, cx| this.drop_paths(&[p.0.clone()], window, cx)))
+            .on_drop(cx.listener(|this, p: &ExternalPaths, window, cx| this.drop_paths(p.paths(), window, cx)))
             .child(body)
     }
 }

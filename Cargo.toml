@@ -32,6 +32,9 @@ serde_json = "1"
 anyhow = "1"
 dirs = "6"
 libc = "0.2"
+# File search: .gitignore-aware walking (already used by gpui-component's build) and fast byte search.
+ignore = "0.4"
+memchr = "2"
 futures = "0.3"
 schemars = "1"
 image = { version = "0.25", default-features = false, features = ["png"], optional = true }

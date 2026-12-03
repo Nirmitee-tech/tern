@@ -102,7 +102,7 @@ fn handle(req: &Value, testing: bool, cx: &mut App) -> Value {
             let handle = cx.global::<AppState>().windows.iter().find(|(_, id)| id.is_none()).map(|(h, _)| *h);
             let path = req["path"].as_str().unwrap_or("/tmp/tern.png").to_string();
             match handle {
-                Some(h) => h.update(cx, |_, window, _| screenshot(window, &path)).unwrap_or(json!({"error": "window closed"})),
+                Some(h) => h.update(cx, |_, window, cx| screenshot(window, &path, cx)).unwrap_or(json!({"error": "window closed"})),
                 None => json!({"error": "no welcome window"}),
             }
         }
@@ -116,12 +116,12 @@ fn handle(req: &Value, testing: bool, cx: &mut App) -> Value {
             let req = req.clone();
             handle.update(cx, |_, window, cx| send_input(&req, window, cx)).unwrap_or(json!({"error": "window closed"}))
         }
-        "type" | "action" | "editor_set" | "git_open" | "screenshot" | "tab" => {
+        "type" | "action" | "editor_set" | "git_open" | "screenshot" | "tab" | "explorer" => {
             let Some((handle, view)) = target else { return json!({"error": "no workspace window"}) };
             let req = req.clone();
             handle
                 .update(cx, |_, window, cx| match cmd {
-                    "screenshot" => screenshot(window, req["path"].as_str().unwrap_or("/tmp/tern.png")),
+                    "screenshot" => screenshot(window, req["path"].as_str().unwrap_or("/tmp/tern.png"), cx),
                     _ => view.update(cx, |v, cx| v.test_command(&req, window, cx)).unwrap_or(json!({"error": "gone"})),
                 })
                 .unwrap_or(json!({"error": "window closed"}))
@@ -139,9 +139,10 @@ fn handle(req: &Value, testing: bool, cx: &mut App) -> Value {
     }
 }
 
-/// A real click (`mouse`: x, y, button "left"/"right", kind "click"/"move"/"scroll" with `lines`) or key press
+/// A real click (`mouse`: x, y, button "left"/"right", kind "click"/"move"/"scroll" with `lines`/"drag" to `to_x`, `to_y`/"file_drop" of `paths`) or key press
 /// (`key`: "down", "enter", "escape"…), in logical window pixels.
 fn send_input(req: &Value, window: &mut Window, cx: &mut App) -> Value {
+    draw_now(window, cx);
     let modifiers = Modifiers::default();
     if req["cmd"] == "key" {
         let key = req["key"].as_str().unwrap_or("").to_string();
@@ -152,6 +153,26 @@ fn send_input(req: &Value, window: &mut Window, cx: &mut App) -> Value {
     let position = point(px(req["x"].as_f64().unwrap_or(0.) as f32), px(req["y"].as_f64().unwrap_or(0.) as f32));
     let button = if req["button"] == "right" { MouseButton::Right } else { MouseButton::Left };
     window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: None, modifiers }), cx);
+    if req["kind"] == "drag" {
+        // Press at x, y, move in steps with the button held, release at to_x, to_y.
+        let to = point(px(req["to_x"].as_f64().unwrap_or(0.) as f32), px(req["to_y"].as_f64().unwrap_or(0.) as f32));
+        window.dispatch_event(PlatformInput::MouseDown(MouseDownEvent { button, position, modifiers, click_count: 1, first_mouse: false }), cx);
+        for i in 1..=8 {
+            let p = position + (to - position) * (i as f32 / 8.);
+            window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position: p, pressed_button: Some(button), modifiers }), cx);
+        }
+        window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent { button, position: to, modifiers, click_count: 1 }), cx);
+        return json!({"ok": true});
+    }
+    if req["kind"] == "file_drop" {
+        // Files dragged in from another app (Finder) and dropped at x, y.
+        let paths: Vec<std::path::PathBuf> = req["paths"].as_array().into_iter().flatten().filter_map(|p| p.as_str().map(Into::into)).collect();
+        let paths = ExternalPaths(paths.into_iter().collect());
+        window.dispatch_event(PlatformInput::FileDrop(FileDropEvent::Entered { position, paths }), cx);
+        window.dispatch_event(PlatformInput::FileDrop(FileDropEvent::Pending { position }), cx);
+        window.dispatch_event(PlatformInput::FileDrop(FileDropEvent::Submit { position }), cx);
+        return json!({"ok": true});
+    }
     if req["kind"] == "scroll" {
         // Wheel notches: positive `lines` scrolls up (towards older output), as a mouse wheel does.
         let lines = req["lines"].as_f64().unwrap_or(1.) as f32;
@@ -166,8 +187,15 @@ fn send_input(req: &Value, window: &mut Window, cx: &mut App) -> Value {
     json!({"ok": true})
 }
 
+/// Draws the window's current state now. Pointer hit-testing, key routing and screenshots all use the
+/// last drawn frame, and a test window behind other windows may not have drawn the latest changes yet.
+fn draw_now(window: &mut Window, cx: &mut App) {
+    window.draw(cx).clear(cx);
+}
+
 #[cfg(feature = "test-support")]
-fn screenshot(window: &mut Window, path: &str) -> Value {
+fn screenshot(window: &mut Window, path: &str, cx: &mut App) -> Value {
+    draw_now(window, cx);
     match window.render_to_image() {
         Ok(img) => match img.save(path) {
             Ok(()) => json!({"ok": true, "path": path}),
@@ -178,6 +206,6 @@ fn screenshot(window: &mut Window, path: &str) -> Value {
 }
 
 #[cfg(not(feature = "test-support"))]
-fn screenshot(_: &mut Window, _: &str) -> Value {
+fn screenshot(_: &mut Window, _: &str, _: &mut App) -> Value {
     json!({"error": "build with --features test-support for screenshots"})
 }

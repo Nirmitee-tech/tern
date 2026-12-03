@@ -1,23 +1,56 @@
-//! Folder tree for the active terminal's project. Folders are read in the background when opened;
-//! only the rows on screen are built.
+//! Folder tree for the active terminal's project, with a search box (file names and text in files),
+//! new files and folders, and rows that can be dragged onto a terminal to type their path. Folders are
+//! read in the background when opened; only the rows on screen are built.
 
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
+use gpui_kit::component::Sizable;
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::paths;
+use crate::search::{self, Found};
 use crate::theme::{self, c};
 use crate::ui::{self, icon_button};
 
 const ROW_H: f32 = 25.;
 const HIDDEN: [&str; 2] = [".git", ".DS_Store"];
 const MAX_ENTRIES: usize = 5_000;
+/// Wait this long after the last keystroke before searching.
+const SEARCH_DELAY: Duration = Duration::from_millis(150);
 
 pub enum ExplorerEvent {
-    OpenFile(PathBuf),
+    /// Open a file, at a 1-based line when given.
+    OpenFile(PathBuf, Option<u32>),
     NewTerminal(PathBuf),
+}
+
+/// A file or folder dragged out of the tree. Dropped on a terminal, it types the path.
+pub struct DraggedPath(pub PathBuf);
+
+/// What follows the pointer while a row is dragged.
+struct DragLabel(String);
+
+impl Render for DragLabel {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(px(8.))
+            .py(px(3.))
+            .rounded(px(5.))
+            .bg(c(theme::RAISED))
+            .border_1()
+            .border_color(c(theme::LINE_STRONG))
+            .text_size(px(12.))
+            .text_color(c(theme::TEXT))
+            .child(self.0.clone())
+    }
 }
 
 #[derive(Clone)]
@@ -31,6 +64,25 @@ struct Entry {
 enum Row {
     Item { entry: Entry, depth: usize },
     Note { text: String, depth: usize },
+    /// The name box for a new file or folder.
+    Create { depth: usize },
+}
+
+/// One row of search results.
+enum Hit {
+    Heading(String),
+    File { path: PathBuf, name: String, dir: String },
+    Line { path: PathBuf, line: u32, text: String, hit: Range<usize> },
+    Note(String),
+}
+
+/// A new file or folder whose name is being typed.
+struct Creating {
+    dir: PathBuf,
+    is_dir: bool,
+    input: Entity<InputState>,
+    error: Option<String>,
+    _sub: Subscription,
 }
 
 pub struct Explorer {
@@ -41,6 +93,14 @@ pub struct Explorer {
     active_file: Option<PathBuf>,
     scroll: UniformListScrollHandle,
     loading: bool,
+    search_input: Entity<InputState>,
+    query: String,
+    hits: Vec<Hit>,
+    searching: bool,
+    search_task: Option<Task<()>>,
+    cancel: Arc<AtomicBool>,
+    creating: Option<Creating>,
+    _subs: Vec<Subscription>,
 }
 
 impl EventEmitter<ExplorerEvent> for Explorer {}
@@ -98,8 +158,36 @@ fn read_dir(dir: &Path) -> Result<Vec<Entry>, String> {
     Ok(out)
 }
 
+/// Creates `name` inside `dir`: a folder, or an empty file. `name` may contain folders ("src/new.rs");
+/// missing ones are made too. Returns the new path, or a message to show.
+fn create_entry(dir: &Path, name: &str, is_dir: bool) -> Result<PathBuf, String> {
+    let rel = Path::new(name);
+    if rel.is_absolute() || rel.components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
+        return Err("Use a name inside this folder.".into());
+    }
+    let path = dir.join(rel);
+    if path.symlink_metadata().is_ok() {
+        return Err(format!("“{name}” already exists."));
+    }
+    let made = if is_dir {
+        std::fs::create_dir_all(&path)
+    } else {
+        path.parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|_| std::fs::OpenOptions::new().write(true).create_new(true).open(&path).map(|_| ()))
+    };
+    made.map(|_| path).map_err(|e| format!("Couldn't create it: {e}."))
+}
+
 impl Explorer {
-    pub fn new() -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("Search files").clean_on_escape());
+        let sub = cx.subscribe_in(&search_input, window, |this, input, e: &InputEvent, _, cx| {
+            if matches!(e, InputEvent::Change) {
+                let query = input.read(cx).value().to_string();
+                this.set_query(query, cx);
+            }
+        });
         Explorer {
             root: None,
             expanded: HashSet::new(),
@@ -108,7 +196,19 @@ impl Explorer {
             active_file: None,
             scroll: UniformListScrollHandle::new(),
             loading: false,
+            search_input,
+            query: String::new(),
+            hits: vec![],
+            searching: false,
+            search_task: None,
+            cancel: Arc::new(AtomicBool::new(false)),
+            creating: None,
+            _subs: vec![sub],
         }
+    }
+
+    pub fn root(&self) -> Option<PathBuf> {
+        self.root.clone()
     }
 
     pub fn set_root(&mut self, root: PathBuf, cx: &mut Context<Self>) {
@@ -118,11 +218,31 @@ impl Explorer {
         self.root = Some(root);
         self.cache.clear();
         self.rows.clear();
+        self.creating = None;
         self.refresh(cx);
     }
 
+    /// Tree rows, or search results while searching (for tests).
     pub fn row_names(&self) -> Vec<String> {
-        self.rows.iter().filter_map(|r| match r { Row::Item { entry, depth } => Some(format!("{}{}", "  ".repeat(*depth), entry.name)), _ => None }).collect()
+        if !self.query.is_empty() {
+            return self
+                .hits
+                .iter()
+                .map(|h| match h {
+                    Hit::Heading(t) | Hit::Note(t) => format!("# {t}"),
+                    Hit::File { name, dir, .. } => format!("{dir}/{name}"),
+                    Hit::Line { line, text, .. } => format!("  {line}: {text}"),
+                })
+                .collect();
+        }
+        self.rows
+            .iter()
+            .filter_map(|r| match r {
+                Row::Item { entry, depth } => Some(format!("{}{}", "  ".repeat(*depth), entry.name)),
+                Row::Create { depth } => Some(format!("{}[new]", "  ".repeat(*depth))),
+                Row::Note { .. } => None,
+            })
+            .collect()
     }
 
     pub fn set_active_file(&mut self, path: Option<PathBuf>, cx: &mut Context<Self>) {
@@ -132,12 +252,16 @@ impl Explorer {
         }
     }
 
-    /// Re-read the root and every open folder in the background, keeping what is open.
+    /// Re-read the root and every open folder in the background, keeping what is open. A search
+    /// in progress runs again.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         let Some(root) = self.root.clone() else { return };
         let mut dirs = vec![root.clone()];
         dirs.extend(self.expanded.iter().filter(|p| p.starts_with(&root)).cloned());
         self.load(dirs, true, cx);
+        if !self.query.is_empty() {
+            self.run_search(cx);
+        }
     }
 
     fn load(&mut self, dirs: Vec<PathBuf>, replace: bool, cx: &mut Context<Self>) {
@@ -164,13 +288,23 @@ impl Explorer {
             self.walk(root, 0, &mut rows);
         }
         self.rows = rows;
+        if let Some(ix) = self.rows.iter().position(|r| matches!(r, Row::Create { .. })) {
+            self.scroll.scroll_to_item(ix, ScrollStrategy::Center);
+        }
     }
 
     fn walk(&self, dir: &Path, depth: usize, rows: &mut Vec<Row>) {
+        let creating_here = self.creating.as_ref().filter(|c| c.dir == dir);
+        if let Some(c) = creating_here {
+            rows.push(Row::Create { depth });
+            if let Some(e) = &c.error {
+                rows.push(Row::Note { text: e.clone(), depth });
+            }
+        }
         match self.cache.get(dir) {
             None => {}
             Some(Err(e)) => rows.push(Row::Note { text: e.clone(), depth }),
-            Some(Ok(entries)) if entries.is_empty() && depth == 0 => {
+            Some(Ok(entries)) if entries.is_empty() && depth == 0 && creating_here.is_none() => {
                 rows.push(Row::Note { text: "This folder is empty.".into(), depth })
             }
             Some(Ok(entries)) => {
@@ -201,7 +335,7 @@ impl Explorer {
             self.rebuild();
             cx.notify();
         } else {
-            cx.emit(ExplorerEvent::OpenFile(entry.path));
+            cx.emit(ExplorerEvent::OpenFile(entry.path, None));
         }
     }
 
@@ -213,20 +347,185 @@ impl Explorer {
         cx.notify();
     }
 
+    // ---------- search ----------
+
+    fn set_query(&mut self, query: String, cx: &mut Context<Self>) {
+        if query == self.query {
+            return;
+        }
+        self.query = query;
+        self.run_search(cx);
+    }
+
+    /// Searches for the current query after a short pause; a newer query cancels an older search.
+    fn run_search(&mut self, cx: &mut Context<Self>) {
+        self.cancel.store(true, Ordering::Relaxed);
+        self.search_task = None;
+        let query = self.query.trim().to_string();
+        let Some(root) = self.root.clone().filter(|_| !query.is_empty()) else {
+            self.hits.clear();
+            self.searching = false;
+            cx.notify();
+            return;
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.cancel = cancel.clone();
+        self.searching = true;
+        cx.notify();
+        self.search_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SEARCH_DELAY).await;
+            let found = cx.background_spawn(async move { search::search(&root, &query, &cancel) }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.show_found(found);
+                this.searching = false;
+                cx.notify();
+            });
+        }));
+    }
+
+    fn show_found(&mut self, found: Found) {
+        let root = self.root.clone().unwrap_or_default();
+        let rel_dir = |p: &Path| p.parent().and_then(|d| d.strip_prefix(&root).ok()).map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
+        let file = |p: &Path| Hit::File { path: p.to_path_buf(), name: paths::file_name(p), dir: rel_dir(p) };
+        let mut hits = vec![];
+        if found.files.is_empty() && found.lines.is_empty() {
+            hits.push(Hit::Note("No results.".into()));
+        }
+        if !found.files.is_empty() {
+            hits.push(Hit::Heading(count(found.files.len(), "file name", "file names")));
+            hits.extend(found.files.iter().map(|p| file(p)));
+        }
+        if !found.lines.is_empty() {
+            let files = found.lines.iter().map(|h| &h.path).collect::<HashSet<_>>().len();
+            hits.push(Hit::Heading(format!("{} in {}", count(found.lines.len(), "line", "lines"), count(files, "file", "files"))));
+            let mut last: Option<&Path> = None;
+            for h in &found.lines {
+                if last != Some(h.path.as_path()) {
+                    hits.push(file(&h.path));
+                    last = Some(&h.path);
+                }
+                hits.push(Hit::Line { path: h.path.clone(), line: h.line, text: h.text.clone(), hit: h.hit.clone() });
+            }
+        }
+        if found.truncated {
+            hits.push(Hit::Note(format!("Showing {} of the matching lines. Type more to narrow it down.", search::MAX_LINES)));
+        }
+        self.hits = hits;
+    }
+
+    /// Types `text` into the search box (for tests).
+    pub fn set_search_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.search_input.update(cx, |s, cx| s.set_value(text.to_string(), window, cx));
+        self.set_query(text.to_string(), cx);
+    }
+
+    // ---------- new files and folders ----------
+
+    /// Shows a name box for a new file or folder at the top of `dir` (opening it in the tree).
+    pub fn start_create(&mut self, dir: PathBuf, is_dir: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.query.is_empty() {
+            self.search_input.update(cx, |s, cx| s.clean(window, cx));
+        }
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(if is_dir { "Folder name" } else { "File name" }));
+        input.update(cx, |s, cx| s.focus(window, cx));
+        let sub = cx.subscribe_in(&input, window, |this, _, e: &InputEvent, _, cx| match e {
+            InputEvent::PressEnter { .. } => this.finish_create(true, cx),
+            InputEvent::Blur => this.finish_create(false, cx),
+            InputEvent::Change => {
+                if let Some(c) = this.creating.as_mut().filter(|c| c.error.is_some()) {
+                    c.error = None;
+                    this.rebuild();
+                    cx.notify();
+                }
+            }
+            _ => {}
+        });
+        self.creating = Some(Creating { dir: dir.clone(), is_dir, input, error: None, _sub: sub });
+        if self.root.as_ref() != Some(&dir) {
+            self.expanded.insert(dir.clone());
+        }
+        if self.cache.contains_key(&dir) {
+            self.rebuild();
+            cx.notify();
+        } else {
+            self.load(vec![dir], false, cx);
+        }
+    }
+
+    /// Enter creates the file or folder (or shows why not). Leaving the box creates it when the
+    /// name works and otherwise drops it.
+    fn finish_create(&mut self, enter: bool, cx: &mut Context<Self>) {
+        let Some(c) = self.creating.as_mut() else { return };
+        let name = c.input.read(cx).value().trim().to_string();
+        let result = if name.is_empty() { Err(String::new()) } else { create_entry(&c.dir, &name, c.is_dir) };
+        match result {
+            Err(msg) if enter && !msg.is_empty() => c.error = Some(msg),
+            Err(_) => self.creating = None,
+            Ok(path) => {
+                let (dir, is_dir) = (c.dir.clone(), c.is_dir);
+                self.creating = None;
+                // Open every folder between the parent and the new item, then read them again.
+                let mut dirs = vec![dir.clone()];
+                let mut d = path.parent();
+                while let Some(p) = d.filter(|p| p.starts_with(&dir) && *p != dir) {
+                    self.expanded.insert(p.to_path_buf());
+                    dirs.push(p.to_path_buf());
+                    d = p.parent();
+                }
+                self.load(dirs, false, cx);
+                if !is_dir {
+                    cx.emit(ExplorerEvent::OpenFile(path, None));
+                }
+            }
+        }
+        self.rebuild();
+        cx.notify();
+    }
+
+    fn cancel_create(&mut self, cx: &mut Context<Self>) {
+        if self.creating.take().is_some() {
+            self.rebuild();
+            cx.notify();
+        }
+    }
+
+    /// Names the item being created (for tests).
+    pub fn set_create_name(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(c) = &self.creating {
+            c.input.update(cx, |s, cx| s.set_value(name.to_string(), window, cx));
+        }
+    }
+
+    // ---------- rows ----------
+
     fn render_rows(&mut self, range: std::ops::Range<usize>, _: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let me = cx.weak_entity();
         range
             .filter_map(|ix| {
                 let row = self.rows.get(ix)?;
                 Some(match row {
-                    Row::Note { text, depth } => div()
-                        .h(px(ROW_H))
-                        .pl(px(24. + *depth as f32 * 14.))
-                        .flex()
-                        .items_center()
-                        .text_size(px(12.))
-                        .text_color(c(theme::FAINT))
-                        .child(text.clone())
-                        .into_any_element(),
+                    Row::Note { text, depth } => note(text.clone(), *depth),
+                    Row::Create { depth } => {
+                        let new = self.creating.as_ref()?;
+                        div()
+                            .id(("tree-new", ix))
+                            .h(px(ROW_H))
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .gap(px(5.))
+                            .pl(px(10. + *depth as f32 * 14.))
+                            .pr(px(8.))
+                            .capture_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
+                                if e.keystroke.key == "escape" {
+                                    this.cancel_create(cx);
+                                    cx.stop_propagation();
+                                }
+                            }))
+                            .child(div().text_color(c(theme::FAINT)).child(ui::icon(if new.is_dir { "icons/folder.svg" } else { "icons/file.svg" }, 13.)))
+                            .child(div().flex_1().min_w_0().child(Input::new(&new.input).small()))
+                            .into_any_element()
+                    }
                     Row::Item { entry, depth } => {
                         let open = entry.is_dir && self.expanded.contains(&entry.path);
                         let active = self.active_file.as_ref() == Some(&entry.path);
@@ -241,6 +540,10 @@ impl Explorer {
                         } else {
                             c(theme::TEXT)
                         };
+                        let name = entry.name.clone();
+                        // New items from the menu go in this folder, or next to this file.
+                        let target = if entry.is_dir { entry.path.clone() } else { entry.path.parent().map(Path::to_path_buf).unwrap_or_default() };
+                        let me = me.clone();
                         div()
                             .id(("tree-row", ix))
                             .group("tree-row")
@@ -254,6 +557,17 @@ impl Explorer {
                             .when(active, |d| d.bg(c(theme::RAISED)))
                             .when(!active, |d| d.hover(|s| s.bg(c(theme::HOVER))))
                             .on_click(cx.listener(move |this, _, _, cx| this.click(ix, cx)))
+                            .on_drag(DraggedPath(entry.path.clone()), move |_, _, _, cx| cx.new(|_| DragLabel(name.clone())))
+                            .context_menu(move |menu, _, _| {
+                                let (me2, target2) = (me.clone(), target.clone());
+                                let (me, target) = (me.clone(), target.clone());
+                                menu.item(PopupMenuItem::new("New file…").on_click(move |_, window, cx| {
+                                    let _ = me.update(cx, |this, cx| this.start_create(target.clone(), false, window, cx));
+                                }))
+                                .item(PopupMenuItem::new("New folder…").on_click(move |_, window, cx| {
+                                    let _ = me2.update(cx, |this, cx| this.start_create(target2.clone(), true, window, cx));
+                                }))
+                            })
                             .child(
                                 div().w(px(16.)).flex().justify_center().text_color(c(theme::FAINT)).when(entry.is_dir, |d| {
                                     d.child(ui::icon(if open { "icons/chevron-down.svg" } else { "icons/chevron-right.svg" }, 12.))
@@ -278,6 +592,88 @@ impl Explorer {
             })
             .collect()
     }
+
+    fn render_hits(&mut self, range: std::ops::Range<usize>, _: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        range
+            .filter_map(|ix| {
+                Some(match self.hits.get(ix)? {
+                    Hit::Note(text) => note(text.clone(), 0),
+                    Hit::Heading(text) => div()
+                        .h(px(ROW_H))
+                        .flex()
+                        .items_end()
+                        .pb(px(3.))
+                        .px(px(12.))
+                        .text_size(px(11.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(c(theme::MUTED))
+                        .child(text.clone())
+                        .into_any_element(),
+                    Hit::File { path, name, dir } => {
+                        let (open, drag) = (path.clone(), path.clone());
+                        let label = name.clone();
+                        div()
+                            .id(("hit-file", ix))
+                            .h(px(ROW_H))
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .px(px(12.))
+                            .hover(|s| s.bg(c(theme::HOVER)))
+                            .on_click(cx.listener(move |_, _, _, cx| cx.emit(ExplorerEvent::OpenFile(open.clone(), None))))
+                            .on_drag(DraggedPath(drag), move |_, _, _, cx| cx.new(|_| DragLabel(label.clone())))
+                            .child(div().flex_none().text_color(c(theme::FAINT)).child(ui::icon("icons/file.svg", 13.)))
+                            .child(div().flex_none().text_color(c(theme::TEXT)).child(name.clone()))
+                            .child(div().flex_1().min_w_0().truncate().text_size(px(11.5)).text_color(c(theme::FAINT)).child(dir.clone()))
+                            .into_any_element()
+                    }
+                    Hit::Line { path, line, text, hit } => {
+                        let (open, line_no) = (path.clone(), *line);
+                        let mark = HighlightStyle { color: Some(c(0xffffff)), background_color: Some(c(0x5a4a26)), ..Default::default() };
+                        div()
+                            .id(("hit-line", ix))
+                            .h(px(ROW_H))
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .pl(px(18.))
+                            .pr(px(8.))
+                            .hover(|s| s.bg(c(theme::HOVER)))
+                            .on_click(cx.listener(move |_, _, _, cx| cx.emit(ExplorerEvent::OpenFile(open.clone(), Some(line_no)))))
+                            .child(div().w(px(30.)).flex_none().text_right().text_size(px(11.)).text_color(c(theme::FAINT)).child(line.to_string()))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(12.))
+                                    .text_color(c(theme::MUTED))
+                                    .child(StyledText::new(text.clone()).with_highlights([(hit.clone(), mark)])),
+                            )
+                            .into_any_element()
+                    }
+                })
+            })
+            .collect()
+    }
+}
+
+fn note(text: String, depth: usize) -> AnyElement {
+    div()
+        .h(px(ROW_H))
+        .pl(px(24. + depth as f32 * 14.))
+        .flex()
+        .items_center()
+        .text_size(px(12.))
+        .text_color(c(theme::FAINT))
+        .child(text)
+        .into_any_element()
+}
+
+fn count(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
 }
 
 impl Render for Explorer {
@@ -287,6 +683,12 @@ impl Render for Explorer {
         let tip = self.root.as_ref().map(|r| paths::tildify(r, &home)).unwrap_or_default();
         let root = self.root.clone();
         let root2 = self.root.clone();
+        let searching = !self.query.trim().is_empty();
+        let list = if searching {
+            uniform_list("hits", self.hits.len(), cx.processor(Self::render_hits)).flex_1().py(px(4.)).into_any_element()
+        } else {
+            uniform_list("tree", self.rows.len(), cx.processor(Self::render_rows)).track_scroll(&self.scroll).flex_1().py(px(4.)).into_any_element()
+        };
         div()
             .size_full()
             .flex()
@@ -296,6 +698,16 @@ impl Render for Explorer {
                 div()
                     .flex()
                     .gap(px(1.))
+                    .child(icon_button("ex-new-file", "icons/file-plus.svg", "New file").on_click(cx.listener(|this, _, window, cx| {
+                        if let Some(r) = this.root.clone() {
+                            this.start_create(r, false, window, cx);
+                        }
+                    })))
+                    .child(icon_button("ex-new-folder", "icons/folder-plus.svg", "New folder").on_click(cx.listener(|this, _, window, cx| {
+                        if let Some(r) = this.root.clone() {
+                            this.start_create(r, true, window, cx);
+                        }
+                    })))
                     .child(icon_button("ex-term", "icons/terminal.svg", "Open a terminal in this folder").on_click(cx.listener(move |_, _, _, cx| {
                         if let Some(r) = &root {
                             cx.emit(ExplorerEvent::NewTerminal(r.clone()));
@@ -310,22 +722,44 @@ impl Render for Explorer {
                     .child(icon_button("ex-refresh", "icons/refresh-cw.svg", "Refresh").on_click(cx.listener(|this, _, _, cx| this.refresh(cx)))),
             ))
             .child(
-                uniform_list("tree", self.rows.len(), cx.processor(Self::render_rows))
-                    .track_scroll(&self.scroll)
-                    .flex_1()
-                    .py(px(4.)),
+                div()
+                    .px(px(8.))
+                    .pt(px(8.))
+                    .pb(px(4.))
+                    .child(
+                        Input::new(&self.search_input)
+                            .small()
+                            .cleanable(true)
+                            .prefix(div().text_color(c(theme::FAINT)).child(ui::icon("icons/search.svg", 13.))),
+                    ),
             )
+            .when(searching && self.searching, |d| d.child(note("Searching…".into(), 0)))
+            .child(list)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::natural_cmp;
+    // Not a glob: GPUI's own #[test] macro would replace the standard one.
+    use super::{create_entry, natural_cmp};
 
     #[test]
     fn natural_order() {
         let mut v = vec!["file10", "File2", "file1", "a", "B"];
         v.sort_by(|a, b| natural_cmp(a, b));
         assert_eq!(v, vec!["a", "B", "file1", "File2", "file10"]);
+    }
+
+    #[test]
+    fn creates_files_and_folders_inside_the_folder_only() {
+        let dir = std::env::temp_dir().join(format!("tern-create-{}-{}", std::process::id(), crate::store::new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = create_entry(&dir, "src/lib/new.rs", false).unwrap();
+        assert!(file.is_file() && file == dir.join("src/lib/new.rs"));
+        assert!(create_entry(&dir, "docs", true).unwrap().is_dir());
+        assert_eq!(create_entry(&dir, "docs", false), Err("“docs” already exists.".to_string()));
+        assert_eq!(create_entry(&dir, "../out.txt", false), Err("Use a name inside this folder.".to_string()));
+        assert_eq!(create_entry(&dir, "/tmp/x", true), Err("Use a name inside this folder.".to_string()));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
