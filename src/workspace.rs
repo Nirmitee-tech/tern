@@ -13,6 +13,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::app::{self, *};
+use crate::branches::{BranchEvent, BranchPicker};
 use crate::editor::{DISK_CHECK, EditorArea, EditorEvent};
 use crate::explorer::{Explorer, ExplorerEvent};
 use crate::gitpanel::{GitPanel, GitPanelEvent};
@@ -42,6 +43,7 @@ pub struct WorkspaceView {
     active: Option<usize>,
     explorer: Entity<Explorer>,
     git: Entity<GitPanel>,
+    branch: Entity<BranchPicker>,
     editor: Entity<EditorArea>,
     focus: FocusHandle,
     git_count: Option<usize>,
@@ -57,7 +59,8 @@ pub struct WorkspaceView {
 impl WorkspaceView {
     pub fn new(ws: Workspace, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let explorer = cx.new(|cx| Explorer::new(window, cx));
-        let git = cx.new(|_| GitPanel::new());
+        let git = cx.new(|_| GitPanel::new(ws.layout.git_tree));
+        let branch = cx.new(|cx| BranchPicker::new(window, cx));
         let editor = cx.new(EditorArea::new);
         let mut subs = vec![
             cx.subscribe(&explorer, |this, _, e: &ExplorerEvent, cx| match e {
@@ -73,6 +76,27 @@ impl WorkspaceView {
                 GitPanelEvent::Count(n) => {
                     this.git_count = *n;
                     cx.notify();
+                }
+                GitPanelEvent::Head(label) => {
+                    let label = label.clone();
+                    this.branch.update(cx, |b, cx| b.set_label(label, cx));
+                }
+                GitPanelEvent::OpenCommitDiff { root, commit, file } => {
+                    let (root, commit, file) = (root.clone(), commit.clone(), file.clone());
+                    this.editor.update(cx, |ed, cx| ed.open_commit_diff(root, &commit, file, cx));
+                }
+                GitPanelEvent::TreeView(tree) => {
+                    this.ws.layout.git_tree = *tree;
+                    this.save(cx);
+                }
+            }),
+            cx.subscribe(&branch, |this, _, e: &BranchEvent, cx| match e {
+                BranchEvent::Switched => {
+                    // Files, status and every terminal's branch label may have changed.
+                    this.refresh_panels(cx);
+                    for t in &this.terminals {
+                        t.update(cx, |t, cx| t.refresh_branch(cx));
+                    }
                 }
             }),
             cx.subscribe(&editor, |this, _, e: &EditorEvent, cx| match e {
@@ -129,6 +153,7 @@ impl WorkspaceView {
             active: None,
             explorer,
             git,
+            branch,
             editor,
             focus: cx.focus_handle(),
             git_count: None,
@@ -167,6 +192,8 @@ impl WorkspaceView {
         let files = view.ws.open_files.clone();
         let active_file = view.ws.active_file.clone();
         view.editor.update(cx, |ed, cx| ed.restore(&files, active_file.as_ref(), window, cx));
+        let git_open = view.ws.layout.panel == Some(Panel::Git);
+        view.git.update(cx, |g, cx| g.set_visible(git_open, cx));
         view.started = true;
         view.save(cx);
         view
@@ -253,6 +280,7 @@ impl WorkspaceView {
         let Some(term) = self.active.and_then(|i| self.terminals.get(i)) else { return };
         let root = term.read(cx).root();
         self.explorer.update(cx, |ex, cx| ex.set_root(root.clone(), cx));
+        self.branch.update(cx, |b, cx| b.set_root(root.clone(), cx));
         self.git.update(cx, |g, cx| g.set_root(root, cx));
     }
 
@@ -630,6 +658,7 @@ impl WorkspaceView {
             "renaming": match &self.rename { Some(Rename::Terminal(..)) => "terminal", Some(Rename::Group(..)) => "group", Some(Rename::Workspace(..)) => "workspace", None => "" },
             "panel": self.ws.layout.panel, "gitCount": self.git_count,
             "files": self.explorer.read(cx).row_names(), "git": self.git.read(cx).file_names(),
+            "gitRows": self.git.read(cx).test_rows(), "branch": self.branch.read(cx).test_state(),
             "tabs": ed.tab_names(), "activeText": ed.active_text(cx), "activeDirty": ed.active_dirty(),
         })
     }
@@ -684,6 +713,26 @@ impl WorkspaceView {
                     None => serde_json::json!({"error": "no such changed file"}),
                 }
             }
+            "git" => {
+                // The Git panel: see GitPanel::test_op.
+                let op = req["op"].as_str().unwrap_or("").to_string();
+                let arg = req["value"].clone();
+                self.git.update(cx, |g, cx| g.test_op(&op, &arg, cx));
+                ok
+            }
+            "branch" => {
+                // The branch button: "open" (true/false) or "switch" (name).
+                let name = req["value"].as_str().unwrap_or("").to_string();
+                match req["op"].as_str().unwrap_or("") {
+                    "open" => {
+                        let open = req["value"].as_bool().unwrap_or(true);
+                        self.branch.update(cx, |b, cx| b.set_open(open, window, cx));
+                    }
+                    "switch" => self.branch.update(cx, |b, cx| b.test_switch(&name, cx)),
+                    _ => return serde_json::json!({"error": "unknown branch op"}),
+                }
+                ok
+            }
             "explorer" => {
                 // The file browser: "search" (text), "new_file" / "new_folder" (dir, default the root), "name" (text).
                 let text = req["text"].as_str().unwrap_or("").to_string();
@@ -730,6 +779,8 @@ impl WorkspaceView {
 
     fn toggle_panel(&mut self, panel: Panel, window: &mut Window, cx: &mut Context<Self>) {
         self.ws.layout.panel = if self.ws.layout.panel == Some(panel) { None } else { Some(panel) };
+        let git_open = self.ws.layout.panel == Some(Panel::Git);
+        self.git.update(cx, |g, cx| g.set_visible(git_open, cx));
         match self.ws.layout.panel {
             Some(Panel::Files) => self.explorer.update(cx, |ex, cx| ex.refresh(cx)),
             Some(Panel::Git) => self.git.update(cx, |g, cx| g.refresh(cx)),
@@ -912,6 +963,7 @@ impl WorkspaceView {
                     .items_center()
                     .gap(px(4.))
                     .pr(px(10.))
+                    .child(self.branch.clone())
                     .child(
                         tb_button("files-btn", "icons/folder.svg", "Files", panel == Some(Panel::Files))
                             .tooltip(ui::tooltip("Files (⌘B)"))

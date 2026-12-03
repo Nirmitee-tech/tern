@@ -317,26 +317,40 @@ impl TerminalView {
             self.recheck = after_command;
             self.command_pending = false;
             self.last_full_check = Instant::now();
-            self.checking = true;
-            let lookup = cx.background_spawn({
-                let cwd = cwd.clone();
-                async move { git::head(&cwd) }
-            });
-            cx.spawn(async move |this, cx| {
-                let (root, branch) = lookup.await;
-                let _ = this.update(cx, |this, cx| {
-                    this.checking = false;
-                    let info = TermInfo { cwd, process: this.info.process.clone(), root, branch };
-                    if info != this.info {
-                        this.info = info;
-                        cx.emit(TerminalEvent::Info);
-                    }
-                    cx.emit(TerminalEvent::CommandDone);
-                });
-            })
-            .detach();
+            self.lookup_git(cwd, true, cx);
         }
         false
+    }
+
+    /// Reads the repository and branch for `cwd` in the background and updates the terminal's info.
+    fn lookup_git(&mut self, cwd: PathBuf, command_done: bool, cx: &mut Context<Self>) {
+        self.checking = true;
+        let lookup = cx.background_spawn({
+            let cwd = cwd.clone();
+            async move { git::head(&cwd) }
+        });
+        cx.spawn(async move |this, cx| {
+            let (root, branch) = lookup.await;
+            let _ = this.update(cx, |this, cx| {
+                this.checking = false;
+                let info = TermInfo { cwd, process: this.info.process.clone(), root, branch };
+                if info != this.info {
+                    this.info = info;
+                    cx.emit(TerminalEvent::Info);
+                }
+                if command_done {
+                    cx.emit(TerminalEvent::CommandDone);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Reads the branch again, after Tern switched it.
+    pub fn refresh_branch(&mut self, cx: &mut Context<Self>) {
+        if !self.checking {
+            self.lookup_git(self.info.cwd.clone(), false, cx);
+        }
     }
 
     // ---------- input ----------

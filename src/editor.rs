@@ -32,7 +32,8 @@ enum Body {
     Text { state: Entity<EditorState>, saved: String, dirty: bool, is_new: bool, _sub: Subscription },
     Image,
     Message(String),
-    Diff { state: Entity<DiffState>, staged: bool, root: PathBuf, file: FileStatus },
+    /// Changes to a file: staged or not, or (`commit`: short hash and subject) made by a commit.
+    Diff { state: Entity<DiffState>, staged: bool, root: PathBuf, file: FileStatus, commit: Option<(String, String)> },
 }
 
 struct Tab {
@@ -48,6 +49,7 @@ struct Tab {
 impl Tab {
     fn key(&self) -> String {
         match &self.body {
+            Body::Diff { commit: Some((hash, _)), .. } => format!("diff:{}:{}", hash, self.path.display()),
             Body::Diff { staged, .. } => format!("diff:{}:{}", staged, self.path.display()),
             _ => self.path.display().to_string(),
         }
@@ -256,19 +258,33 @@ impl EditorArea {
     }
 
     pub fn open_diff(&mut self, root: PathBuf, file: FileStatus, staged: bool, cx: &mut Context<Self>) {
-        let path = root.join(&file.path);
-        let key = format!("diff:{}:{}", staged, path.display());
         let patch = crate::git::diff(&root, &file, staged).unwrap_or_default();
-        let files = DiffFile::parse(&patch).unwrap_or_default();
+        self.show_diff(root, file, staged, None, &patch, cx);
+    }
+
+    /// What `commit` changed in `file`, compared with the commit's first parent.
+    pub fn open_commit_diff(&mut self, root: PathBuf, commit: &crate::git::Commit, file: FileStatus, cx: &mut Context<Self>) {
+        let patch = crate::git::commit_diff(&root, &commit.hash, commit.parents.first().map(String::as_str), &file).unwrap_or_default();
+        let info = (commit.hash[..commit.hash.len().min(7)].to_string(), commit.subject.clone());
+        self.show_diff(root, file, false, Some(info), &patch, cx);
+    }
+
+    fn show_diff(&mut self, root: PathBuf, file: FileStatus, staged: bool, commit: Option<(String, String)>, patch: &str, cx: &mut Context<Self>) {
+        let path = root.join(&file.path);
+        let key = match &commit {
+            Some((hash, _)) => format!("diff:{}:{}", hash, path.display()),
+            None => format!("diff:{}:{}", staged, path.display()),
+        };
+        let files = DiffFile::parse(patch).unwrap_or_default();
         let state = cx.new(|cx| DiffState::new(files, cx).with_mode(DiffMode::Split));
         let ix = match self.tabs.iter().position(|t| t.key() == key) {
             Some(ix) => {
                 // Opening it again shows the latest changes.
-                self.tabs[ix].body = Body::Diff { state, staged, root, file };
+                self.tabs[ix].body = Body::Diff { state, staged, root, file, commit };
                 ix
             }
             None => {
-                let tab = Tab { path, body: Body::Diff { state, staged, root, file }, mtime: None, notice: None, dismissed: None, error: None };
+                let tab = Tab { path, body: Body::Diff { state, staged, root, file, commit }, mtime: None, notice: None, dismissed: None, error: None };
                 let at = self.active.map(|a| a + 1).unwrap_or(self.tabs.len()).min(self.tabs.len());
                 self.tabs.insert(at, tab);
                 at
@@ -486,6 +502,7 @@ impl EditorArea {
                 let name = names[ix].clone();
                 let dup = names.iter().filter(|n| **n == name).count() > 1;
                 let kind = match &tab.body {
+                    Body::Diff { commit: Some((short, _)), .. } => Some(short.clone()),
                     Body::Diff { staged, .. } => Some(if *staged { "staged".to_string() } else { "changes".to_string() }),
                     _ if dup => tab.path.parent().map(paths::file_name),
                     _ => None,
@@ -545,6 +562,7 @@ impl EditorArea {
         let mut actions = div().flex().items_center().gap(px(4.)).ml_auto().flex_none();
         let notice: Option<(String, bool)> = match (&tab.body, tab.notice, &tab.error) {
             (_, _, Some(e)) => Some((e.clone(), true)),
+            (Body::Diff { commit: Some((short, subject)), .. }, _, _) => Some((format!("Commit {short}: {subject}"), false)),
             (Body::Diff { staged, .. }, _, _) => Some((
                 if *staged { "Staged changes, compared with the last commit" } else { "Unstaged changes, compared with the staged version" }.into(),
                 false,
