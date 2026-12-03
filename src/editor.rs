@@ -29,11 +29,23 @@ enum Notice {
 }
 
 enum Body {
-    Text { state: Entity<EditorState>, saved: String, dirty: bool, is_new: bool, _sub: Subscription },
+    Text {
+        state: Entity<EditorState>,
+        saved: String,
+        dirty: bool,
+        is_new: bool,
+        _sub: Subscription,
+    },
     Image,
     Message(String),
     /// Changes to a file: staged or not, or (`commit`: short hash and subject) made by a commit.
-    Diff { state: Entity<DiffState>, staged: bool, root: PathBuf, file: FileStatus, commit: Option<(String, String)> },
+    Diff {
+        state: Entity<DiffState>,
+        staged: bool,
+        root: PathBuf,
+        file: FileStatus,
+        commit: Option<(String, String)>,
+    },
 }
 
 struct Tab {
@@ -123,7 +135,9 @@ fn load(path: &Path) -> Loaded {
     match String::from_utf8(bytes) {
         Ok(text) => Loaded::Text(text),
         // Editing and saving a file in another encoding as UTF-8 would damage it.
-        Err(_) => Loaded::Message("This file uses a text encoding other than UTF-8. Tern only opens UTF-8 files, so saving can never change its encoding.".into()),
+        Err(_) => {
+            Loaded::Message("This file uses a text encoding other than UTF-8. Tern only opens UTF-8 files, so saving can never change its encoding.".into())
+        }
     }
 }
 
@@ -157,7 +171,13 @@ impl EditorArea {
     }
 
     pub fn tab_names(&self) -> Vec<String> {
-        self.tabs.iter().map(|t| match &t.body { Body::Diff { .. } => format!("diff:{}", paths::file_name(&t.path)), _ => paths::file_name(&t.path) }).collect()
+        self.tabs
+            .iter()
+            .map(|t| match &t.body {
+                Body::Diff { .. } => format!("diff:{}", paths::file_name(&t.path)),
+                _ => paths::file_name(&t.path),
+            })
+            .collect()
     }
 
     pub fn active_text(&self, cx: &App) -> Option<String> {
@@ -580,9 +600,10 @@ impl EditorArea {
         if let Body::Diff { root, file, .. } = &tab.body {
             let target = root.join(&file.path);
             if target.is_file() {
-                actions = actions.child(ui::small_button("open-file", "Open file").on_click(cx.listener(move |this, _, window, cx| {
-                    this.open(target.clone(), None, true, window, cx)
-                })));
+                actions = actions.child(
+                    ui::small_button("open-file", "Open file")
+                        .on_click(cx.listener(move |this, _, window, cx| this.open(target.clone(), None, true, window, cx))),
+                );
             }
         }
         let reveal = tab.path.clone();

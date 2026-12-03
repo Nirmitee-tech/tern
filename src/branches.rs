@@ -151,7 +151,9 @@ impl BranchPicker {
         if matching.is_empty() {
             return div().p(px(10.)).text_size(px(12.)).text_color(c(theme::FAINT)).child("No branch matches.").into_any_element();
         }
-        let heading = |text: &'static str| div().px(px(10.)).pt(px(8.)).pb(px(3.)).text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(c(theme::FAINT)).child(text);
+        let heading = |text: &'static str| {
+            div().px(px(10.)).pt(px(8.)).pb(px(3.)).text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(c(theme::FAINT)).child(text)
+        };
         let mut rows: Vec<AnyElement> = vec![];
         let mut seen_remote = false;
         for (i, b) in matching.into_iter().enumerate() {

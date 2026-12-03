@@ -22,10 +22,18 @@ const MAX_LANES: usize = 10;
 const LANE_COLORS: [u32; 8] = [theme::BLUE, theme::GREEN, theme::AMBER, theme::VIOLET, 0x6cc7c7, 0xe58fb5, 0xe8a06a, theme::RED];
 
 pub enum GitPanelEvent {
-    OpenDiff { root: PathBuf, file: FileStatus, staged: bool },
+    OpenDiff {
+        root: PathBuf,
+        file: FileStatus,
+        staged: bool,
+    },
     OpenFile(PathBuf),
     /// What a commit changed in one file.
-    OpenCommitDiff { root: PathBuf, commit: Commit, file: FileStatus },
+    OpenCommitDiff {
+        root: PathBuf,
+        commit: Commit,
+        file: FileStatus,
+    },
     /// Number of changed files, or None outside a repository.
     Count(Option<usize>),
     /// The checked-out branch ("Detached at 1a2b3c4" when detached), or None outside a repository.
@@ -363,7 +371,13 @@ impl GitPanel {
                         let commit = &h.commits[i];
                         let open = self.open_commit.as_ref().is_some_and(|(hash, _)| *hash == commit.hash);
                         let short = &commit.hash[..commit.hash.len().min(7)];
-                        let tip = format!("{}\n{} · {} · {}", commit.subject, commit.author, crate::store::time_ago(commit.time as u64 * 1000, now as u64 * 1000), short);
+                        let tip = format!(
+                            "{}\n{} · {} · {}",
+                            commit.subject,
+                            commit.author,
+                            crate::store::time_ago(commit.time as u64 * 1000, now as u64 * 1000),
+                            short
+                        );
                         div()
                             .id(("hist", r))
                             .h(px(ROW_H))
@@ -377,23 +391,16 @@ impl GitPanel {
                             .on_click(cx.listener(move |this, _, _, cx| this.toggle_commit(i, cx)))
                             .child(graph_cell(Some(&h.graph[i]), commit.is_head))
                             .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(5.))
-                                    .children(commit.refs.iter().map(ref_pill))
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .truncate()
-                                            .text_size(px(12.5))
-                                            .text_color(if commit.is_head { c(theme::TEXT) } else { c(0xc4cbd8) })
-                                            .when(commit.is_head, |d| d.font_weight(FontWeight::MEDIUM))
-                                            .child(commit.subject.clone()),
-                                    ),
+                                div().flex_1().min_w_0().flex().items_center().gap(px(5.)).children(commit.refs.iter().map(ref_pill)).child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(px(12.5))
+                                        .text_color(if commit.is_head { c(theme::TEXT) } else { c(0xc4cbd8) })
+                                        .when(commit.is_head, |d| d.font_weight(FontWeight::MEDIUM))
+                                        .child(commit.subject.clone()),
+                                ),
                             )
                             .child(div().flex_none().pl(px(8.)).text_size(px(11.)).text_color(c(theme::FAINT)).child(short_age(commit.time, now)))
                             .into_any_element()
@@ -423,7 +430,16 @@ impl GitPanel {
                                 cx.emit(GitPanelEvent::OpenCommitDiff { root: root.clone(), commit: commit.clone(), file: file.clone() })
                             }))
                             .child(graph_cell(None, false).below(&h.graph[i].below).pad(18.))
-                            .child(div().w(px(10.)).flex_none().font_family("Menlo").text_size(px(11.)).font_weight(FontWeight::BOLD).text_color(code_color(code)).child(code.letter()))
+                            .child(
+                                div()
+                                    .w(px(10.))
+                                    .flex_none()
+                                    .font_family("Menlo")
+                                    .text_size(px(11.))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(code_color(code))
+                                    .child(code.letter()),
+                            )
                             .child(div().flex_none().max_w(relative(0.6)).truncate().text_size(px(12.5)).child(name))
                             .child(div().flex_1().min_w_0().truncate().text_size(px(11.5)).text_color(c(theme::FAINT)).child(dir))
                             .into_any_element()
@@ -494,14 +510,7 @@ impl GitPanel {
                     .text_color(code_color(code))
                     .child(code.letter()),
             )
-            .child(
-                div()
-                    .flex_none()
-                    .max_w(relative(0.7))
-                    .truncate()
-                    .when(code == Code::Deleted, |d| d.line_through().text_color(c(theme::MUTED)))
-                    .child(name),
-            )
+            .child(div().flex_none().max_w(relative(0.7)).truncate().when(code == Code::Deleted, |d| d.line_through().text_color(c(theme::MUTED))).child(name))
             .when(depth.is_none(), |d| d.child(div().flex_1().min_w_0().truncate().text_size(px(12.)).text_color(c(theme::FAINT)).child(dir)))
             .into_any_element()
     }
@@ -518,7 +527,13 @@ impl GitPanel {
             .pr(px(13.))
             .hover(|s| s.bg(c(theme::HOVER)))
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_dir(section, path.clone(), cx)))
-            .child(div().w(px(16.)).flex_none().text_color(c(theme::FAINT)).child(ui::icon(if open { "icons/chevron-down.svg" } else { "icons/chevron-right.svg" }, 12.)))
+            .child(
+                div()
+                    .w(px(16.))
+                    .flex_none()
+                    .text_color(c(theme::FAINT))
+                    .child(ui::icon(if open { "icons/chevron-down.svg" } else { "icons/chevron-right.svg" }, 12.)),
+            )
             .child(div().min_w_0().truncate().text_color(c(0xc8d2e2)).child(label.to_string()))
             .into_any_element()
     }
@@ -583,7 +598,13 @@ impl GitPanel {
                                 RefLabel::Tag(t) => format!("tag {t}"),
                             })
                             .collect();
-                        format!("{}{} {}{}", h.graph[i].col, if c.is_head { "@" } else { "*" }, c.subject, if refs.is_empty() { String::new() } else { format!(" [{}]", refs.join(", ")) })
+                        format!(
+                            "{}{} {}{}",
+                            h.graph[i].col,
+                            if c.is_head { "@" } else { "*" },
+                            c.subject,
+                            if refs.is_empty() { String::new() } else { format!(" [{}]", refs.join(", ")) }
+                        )
                     }
                     HistoryRow::File(_, f) => match &self.open_commit {
                         Some((_, Some(files))) => format!("    {} {}", files[f].index.letter(), files[f].path),
@@ -597,7 +618,12 @@ impl GitPanel {
         let Some(s) = &self.status else { return vec![] };
         let g = git::group(&s.files);
         let mut out = vec![];
-        for (label, files, section) in [("Merge conflicts", &g.conflicts, Section::Conflicts), ("Staged", &g.staged, Section::Staged), ("Changes", &g.changes, Section::Changes), ("New files", &g.untracked, Section::New)] {
+        for (label, files, section) in [
+            ("Merge conflicts", &g.conflicts, Section::Conflicts),
+            ("Staged", &g.staged, Section::Staged),
+            ("Changes", &g.changes, Section::Changes),
+            ("New files", &g.untracked, Section::New),
+        ] {
             if files.is_empty() {
                 continue;
             }
@@ -804,7 +830,9 @@ impl Render for GitPanel {
             (Some(_), Tab::History) => match &self.history {
                 None => note(&["Reading the history…"]),
                 Some(h) if h.commits.is_empty() => note(&["No commits yet."]),
-                Some(_) => uniform_list("git-history", self.history_rows().len(), cx.processor(Self::render_history_rows)).flex_1().py(px(4.)).into_any_element(),
+                Some(_) => {
+                    uniform_list("git-history", self.history_rows().len(), cx.processor(Self::render_history_rows)).flex_1().py(px(4.)).into_any_element()
+                }
             },
             (Some(s), Tab::Changes) => {
                 let s = s.clone();
@@ -863,8 +891,12 @@ impl Render for GitPanel {
                     .gap(px(1.))
                     .when(in_repo && self.tab == Tab::Changes, |d| {
                         d.child(
-                            icon_button("git-view", if tree { "icons/list.svg" } else { "icons/list-tree.svg" }, if tree { "View as list" } else { "View as tree" })
-                                .on_click(cx.listener(move |this, _, _, cx| this.set_tree(!tree, cx))),
+                            icon_button(
+                                "git-view",
+                                if tree { "icons/list.svg" } else { "icons/list-tree.svg" },
+                                if tree { "View as list" } else { "View as tree" },
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| this.set_tree(!tree, cx))),
                         )
                     })
                     .child(icon_button("git-refresh", "icons/refresh-cw.svg", "Refresh").on_click(cx.listener(|this, _, _, cx| this.refresh(cx)))),

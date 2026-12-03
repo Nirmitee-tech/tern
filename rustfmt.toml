@@ -1,0 +1,3 @@
+# Wide lines suit the UI-building code; this keeps formatting close to how the code was written.
+max_width = 160
+use_small_heuristics = "Max"

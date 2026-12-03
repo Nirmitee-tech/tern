@@ -4,10 +4,10 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::IconName;
-use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{Sizable, TitleBar};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -181,12 +181,7 @@ impl WorkspaceView {
             view.terminals.push(t.0);
         }
         view._subs = subs;
-        let active = view
-            .ws
-            .active_terminal_id
-            .as_ref()
-            .and_then(|id| view.terminals.iter().position(|t| &t.read(cx).state.id == id))
-            .unwrap_or(0);
+        let active = view.ws.active_terminal_id.as_ref().and_then(|id| view.terminals.iter().position(|t| &t.read(cx).state.id == id)).unwrap_or(0);
         view.activate(active, window, cx);
 
         let files = view.ws.open_files.clone();
@@ -433,12 +428,7 @@ impl WorkspaceView {
         let Some(ix) = self.term_ix(id, cx) else { return };
         let root = self.terminals[ix].read(cx).root();
         let members: Vec<usize> = (0..self.terminals.len()).filter(|&i| self.terminals[i].read(cx).root() == root).collect();
-        let existing = self.terminals[ix]
-            .read(cx)
-            .state
-            .group
-            .clone()
-            .or_else(|| members.iter().find_map(|&i| self.terminals[i].read(cx).state.group.clone()));
+        let existing = self.terminals[ix].read(cx).state.group.clone().or_else(|| members.iter().find_map(|&i| self.terminals[i].read(cx).state.group.clone()));
         let gid = existing.unwrap_or_else(|| self.create_group(paths::file_name(&root)));
         for i in members {
             let gid = gid.clone();
@@ -614,7 +604,8 @@ impl WorkspaceView {
             return true;
         }
         let message = if dirty.len() == 1 { format!("{} has unsaved changes.", dirty[0]) } else { format!("{} files have unsaved changes.", dirty.len()) };
-        let answer = window.prompt(PromptLevel::Warning, &message, Some("Close the window anyway? Your changes will be lost."), &["Close without saving", "Cancel"], cx);
+        let answer =
+            window.prompt(PromptLevel::Warning, &message, Some("Close the window anyway? Your changes will be lost."), &["Close without saving", "Cancel"], cx);
         let handle = window.window_handle();
         cx.spawn(async move |_, cx| {
             if answer.await == Ok(0) {
@@ -822,7 +813,10 @@ impl WorkspaceView {
 
     fn start_rename_terminal(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(term) = self.terminals.get(ix) else { return };
-        let (id, name) = { let t = term.read(cx); (t.state.id.clone(), t.display_name()) };
+        let (id, name) = {
+            let t = term.read(cx);
+            (t.state.id.clone(), t.display_name())
+        };
         let input = self.rename_input(name, window, cx);
         self.rename = Some(Rename::Terminal(id, input));
         cx.notify();
@@ -877,11 +871,8 @@ impl WorkspaceView {
     // ---------- saving ----------
 
     fn snapshot(&mut self, cx: &mut Context<Self>) -> Workspace {
-        let terminals: Vec<TerminalState> = self
-            .terminals
-            .iter()
-            .map(|t| t.update(cx, |t, _| TerminalState { cwd: t.saved_cwd(), ..t.state.clone() }))
-            .collect();
+        let terminals: Vec<TerminalState> =
+            self.terminals.iter().map(|t| t.update(cx, |t, _| TerminalState { cwd: t.saved_cwd(), ..t.state.clone() })).collect();
         let ed = self.editor.read(cx);
         let mut ws = self.ws.clone();
         ws.folder = terminals.first().map(|t| t.cwd.clone()).unwrap_or(ws.folder);
@@ -925,7 +916,8 @@ impl WorkspaceView {
                         for w in recent {
                             let wid = w.id.clone();
                             let hint = paths::abbreviate(&w.folder, &home, 2);
-                            menu = menu.item(PopupMenuItem::new(format!("{}    {}", w.name, hint)).on_click(move |_, _, cx| app::open_workspace(&wid, None, cx)));
+                            menu =
+                                menu.item(PopupMenuItem::new(format!("{}    {}", w.name, hint)).on_click(move |_, _, cx| app::open_workspace(&wid, None, cx)));
                         }
                         menu.separator().menu("Open folder…", Box::new(OpenFolder)).menu("New window", Box::new(NewWindow))
                     })
@@ -1080,9 +1072,7 @@ impl WorkspaceView {
                 .gap(px(6.))
                 .min_w_0()
                 .when_some(dot, |d, hex| d.child(div().size(px(8.)).flex_none().rounded_full().bg(c(hex))))
-                .child(
-                    div().truncate().font_weight(FontWeight::MEDIUM).text_color(if active { c(theme::TEXT) } else { c(0xc3c9d4) }).child(t.display_name()),
-                )
+                .child(div().truncate().font_weight(FontWeight::MEDIUM).text_color(if active { c(theme::TEXT) } else { c(0xc3c9d4) }).child(t.display_name()))
                 .into_any_element(),
         };
         let tip = format!("{}{}", paths::tildify(&t.info.cwd, &home), if ix < 9 { format!("  (⌘{})", ix + 1) } else { String::new() });
@@ -1096,7 +1086,13 @@ impl WorkspaceView {
                 .min_w_0()
                 .when_some(t.info.branch.clone(), |d, b| {
                     d.child(
-                        div().flex().items_center().gap(px(4.)).min_w_0().child(ui::icon("icons/git-branch.svg", 12.).text_color(c(theme::FAINT))).child(div().truncate().child(b)),
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .min_w_0()
+                            .child(ui::icon("icons/git-branch.svg", 12.).text_color(c(theme::FAINT)))
+                            .child(div().truncate().child(b)),
                     )
                 })
                 .when_some(t.info.process.clone(), |d, p| d.child(div().flex_none().text_color(c(theme::AMBER)).child(p)))
@@ -1116,9 +1112,7 @@ impl WorkspaceView {
             .rounded(px(7.))
             .when(group.is_some(), |d| d.ml(px(12.)))
             .when_some(guide, |d, hex| d.child(div().absolute().left(px(-7.)).top(px(2.)).bottom(px(2.)).w(px(2.)).rounded(px(1.)).bg(theme::ca(hex, 0.55))))
-            .when(active, |d| {
-                d.bg(c(theme::RAISED)).child(div().absolute().left_0().top(px(9.)).bottom(px(9.)).w(px(3.)).rounded(px(2.)).bg(c(theme::AMBER)))
-            })
+            .when(active, |d| d.bg(c(theme::RAISED)).child(div().absolute().left_0().top(px(9.)).bottom(px(9.)).w(px(3.)).rounded(px(2.)).bg(c(theme::AMBER))))
             .when(!active, |d| d.hover(|s| s.bg(c(theme::HOVER))))
             .tooltip(ui::tooltip(tip))
             .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
@@ -1332,31 +1326,21 @@ impl Render for WorkspaceView {
                     .child(rail)
                     .child(ui::splitter("split-rail").on_mouse_down(MouseButton::Left, cx.listener(|this, e, window, _| this.start_drag("rail", e, window))))
                     .when(layout.panel.is_some(), |d| {
-                        d.child(
-                            div()
-                                .w(px(layout.panel_width))
-                                .h_full()
-                                .flex_none()
-                                .bg(c(theme::RAIL))
-                                .child(match layout.panel {
-                                    Some(Panel::Git) => self.git.clone().into_any_element(),
-                                    _ => self.explorer.clone().into_any_element(),
-                                }),
+                        d.child(div().w(px(layout.panel_width)).h_full().flex_none().bg(c(theme::RAIL)).child(match layout.panel {
+                            Some(Panel::Git) => self.git.clone().into_any_element(),
+                            _ => self.explorer.clone().into_any_element(),
+                        }))
+                        .child(
+                            ui::splitter("split-panel").on_mouse_down(MouseButton::Left, cx.listener(|this, e, window, _| this.start_drag("panel", e, window))),
                         )
-                        .child(ui::splitter("split-panel").on_mouse_down(MouseButton::Left, cx.listener(|this, e, window, _| this.start_drag("panel", e, window))))
                     })
-                    .child(
-                        div()
-                            .flex()
-                            .flex_1()
-                            .min_w_0()
-                            .h_full()
-                            .child(div().flex_1().min_w(px(200.)).h_full().child(terminal))
-                            .when(has_editor, |d| {
-                                d.child(ui::splitter("split-editor").on_mouse_down(MouseButton::Left, cx.listener(|this, e, window, _| this.start_drag("editor", e, window))))
-                                    .child(div().w(relative(layout.editor_fraction)).min_w(px(240.)).h_full().flex_none().child(self.editor.clone()))
-                            }),
-                    ),
+                    .child(div().flex().flex_1().min_w_0().h_full().child(div().flex_1().min_w(px(200.)).h_full().child(terminal)).when(has_editor, |d| {
+                        d.child(
+                            ui::splitter("split-editor")
+                                .on_mouse_down(MouseButton::Left, cx.listener(|this, e, window, _| this.start_drag("editor", e, window))),
+                        )
+                        .child(div().w(relative(layout.editor_fraction)).min_w(px(240.)).h_full().flex_none().child(self.editor.clone()))
+                    })),
             )
     }
 }
@@ -1364,7 +1348,10 @@ impl Render for WorkspaceView {
 // ---------- menus for terminals and groups ----------
 
 /// A menu click that runs `f` on the workspace.
-fn on_ws(ws: &WeakEntity<WorkspaceView>, f: impl Fn(&mut WorkspaceView, &mut Window, &mut Context<WorkspaceView>) + 'static) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+fn on_ws(
+    ws: &WeakEntity<WorkspaceView>,
+    f: impl Fn(&mut WorkspaceView, &mut Window, &mut Context<WorkspaceView>) + 'static,
+) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
     let ws = ws.clone();
     move |_, window, cx| {
         let _ = ws.update(cx, |v, cx| f(v, window, cx));
@@ -1474,7 +1461,8 @@ fn group_menu(ws: WeakEntity<WorkspaceView>, gid: String, menu: PopupMenu, windo
     let g = gid.clone();
     menu = menu.item(PopupMenuItem::new("New terminal in group").on_click(on_ws(&ws, move |v, _, cx| v.new_terminal_in_group(&g, cx))));
     let g = gid.clone();
-    menu = menu.item(PopupMenuItem::new(if collapsed { "Show terminals" } else { "Hide terminals" }).on_click(on_ws(&ws, move |v, _, cx| v.toggle_group(&g, cx))));
+    menu =
+        menu.item(PopupMenuItem::new(if collapsed { "Show terminals" } else { "Hide terminals" }).on_click(on_ws(&ws, move |v, _, cx| v.toggle_group(&g, cx))));
     let g = gid.clone();
     menu = menu.separator().item(PopupMenuItem::new("Ungroup").on_click(on_ws(&ws, move |v, _, cx| v.ungroup(&g, cx))));
     let g = gid.clone();

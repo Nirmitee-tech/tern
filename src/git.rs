@@ -207,10 +207,7 @@ pub fn head(dir: &Path) -> (Option<PathBuf>, Option<String>) {
 }
 
 pub fn status(root: &Path) -> Option<Status> {
-    let out = git(root)
-        .args(["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all"])
-        .output()
-        .ok()?;
+    let out = git(root).args(["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all"]).output().ok()?;
     out.status.success().then(|| parse_porcelain_v2(&String::from_utf8_lossy(&out.stdout), root))
 }
 
@@ -237,7 +234,10 @@ pub fn diff(root: &Path, file: &FileStatus, staged: bool) -> Option<String> {
 #[derive(Debug, Clone, PartialEq)]
 pub enum RefLabel {
     /// A local branch; `head` when it is the checked-out one.
-    Branch { name: String, head: bool },
+    Branch {
+        name: String,
+        head: bool,
+    },
     Remote(String),
     Tag(String),
 }
@@ -466,9 +466,8 @@ pub struct Branch {
 /// Local branches, then remote branches that have no local branch of the same name; each most
 /// recently committed first.
 pub fn branches(root: &Path) -> Vec<Branch> {
-    let out = git(root)
-        .args(["for-each-ref", "--sort=-committerdate", "--format=%(refname)%00%(refname:short)%00%(HEAD)", "refs/heads", "refs/remotes"])
-        .output();
+    let out =
+        git(root).args(["for-each-ref", "--sort=-committerdate", "--format=%(refname)%00%(refname:short)%00%(HEAD)", "refs/heads", "refs/remotes"]).output();
     let Some(out) = out.ok().filter(|o| o.status.success()) else { return vec![] };
     parse_branches(&String::from_utf8_lossy(&out.stdout))
 }
@@ -611,7 +610,15 @@ mod tests {
     }
 
     fn commit(hash: &str, parents: &[&str]) -> Commit {
-        Commit { hash: hash.into(), parents: parents.iter().map(|p| p.to_string()).collect(), refs: vec![], is_head: false, author: String::new(), time: 0, subject: String::new() }
+        Commit {
+            hash: hash.into(),
+            parents: parents.iter().map(|p| p.to_string()).collect(),
+            refs: vec![],
+            is_head: false,
+            author: String::new(),
+            time: 0,
+            subject: String::new(),
+        }
     }
 
     #[test]
@@ -656,11 +663,10 @@ mod tests {
     #[test]
     fn parses_name_status_with_renames() {
         let f = parse_name_status("M\0src/a.rs\0R100\0old.rs\0new.rs\0A\0b c.txt\0");
-        assert_eq!(f.iter().map(|f| (f.index, f.path.as_str(), f.orig_path.as_deref())).collect::<Vec<_>>(), vec![
-            (Code::Modified, "src/a.rs", None),
-            (Code::Renamed, "new.rs", Some("old.rs")),
-            (Code::Added, "b c.txt", None),
-        ]);
+        assert_eq!(
+            f.iter().map(|f| (f.index, f.path.as_str(), f.orig_path.as_deref())).collect::<Vec<_>>(),
+            vec![(Code::Modified, "src/a.rs", None), (Code::Renamed, "new.rs", Some("old.rs")), (Code::Added, "b c.txt", None),]
+        );
     }
 
     /// Lane use on a real repository: TERN_GIT_DIR=… cargo test --release git::tests::lanes -- --ignored --nocapture

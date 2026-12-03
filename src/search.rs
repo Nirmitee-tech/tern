@@ -51,11 +51,7 @@ pub fn search(root: &Path, query: &str, cancel: &AtomicBool) -> Found {
     let lines = Mutex::new(Vec::new());
     let line_count = AtomicUsize::new(0);
     let truncated = AtomicBool::new(false);
-    let walk = ignore::WalkBuilder::new(root)
-        .hidden(false)
-        .require_git(false)
-        .filter_entry(|e| e.file_name() != ".git")
-        .build_parallel();
+    let walk = ignore::WalkBuilder::new(root).hidden(false).require_git(false).filter_entry(|e| e.file_name() != ".git").build_parallel();
     walk.run(|| {
         let (needle, finder, files, lines, line_count, truncated) = (&needle, &finder, &files, &lines, &line_count, &truncated);
         Box::new(move |entry| {
@@ -130,11 +126,8 @@ fn preview(path: &Path, line: u32, raw: &[u8], at: usize, len: usize) -> LineHit
     let room = PREVIEW_CHARS.saturating_sub(hit.chars().count());
     let keep_b = b_chars.min((room / 3).max(room.saturating_sub(a_chars)));
     let keep_a = a_chars.min(room - keep_b);
-    let before = if b_chars > keep_b {
-        format!("…{}", before.chars().skip(b_chars - keep_b.saturating_sub(1)).collect::<String>())
-    } else {
-        before.to_string()
-    };
+    let before =
+        if b_chars > keep_b { format!("…{}", before.chars().skip(b_chars - keep_b.saturating_sub(1)).collect::<String>()) } else { before.to_string() };
     let after = if a_chars > keep_a { format!("{}…", after.chars().take(keep_a.saturating_sub(1)).collect::<String>()) } else { after.to_string() };
     let text = format!("{before}{hit}{after}");
     LineHit { path: path.to_path_buf(), line, hit: before.len()..before.len() + hit.len(), text }

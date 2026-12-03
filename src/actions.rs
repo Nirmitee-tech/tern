@@ -44,4 +44,3 @@ pub struct SelectTerminal {
 pub struct OpenRecent {
     pub id: String,
 }
-

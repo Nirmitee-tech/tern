@@ -98,23 +98,15 @@ impl Render for WelcomeView {
                         .when(more > 0, |d| d.child(div().text_size(px(12.)).text_color(c(theme::FAINT)).child(format!("and {more} more")))),
                 )
                 .when(!is_open, |d| {
-                    d.child(
-                        div()
-                            .absolute()
-                            .top(px(12.))
-                            .right(px(6.))
-                            .invisible()
-                            .group_hover("recent", |s| s.visible())
-                            .child(ui::icon_button(SharedString::from(format!("remove-{}", w.id)), "icons/close.svg", "Remove from recent").on_click(
-                                move |_, _, cx| {
-                                    cx.stop_propagation();
-                                    cx.global_mut::<AppState>().store.remove(&id_remove);
-                                    app::schedule_save(cx);
-                                    app::set_menus(cx);
-                                    cx.refresh_windows();
-                                },
-                            )),
-                    )
+                    d.child(div().absolute().top(px(12.)).right(px(6.)).invisible().group_hover("recent", |s| s.visible()).child(
+                        ui::icon_button(SharedString::from(format!("remove-{}", w.id)), "icons/close.svg", "Remove from recent").on_click(move |_, _, cx| {
+                            cx.stop_propagation();
+                            cx.global_mut::<AppState>().store.remove(&id_remove);
+                            app::schedule_save(cx);
+                            app::set_menus(cx);
+                            cx.refresh_windows();
+                        }),
+                    ))
                 })
         });
 
@@ -179,26 +171,28 @@ impl Render for WelcomeView {
                                 .text_color(c(theme::MUTED))
                                 .child("Your terminals, saved with their folders. Open a folder to start, or pick up where you left off."),
                         )
-                        .child(div().flex().child(
-                            div()
-                                .id("open-folder")
-                                .flex()
-                                .items_center()
-                                .gap(px(8.))
-                                .w_auto()
-                                .flex_none()
-                                .px(px(14.))
-                                .py(px(8.))
-                                .rounded(px(7.))
-                                .bg(c(theme::AMBER))
-                                .text_color(c(0x1d1505))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .hover(|s| s.bg(c(0xf0b562)))
-                                .on_click(move |_, _, cx| app::open_folder(Some(me), cx))
-                                .child(ui::icon("icons/folder-open.svg", 16.).text_color(c(0x1d1505)))
-                                .child("Open folder")
-                                .child(div().px(px(5.)).rounded(px(4.)).bg(theme::ca(0x000000, 0.16)).text_size(px(11.)).child("⌘O")),
-                        ))
+                        .child(
+                            div().flex().child(
+                                div()
+                                    .id("open-folder")
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.))
+                                    .w_auto()
+                                    .flex_none()
+                                    .px(px(14.))
+                                    .py(px(8.))
+                                    .rounded(px(7.))
+                                    .bg(c(theme::AMBER))
+                                    .text_color(c(0x1d1505))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .hover(|s| s.bg(c(0xf0b562)))
+                                    .on_click(move |_, _, cx| app::open_folder(Some(me), cx))
+                                    .child(ui::icon("icons/folder-open.svg", 16.).text_color(c(0x1d1505)))
+                                    .child("Open folder")
+                                    .child(div().px(px(5.)).rounded(px(4.)).bg(theme::ca(0x000000, 0.16)).text_size(px(11.)).child("⌘O")),
+                            ),
+                        )
                         .child(list),
                 ),
             )

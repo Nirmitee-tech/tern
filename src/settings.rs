@@ -16,10 +16,7 @@ impl Settings {
     /// JetBrains Mono when installed, else Menlo (always present on macOS).
     pub fn detect(cx: &App) -> Self {
         let names = cx.text_system().all_font_names();
-        let mono_family = ["JetBrains Mono", "SF Mono", "Menlo"]
-            .into_iter()
-            .find(|f| names.iter().any(|n| n == f))
-            .unwrap_or("Menlo");
+        let mono_family = ["JetBrains Mono", "SF Mono", "Menlo"].into_iter().find(|f| names.iter().any(|n| n == f)).unwrap_or("Menlo");
         Settings { mono_family: mono_family.into(), font_size: DEFAULT_FONT_SIZE }
     }
 }

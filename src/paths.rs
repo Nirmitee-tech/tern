@@ -44,9 +44,7 @@ pub fn abbreviate(p: &Path, home: &Path, keep: usize) -> String {
 }
 
 pub fn file_name(p: &Path) -> String {
-    p.file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| p.display().to_string())
+    p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.display().to_string())
 }
 
 /// Resolve `target` against `base`, handling `~`, `.` and `..`, without touching the disk.
@@ -113,7 +111,8 @@ pub fn find_path_candidates(line: &str) -> Vec<PathMatch> {
             start += 1;
         }
         let paren_pos = |t: &str| {
-            t.ends_with(')') && t.rfind('(').is_some_and(|o| t[o + 1..t.len() - 1].split(',').all(|n| !n.trim().is_empty() && n.trim().chars().all(|c| c.is_ascii_digit())))
+            t.ends_with(')')
+                && t.rfind('(').is_some_and(|o| t[o + 1..t.len() - 1].split(',').all(|n| !n.trim().is_empty() && n.trim().chars().all(|c| c.is_ascii_digit())))
         };
         while token.ends_with([',', '.', ':', ';', ')', ']', '}']) && !paren_pos(&token) {
             token.pop();
@@ -123,9 +122,12 @@ pub fn find_path_candidates(line: &str) -> Vec<PathMatch> {
         }
         let (path, line_no, col) = split_position(&token);
         let has_slash = path.contains('/');
-        let has_ext = path
-            .rsplit_once('.')
-            .is_some_and(|(stem, ext)| !stem.is_empty() && !stem.ends_with('/') && ext.chars().next().is_some_and(|c| c.is_ascii_alphabetic()) && ext.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'));
+        let has_ext = path.rsplit_once('.').is_some_and(|(stem, ext)| {
+            !stem.is_empty()
+                && !stem.ends_with('/')
+                && ext.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
+                && ext.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        });
         if !has_slash && !has_ext {
             continue;
         }

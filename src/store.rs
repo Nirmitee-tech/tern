@@ -217,9 +217,7 @@ const MAX_WORKSPACES: usize = 50;
 
 /// `~/Library/Application Support/Tern`, or TERN_USER_DATA (tests use a throwaway folder).
 pub fn data_dir() -> PathBuf {
-    std::env::var_os("TERN_USER_DATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| dirs::data_dir().unwrap_or_else(crate::paths::home).join("Tern"))
+    std::env::var_os("TERN_USER_DATA").map(PathBuf::from).unwrap_or_else(|| dirs::data_dir().unwrap_or_else(crate::paths::home).join("Tern"))
 }
 
 /// Workspaces on disk. Writes go to a temporary file first, then replace the real one.
@@ -293,8 +291,20 @@ pub fn time_ago(then_ms: u64, now: u64) -> String {
     let d = (h + 12) / 24;
     match () {
         _ if s < 60 => "just now".into(),
-        _ if m < 60 => if m == 1 { "1 minute ago".into() } else { format!("{m} minutes ago") },
-        _ if h < 24 => if h == 1 { "1 hour ago".into() } else { format!("{h} hours ago") },
+        _ if m < 60 => {
+            if m == 1 {
+                "1 minute ago".into()
+            } else {
+                format!("{m} minutes ago")
+            }
+        }
+        _ if h < 24 => {
+            if h == 1 {
+                "1 hour ago".into()
+            } else {
+                format!("{h} hours ago")
+            }
+        }
         _ if d == 1 => "yesterday".into(),
         _ => format!("{d} days ago"),
     }

@@ -82,8 +82,7 @@ pub struct Spawned {
 
 impl Session {
     pub fn spawn(cwd: &Path, size: GridSize, cli_dir: Option<&Path>) -> anyhow::Result<Spawned> {
-        let (started_in, missing) =
-            if cwd.is_dir() { (cwd.to_path_buf(), None) } else { (crate::paths::home(), Some(cwd.to_path_buf())) };
+        let (started_in, missing) = if cwd.is_dir() { (cwd.to_path_buf(), None) } else { (crate::paths::home(), Some(cwd.to_path_buf())) };
         let shell = default_shell();
         let mut env = HashMap::new();
         env.insert("TERM".to_string(), "xterm-256color".to_string());
@@ -122,12 +121,7 @@ impl Session {
         // The thread ends, and the shell is hung up, when the session is dropped.
         let _ = event_loop.spawn();
         let shell_name = crate::paths::file_name(Path::new(&shell));
-        Ok(Spawned {
-            session: Session { term, sender, shell_pid, controller, shell_name, size },
-            events: rx,
-            started_in,
-            missing,
-        })
+        Ok(Spawned { session: Session { term, sender, shell_pid, controller, shell_name, size }, events: rx, started_in, missing })
     }
 
     pub fn write(&self, bytes: impl Into<Cow<'static, [u8]>>) {

@@ -36,7 +36,11 @@ pub enum TerminalEvent {
     /// A command finished and the shell is back at its prompt: files and git may have changed.
     CommandDone,
     Exited,
-    OpenFile { path: PathBuf, line: Option<u32>, column: Option<u32> },
+    OpenFile {
+        path: PathBuf,
+        line: Option<u32>,
+        column: Option<u32>,
+    },
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -569,12 +573,12 @@ fn index_rgb(index: usize, colors: &Colors) -> Rgb {
             let g = (8 + (index - 232) * 10) as u32;
             (g << 16) | (g << 8) | g
         }
-        256 => theme::TEXT,                     // foreground
-        257 => theme::BG,                       // background
-        258 => theme::AMBER,                    // cursor
+        256 => theme::TEXT,  // foreground
+        257 => theme::BG,    // background
+        258 => theme::AMBER, // cursor
         259..=266 => dim(theme::ANSI[index - 259]),
-        267 => 0xf2f4f8,                        // bright foreground
-        _ => theme::MUTED,                      // dim foreground
+        267 => 0xf2f4f8,   // bright foreground
+        _ => theme::MUTED, // dim foreground
     };
     Rgb { r: (hex >> 16) as u8, g: (hex >> 8) as u8, b: hex as u8 }
 }
@@ -708,9 +712,9 @@ fn build_frame(
             ch.extend(extra);
         }
         // Wide characters get their own run so the text after them stays on the grid.
-        let continues = runs.last().is_some_and(|(r, start, text, s)| {
-            *r == row && *s == style && width == 1 && start + text.chars().count() == col && !text.ends_with(is_wide)
-        });
+        let continues = runs
+            .last()
+            .is_some_and(|(r, start, text, s)| *r == row && *s == style && width == 1 && start + text.chars().count() == col && !text.ends_with(is_wide));
         if continues {
             runs.last_mut().unwrap().2.push_str(&ch);
         } else {

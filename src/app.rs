@@ -40,10 +40,7 @@ fn find_cli_dir() -> Option<PathBuf> {
     if packaged.join("tern").exists() {
         return Some(packaged);
     }
-    exe.ancestors()
-        .take(6)
-        .find(|dir| dir.join("Cargo.toml").exists() && dir.join("bin/tern").exists())
-        .map(|dir| dir.join("bin"))
+    exe.ancestors().take(6).find(|dir| dir.join("Cargo.toml").exists() && dir.join("bin/tern").exists()).map(|dir| dir.join("bin"))
 }
 
 /// Write workspaces to disk soon, batching changes made close together.
@@ -179,12 +176,7 @@ pub fn quit(cx: &mut App) {
 
 /// Ask for a folder and open it as a new workspace.
 pub fn open_folder(replace: Option<AnyWindowHandle>, cx: &mut App) {
-    let picked = cx.prompt_for_paths(PathPromptOptions {
-        files: false,
-        directories: true,
-        multiple: false,
-        prompt: Some("Open".into()),
-    });
+    let picked = cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some("Open".into()) });
     cx.spawn(async move |cx| {
         let Ok(Ok(Some(paths))) = picked.await else { return };
         let Some(folder) = paths.into_iter().next() else { return };
@@ -233,14 +225,8 @@ pub fn bind_keys(cx: &mut App) {
 }
 
 pub fn set_menus(cx: &mut App) {
-    let recent: Vec<MenuItem> = cx
-        .global::<AppState>()
-        .store
-        .recent()
-        .into_iter()
-        .take(12)
-        .map(|w| MenuItem::action(w.name.clone(), OpenRecent { id: w.id.clone() }))
-        .collect();
+    let recent: Vec<MenuItem> =
+        cx.global::<AppState>().store.recent().into_iter().take(12).map(|w| MenuItem::action(w.name.clone(), OpenRecent { id: w.id.clone() })).collect();
     let recent = if recent.is_empty() { vec![MenuItem::action("No recent workspaces", NewWindow).disabled(true)] } else { recent };
     let view = vec![
         MenuItem::action("Files", ToggleFiles),

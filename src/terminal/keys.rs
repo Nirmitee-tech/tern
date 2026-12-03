@@ -18,17 +18,17 @@ pub fn to_bytes(key: &str, text: Option<&str>, m: Mods, app_cursor: bool) -> Opt
     // Mac editing keys, mapped to what shells understand.
     if m.cmd && !m.alt && !m.ctrl {
         return match key {
-            "left" => s("\x01"),       // start of line
-            "right" => s("\x05"),      // end of line
-            "backspace" => s("\x15"),  // delete to start of line
+            "left" => s("\x01"),      // start of line
+            "right" => s("\x05"),     // end of line
+            "backspace" => s("\x15"), // delete to start of line
             _ => None,
         };
     }
     if m.alt && !m.ctrl && !m.cmd {
         match key {
-            "left" => return s("\x1bb"),      // word left
-            "right" => return s("\x1bf"),     // word right
-            "backspace" => return s("\x17"),  // delete word
+            "left" => return s("\x1bb"),     // word left
+            "right" => return s("\x1bf"),    // word right
+            "backspace" => return s("\x17"), // delete word
             _ => {}
         }
     }

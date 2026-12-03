@@ -62,10 +62,18 @@ struct Entry {
 }
 
 enum Row {
-    Item { entry: Entry, depth: usize },
-    Note { text: String, depth: usize },
+    Item {
+        entry: Entry,
+        depth: usize,
+    },
+    Note {
+        text: String,
+        depth: usize,
+    },
     /// The name box for a new file or folder.
-    Create { depth: usize },
+    Create {
+        depth: usize,
+    },
 }
 
 /// One row of search results.
@@ -172,9 +180,7 @@ fn create_entry(dir: &Path, name: &str, is_dir: bool) -> Result<PathBuf, String>
     let made = if is_dir {
         std::fs::create_dir_all(&path)
     } else {
-        path.parent()
-            .map_or(Ok(()), std::fs::create_dir_all)
-            .and_then(|_| std::fs::OpenOptions::new().write(true).create_new(true).open(&path).map(|_| ()))
+        path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| std::fs::OpenOptions::new().write(true).create_new(true).open(&path).map(|_| ()))
     };
     made.map(|_| path).map_err(|e| format!("Couldn't create it: {e}."))
 }
@@ -266,7 +272,14 @@ impl Explorer {
 
     fn load(&mut self, dirs: Vec<PathBuf>, replace: bool, cx: &mut Context<Self>) {
         self.loading = true;
-        let task = cx.background_spawn(async move { dirs.into_iter().map(|d| { let r = read_dir(&d); (d, r) }).collect::<Vec<_>>() });
+        let task = cx.background_spawn(async move {
+            dirs.into_iter()
+                .map(|d| {
+                    let r = read_dir(&d);
+                    (d, r)
+                })
+                .collect::<Vec<_>>()
+        });
         cx.spawn(async move |this, cx| {
             let results = task.await;
             let _ = this.update(cx, |this, cx| {
@@ -569,21 +582,21 @@ impl Explorer {
                                 }))
                             })
                             .child(
-                                div().w(px(16.)).flex().justify_center().text_color(c(theme::FAINT)).when(entry.is_dir, |d| {
-                                    d.child(ui::icon(if open { "icons/chevron-down.svg" } else { "icons/chevron-right.svg" }, 12.))
-                                }),
+                                div()
+                                    .w(px(16.))
+                                    .flex()
+                                    .justify_center()
+                                    .text_color(c(theme::FAINT))
+                                    .when(entry.is_dir, |d| d.child(ui::icon(if open { "icons/chevron-down.svg" } else { "icons/chevron-right.svg" }, 12.))),
                             )
                             .child(div().flex_1().min_w_0().truncate().text_color(name_color).child(entry.name.clone()))
                             .when(entry.is_link, |d| d.child(div().text_size(px(10.5)).text_color(c(theme::FAINT)).child("link")))
                             .when(entry.is_dir, |d| {
                                 d.child(
-                                    div()
-                                        .id(("tree-term", ix))
-                                        .invisible()
-                                        .group_hover("tree-row", |s| s.visible())
-                                        .child(icon_button(("tree-term-btn", ix), "icons/terminal.svg", "Open a terminal here").on_click(
-                                            cx.listener(move |_, _, _, cx| cx.emit(ExplorerEvent::NewTerminal(path.clone()))),
-                                        )),
+                                    div().id(("tree-term", ix)).invisible().group_hover("tree-row", |s| s.visible()).child(
+                                        icon_button(("tree-term-btn", ix), "icons/terminal.svg", "Open a terminal here")
+                                            .on_click(cx.listener(move |_, _, _, cx| cx.emit(ExplorerEvent::NewTerminal(path.clone())))),
+                                    ),
                                 )
                             })
                             .into_any_element()
@@ -661,15 +674,7 @@ impl Explorer {
 }
 
 fn note(text: String, depth: usize) -> AnyElement {
-    div()
-        .h(px(ROW_H))
-        .pl(px(24. + depth as f32 * 14.))
-        .flex()
-        .items_center()
-        .text_size(px(12.))
-        .text_color(c(theme::FAINT))
-        .child(text)
-        .into_any_element()
+    div().h(px(ROW_H)).pl(px(24. + depth as f32 * 14.)).flex().items_center().text_size(px(12.)).text_color(c(theme::FAINT)).child(text).into_any_element()
 }
 
 fn count(n: usize, one: &str, many: &str) -> String {
@@ -718,21 +723,15 @@ impl Render for Explorer {
                             cx.reveal_path(r);
                         }
                     })))
-                    .child(icon_button("ex-collapse", "icons/chevrons-down-up.svg", "Collapse all folders").on_click(cx.listener(|this, _, _, cx| this.collapse_all(cx))))
+                    .child(
+                        icon_button("ex-collapse", "icons/chevrons-down-up.svg", "Collapse all folders")
+                            .on_click(cx.listener(|this, _, _, cx| this.collapse_all(cx))),
+                    )
                     .child(icon_button("ex-refresh", "icons/refresh-cw.svg", "Refresh").on_click(cx.listener(|this, _, _, cx| this.refresh(cx)))),
             ))
-            .child(
-                div()
-                    .px(px(8.))
-                    .pt(px(8.))
-                    .pb(px(4.))
-                    .child(
-                        Input::new(&self.search_input)
-                            .small()
-                            .cleanable(true)
-                            .prefix(div().text_color(c(theme::FAINT)).child(ui::icon("icons/search.svg", 13.))),
-                    ),
-            )
+            .child(div().px(px(8.)).pt(px(8.)).pb(px(4.)).child(
+                Input::new(&self.search_input).small().cleanable(true).prefix(div().text_color(c(theme::FAINT)).child(ui::icon("icons/search.svg", 13.))),
+            ))
             .when(searching && self.searching, |d| d.child(note("Searching…".into(), 0)))
             .child(list)
     }
