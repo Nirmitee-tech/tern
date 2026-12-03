@@ -1,8 +1,7 @@
 #!/bin/sh
 # Open files in Tern's editor from a Tern terminal:  tern README.md src/app.ts
-# A file that does not exist yet opens as a new file; saving creates it.
-
-if [ "$TERM_PROGRAM" != "Tern" ]; then
+# A file that does not exist yet opens empty and is created when you save.
+if [ -z "$TERN_SOCKET" ] || [ ! -S "$TERN_SOCKET" ]; then
   echo "tern: run this inside a Tern terminal" >&2
   exit 1
 fi
@@ -19,5 +18,6 @@ for f in "$@"; do
     /*) p="$f" ;;
     *) p="$PWD/$f" ;;
   esac
-  printf '\033]7777;open;%s\007' "$p"
+  esc=$(printf '%s' "$p" | sed 's/\\/\\\\/g; s/"/\\"/g')
+  printf '{"cmd":"open","path":"%s","close":true}\n' "$esc" | nc -U "$TERN_SOCKET" >/dev/null 2>&1 || echo "tern: could not reach Tern" >&2
 done

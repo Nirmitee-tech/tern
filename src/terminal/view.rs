@@ -1,0 +1,803 @@
+//! Draws a terminal and handles typing, selection, scrolling and ⌘-click on paths.
+
+use std::cell::Cell;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use alacritty_terminal::event::Event as TermEvent;
+use alacritty_terminal::grid::{Dimensions, Scroll};
+use alacritty_terminal::index::{Column, Line, Point as GridPoint, Side};
+use alacritty_terminal::selection::{Selection, SelectionType};
+use alacritty_terminal::term::TermMode;
+use alacritty_terminal::term::cell::Flags;
+use alacritty_terminal::term::color::Colors;
+use alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor, Rgb};
+use futures::StreamExt;
+use gpui_kit::component::input::{Copy, Paste, SelectAll};
+use gpui_kit::prelude::*;
+use gpui_kit::*;
+
+use super::keys::{self, Mods};
+use super::{GridSize, Session};
+use crate::settings::Settings;
+use crate::store::TerminalState;
+use crate::theme::{self, c, ca};
+use crate::{ClearTerminal, git, paths};
+
+const PAD_X: f32 = 14.;
+const PAD_Y: f32 = 10.;
+
+pub enum TerminalEvent {
+    /// Folder, branch or running program changed.
+    Info,
+    /// A command finished and the shell is back at its prompt: files and git may have changed.
+    CommandDone,
+    Exited,
+    OpenFile { path: PathBuf, line: Option<u32>, column: Option<u32> },
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TermInfo {
+    pub cwd: PathBuf,
+    pub process: Option<String>,
+    pub root: Option<PathBuf>,
+    pub branch: Option<String>,
+}
+
+#[derive(Clone, Copy)]
+struct Layout {
+    origin: Point<Pixels>,
+    cell_w: Pixels,
+    line_h: Pixels,
+}
+
+pub struct TerminalView {
+    pub state: TerminalState,
+    session: Option<Session>,
+    pub info: TermInfo,
+    focus: FocusHandle,
+    /// Saved folder and the folder used instead, while the saved one is missing.
+    missing: Option<(PathBuf, PathBuf)>,
+    layout: Rc<Cell<Option<Layout>>>,
+    visible: bool,
+    command_pending: bool,
+    /// When Enter was last sent. A command counts as finished only after output that follows it.
+    enter_at: Instant,
+    /// After a command's check, look once more after the next output, in case that check ran
+    /// before the command did (the shell echoing the command also counts as output).
+    recheck: bool,
+    last_full_check: Instant,
+    last_output: Instant,
+    checking: bool,
+    selecting: bool,
+    scroll_px: f32,
+    error: Option<String>,
+    exited: bool,
+    _events: Option<Task<()>>,
+    _check: Option<Task<()>>,
+}
+
+impl EventEmitter<TerminalEvent> for TerminalView {}
+
+impl Focusable for TerminalView {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl TerminalView {
+    pub fn new(state: TerminalState, size: (u16, u16), cli_dir: Option<PathBuf>, cx: &mut Context<Self>) -> Self {
+        let grid = GridSize { cols: size.0.max(2), rows: size.1.max(1), cell_w: 8., cell_h: 17. };
+        let mut view = TerminalView {
+            info: TermInfo { cwd: state.cwd.clone(), ..Default::default() },
+            state,
+            session: None,
+            focus: cx.focus_handle(),
+            missing: None,
+            layout: Rc::new(Cell::new(None)),
+            visible: false,
+            command_pending: true,
+            enter_at: Instant::now(),
+            recheck: false,
+            last_full_check: Instant::now(),
+            last_output: Instant::now(),
+            checking: false,
+            selecting: false,
+            scroll_px: 0.,
+            error: None,
+            exited: false,
+            _events: None,
+            _check: None,
+        };
+        match Session::spawn(&view.state.cwd, grid, cli_dir.as_deref()) {
+            Ok(spawned) => {
+                if let Some(missing) = spawned.missing {
+                    view.missing = Some((missing, spawned.started_in.clone()));
+                } else {
+                    view.state.cwd = spawned.started_in.clone();
+                }
+                view.info.cwd = spawned.started_in;
+                view.session = Some(spawned.session);
+                let mut events = spawned.events;
+                view._events = Some(cx.spawn(async move |this, cx| {
+                    while let Some(first) = events.next().await {
+                        let mut batch = vec![first];
+                        while let Ok(e) = events.try_recv() {
+                            batch.push(e);
+                        }
+                        if this.update(cx, |this, cx| this.on_events(batch, cx)).is_err() {
+                            break;
+                        }
+                    }
+                }));
+                view.schedule_check(cx);
+                // Show the project name and branch right away, without waiting for the first prompt.
+                let cwd = view.info.cwd.clone();
+                let lookup = cx.background_spawn(async move { git::head(&cwd) });
+                cx.spawn(async move |this, cx| {
+                    let (root, branch) = lookup.await;
+                    let _ = this.update(cx, |this, cx| {
+                        if this.info.root.is_none() && this.info.branch.is_none() {
+                            this.info.root = root;
+                            this.info.branch = branch;
+                            cx.emit(TerminalEvent::Info);
+                        }
+                    });
+                })
+                .detach();
+            }
+            Err(e) => view.error = Some(format!("Could not start a shell: {e}")),
+        }
+        view
+    }
+
+    /// Type text as if from the keyboard (tests and the control socket).
+    pub fn type_text(&mut self, text: &str) {
+        self.write(text.replace('\n', "\r").into_bytes());
+    }
+
+    /// The visible screen as text, one line per row (for tests).
+    pub fn screen_text(&self) -> String {
+        let Some(s) = &self.session else { return String::new() };
+        let term = s.term.lock();
+        let grid = term.grid();
+        let offset = grid.display_offset() as i32;
+        (0..term.screen_lines() as i32)
+            .map(|row| {
+                let line = &grid[Line(row - offset)];
+                let text: String = (0..term.columns()).map(|c| line[Column(c)].c).collect();
+                text.trim_end().to_string()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// Folder to save. While still in the fallback folder, the original (missing) folder is kept
+    /// so a drive that is not connected right now does not lose the path.
+    pub fn saved_cwd(&mut self) -> PathBuf {
+        if let Some((saved, fallback)) = &self.missing {
+            if self.info.cwd == *fallback {
+                return saved.clone();
+            }
+            self.missing = None;
+        }
+        self.info.cwd.clone()
+    }
+
+    /// The project folder: the git repository root, or the current folder.
+    pub fn root(&self) -> PathBuf {
+        self.info.root.clone().unwrap_or_else(|| self.info.cwd.clone())
+    }
+
+    pub fn display_name(&self) -> String {
+        self.state.title.clone().unwrap_or_else(|| paths::file_name(&self.root()))
+    }
+
+    pub fn grid_size(&self) -> Option<(u16, u16)> {
+        self.session.as_ref().map(|s| (s.size.cols, s.size.rows))
+    }
+
+    pub fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        if self.visible != visible {
+            self.visible = visible;
+            if visible {
+                cx.notify();
+            }
+        }
+    }
+
+    pub fn clear(&mut self, cx: &mut Context<Self>) {
+        if let Some(s) = &self.session {
+            // Ctrl+L redraws the prompt at the top; the scrollback is cleared too.
+            s.term.lock().grid_mut().clear_history();
+            s.write(&b"\x0c"[..]);
+        }
+        cx.notify();
+    }
+
+    fn write(&mut self, bytes: Vec<u8>) {
+        if let Some(s) = &self.session {
+            if bytes.contains(&b'\r') || bytes.contains(&b'\n') {
+                self.command_pending = true;
+                self.enter_at = Instant::now();
+            }
+            s.write(bytes);
+        }
+    }
+
+    // ---------- engine events ----------
+
+    fn on_events(&mut self, batch: Vec<TermEvent>, cx: &mut Context<Self>) {
+        let mut woke = false;
+        for event in batch {
+            match event {
+                TermEvent::Wakeup => woke = true,
+                TermEvent::PtyWrite(s) => self.write(s.into_bytes()),
+                TermEvent::ChildExit(_) | TermEvent::Exit => {
+                    if !self.exited {
+                        self.exited = true;
+                        cx.emit(TerminalEvent::Exited);
+                    }
+                }
+                TermEvent::ClipboardStore(_, text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
+                TermEvent::ClipboardLoad(_, format) => {
+                    if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
+                        self.write(format(&text).into_bytes());
+                    }
+                }
+                TermEvent::ColorRequest(index, format) => {
+                    let rgb = self.session.as_ref().map(|s| index_rgb(index, s.term.lock().colors())).unwrap_or_default();
+                    self.write(format(rgb).into_bytes());
+                }
+                TermEvent::TextAreaSizeRequest(format) => {
+                    if let Some(s) = &self.session {
+                        let size = s.size.window_size();
+                        self.write(format(size).into_bytes());
+                    }
+                }
+                _ => {}
+            }
+        }
+        if woke {
+            self.last_output = Instant::now();
+            if self.visible {
+                cx.notify();
+            }
+            self.schedule_check(cx);
+        }
+    }
+
+    /// After output, watch for the program in the foreground to change, and once a command has
+    /// finished (Enter was pressed, output paused, shell back at its prompt) re-read the folder
+    /// and git branch. Programs printing output never trigger the git lookup.
+    fn schedule_check(&mut self, cx: &mut Context<Self>) {
+        if self._check.is_some() {
+            return;
+        }
+        self._check = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_millis(300)).await;
+                match this.update(cx, |this, cx| this.check(cx)) {
+                    Ok(true) => {}
+                    _ => break,
+                }
+            }
+            let _ = this.update(cx, |this, _| this._check = None);
+        }));
+    }
+
+    /// Returns true to keep watching.
+    fn check(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(session) = &self.session else { return false };
+        let quiet = self.last_output.elapsed() >= Duration::from_millis(300);
+        let process = session.foreground();
+        if process != self.info.process && (process.is_some() || quiet) {
+            self.info.process = process.clone();
+            cx.emit(TerminalEvent::Info);
+        }
+        if !quiet {
+            return true;
+        }
+        if process.is_some() {
+            return false; // a program is running: the shell's folder cannot change meanwhile
+        }
+        // The shell is at its prompt and output has paused. Reading its folder is a system call,
+        // so do it every time; git is asked only when the folder changed or a command finished.
+        let cwd = session.cwd().unwrap_or_else(|| self.info.cwd.clone());
+        let moved = cwd != self.info.cwd;
+        let after_command = self.command_pending && self.last_output > self.enter_at;
+        let confirm = self.recheck && self.last_output > self.last_full_check;
+        if moved || after_command || confirm {
+            if self.checking {
+                return true; // the previous lookup is still running; look again shortly
+            }
+            self.recheck = after_command;
+            self.command_pending = false;
+            self.last_full_check = Instant::now();
+            self.checking = true;
+            let lookup = cx.background_spawn({
+                let cwd = cwd.clone();
+                async move { git::head(&cwd) }
+            });
+            cx.spawn(async move |this, cx| {
+                let (root, branch) = lookup.await;
+                let _ = this.update(cx, |this, cx| {
+                    this.checking = false;
+                    let info = TermInfo { cwd, process: this.info.process.clone(), root, branch };
+                    if info != this.info {
+                        this.info = info;
+                        cx.emit(TerminalEvent::Info);
+                    }
+                    cx.emit(TerminalEvent::CommandDone);
+                });
+            })
+            .detach();
+        }
+        false
+    }
+
+    // ---------- input ----------
+
+    fn on_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = &self.session else { return };
+        let k = &event.keystroke;
+        let m = Mods { ctrl: k.modifiers.control, alt: k.modifiers.alt, shift: k.modifiers.shift, cmd: k.modifiers.platform };
+        let app_cursor = session.term.lock().mode().contains(TermMode::APP_CURSOR);
+        if let Some(bytes) = keys::to_bytes(&k.key, k.key_char.as_deref(), m, app_cursor) {
+            {
+                let mut term = session.term.lock();
+                term.scroll_display(Scroll::Bottom);
+                term.selection = None;
+            }
+            self.write(bytes);
+            cx.stop_propagation();
+        }
+    }
+
+    fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(text) = self.session.as_ref().and_then(|s| s.term.lock().selection_to_string()) {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
+    }
+
+    fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) else { return };
+        let Some(session) = &self.session else { return };
+        let bracketed = session.term.lock().mode().contains(TermMode::BRACKETED_PASTE);
+        session.term.lock().scroll_display(Scroll::Bottom);
+        self.write(keys::paste_bytes(&text, bracketed));
+    }
+
+    fn select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(s) = &self.session {
+            let mut term = s.term.lock();
+            let top = GridPoint::new(Line(-(term.history_size() as i32)), Column(0));
+            let bottom = GridPoint::new(Line(term.screen_lines() as i32 - 1), Column(term.columns() - 1));
+            let mut sel = Selection::new(SelectionType::Simple, top, Side::Left);
+            sel.update(bottom, Side::Right);
+            term.selection = Some(sel);
+        }
+        cx.notify();
+    }
+
+    fn clear_action(&mut self, _: &ClearTerminal, _: &mut Window, cx: &mut Context<Self>) {
+        self.clear(cx);
+    }
+
+    fn grid_point(&self, pos: Point<Pixels>) -> Option<(GridPoint, Side)> {
+        let l = self.layout.get()?;
+        let s = self.session.as_ref()?;
+        let term = s.term.lock();
+        let x = f32::from(pos.x - l.origin.x).max(0.);
+        let y = f32::from(pos.y - l.origin.y).max(0.);
+        let cw = f32::from(l.cell_w);
+        let col = ((x / cw) as usize).min(term.columns().saturating_sub(1));
+        let row = ((y / f32::from(l.line_h)) as i32).min(term.screen_lines() as i32 - 1);
+        let side = if x % cw > cw / 2. { Side::Right } else { Side::Left };
+        let line = row - term.grid().display_offset() as i32;
+        Some((GridPoint::new(Line(line), Column(col)), side))
+    }
+
+    fn mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        let Some((point, side)) = self.grid_point(e.position) else { return };
+        if e.modifiers.platform {
+            self.open_at(point, cx);
+            return;
+        }
+        let ty = match e.click_count {
+            2 => SelectionType::Semantic,
+            n if n >= 3 => SelectionType::Lines,
+            _ => SelectionType::Simple,
+        };
+        if let Some(s) = &self.session {
+            let mut term = s.term.lock();
+            if e.modifiers.shift {
+                if let Some(sel) = term.selection.as_mut() {
+                    sel.update(point, side);
+                }
+            } else {
+                // A plain click starts an empty selection; it is dropped on release if nothing was dragged.
+                term.selection = Some(Selection::new(ty, point, side));
+            }
+        }
+        self.selecting = true;
+        cx.notify();
+    }
+
+    fn mouse_move(&mut self, e: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.selecting || e.pressed_button != Some(MouseButton::Left) {
+            return;
+        }
+        let Some((point, side)) = self.grid_point(e.position) else { return };
+        if let Some(s) = &self.session {
+            if let Some(sel) = s.term.lock().selection.as_mut() {
+                sel.update(point, side);
+            }
+        }
+        cx.notify();
+    }
+
+    fn mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.selecting = false;
+        if let Some(s) = &self.session {
+            let mut term = s.term.lock();
+            if term.selection.as_ref().is_some_and(|sel| sel.is_empty()) {
+                term.selection = None;
+            }
+        }
+        cx.notify();
+    }
+
+    fn scroll(&mut self, e: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(l) = self.layout.get() else { return };
+        let Some(s) = &self.session else { return };
+        let dy = f32::from(e.delta.pixel_delta(l.line_h).y);
+        self.scroll_px += dy;
+        let lines = (self.scroll_px / f32::from(l.line_h)) as i32;
+        if lines == 0 {
+            return;
+        }
+        self.scroll_px -= lines as f32 * f32::from(l.line_h);
+        let mode = *s.term.lock().mode();
+        if mode.contains(TermMode::ALT_SCREEN) && mode.contains(TermMode::ALTERNATE_SCROLL) {
+            // Full-screen programs (less, vim) get arrow keys instead.
+            let key = if lines > 0 { "\x1bOA" } else { "\x1bOB" };
+            self.write(key.repeat(lines.unsigned_abs() as usize).into_bytes());
+        } else {
+            s.term.lock().scroll_display(Scroll::Delta(lines));
+            cx.notify();
+        }
+    }
+
+    /// ⌘-click: open a file path (at its line) or a web link under the pointer.
+    fn open_at(&mut self, point: GridPoint, cx: &mut Context<Self>) {
+        let Some(s) = &self.session else { return };
+        let text: String = {
+            let term = s.term.lock();
+            let row = &term.grid()[point.line];
+            (0..term.columns()).map(|c| row[Column(c)].c).collect()
+        };
+        let col = point.column.0;
+        // Character index equals column here, because the row was read one cell per column.
+        if let Some(url) = url_at(&text, col) {
+            cx.open_url(&url);
+            return;
+        }
+        let home = paths::home();
+        for m in paths::find_path_candidates(&text) {
+            let end = m.start + m.text.chars().count();
+            if col < m.start || col >= end {
+                continue;
+            }
+            let path = paths::resolve(&self.info.cwd, &m.path, &home);
+            if path.is_file() {
+                cx.emit(TerminalEvent::OpenFile { path, line: m.line, column: m.column });
+            }
+            return;
+        }
+    }
+}
+
+fn url_at(text: &str, col: usize) -> Option<String> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut start = col.min(chars.len());
+    while start > 0 && !chars[start - 1].is_whitespace() {
+        start -= 1;
+    }
+    let mut end = col.min(chars.len());
+    while end < chars.len() && !chars[end].is_whitespace() {
+        end += 1;
+    }
+    let word: String = chars[start..end].iter().collect();
+    let word = word.trim_matches(|c: char| matches!(c, '(' | ')' | '<' | '>' | '"' | '\'' | ',' | '.'));
+    (word.starts_with("http://") || word.starts_with("https://")).then(|| word.to_string())
+}
+
+// ---------- colours ----------
+
+fn index_rgb(index: usize, colors: &Colors) -> Rgb {
+    if let Some(rgb) = colors[index] {
+        return rgb;
+    }
+    let hex = match index {
+        0..=15 => theme::ANSI[index],
+        16..=231 => {
+            let i = index - 16;
+            let level = |v: usize| if v == 0 { 0 } else { (v * 40 + 55) as u32 };
+            (level(i / 36) << 16) | (level((i / 6) % 6) << 8) | level(i % 6)
+        }
+        232..=255 => {
+            let g = (8 + (index - 232) * 10) as u32;
+            (g << 16) | (g << 8) | g
+        }
+        256 => theme::TEXT,                     // foreground
+        257 => theme::BG,                       // background
+        258 => theme::AMBER,                    // cursor
+        259..=266 => dim(theme::ANSI[index - 259]),
+        267 => 0xf2f4f8,                        // bright foreground
+        _ => theme::MUTED,                      // dim foreground
+    };
+    Rgb { r: (hex >> 16) as u8, g: (hex >> 8) as u8, b: hex as u8 }
+}
+
+fn dim(hex: u32) -> u32 {
+    let f = |v: u32| v * 2 / 3;
+    (f(hex >> 16 & 0xff) << 16) | (f(hex >> 8 & 0xff) << 8) | f(hex & 0xff)
+}
+
+fn resolve(color: Color, colors: &Colors) -> Hsla {
+    let rgb = match color {
+        Color::Spec(rgb) => rgb,
+        Color::Named(n) => index_rgb(n as usize, colors),
+        Color::Indexed(i) => index_rgb(i as usize, colors),
+    };
+    theme::rgba(rgb.r, rgb.g, rgb.b)
+}
+
+// ---------- drawing ----------
+
+struct TextPiece {
+    origin: Point<Pixels>,
+    line: ShapedLine,
+}
+
+struct Frame {
+    backgrounds: Vec<(Bounds<Pixels>, Hsla)>,
+    text: Vec<TextPiece>,
+    cursor: Vec<(Bounds<Pixels>, Hsla)>,
+    line_h: Pixels,
+}
+
+#[derive(Clone, PartialEq)]
+struct Style {
+    fg: Hsla,
+    bold: bool,
+    italic: bool,
+    underline: bool,
+    strike: bool,
+}
+
+fn build_frame(
+    session_term: &std::sync::Arc<alacritty_terminal::sync::FairMutex<alacritty_terminal::Term<super::Listener>>>,
+    bounds: Bounds<Pixels>,
+    family: SharedString,
+    font_size: Pixels,
+    focused: bool,
+    layout_out: &Rc<Cell<Option<Layout>>>,
+    resize: &mut dyn FnMut(GridSize),
+    window: &mut Window,
+) -> Frame {
+    let base = font(family);
+    let ts = window.text_system();
+    let font_id = ts.resolve_font(&base);
+    let cell_w = ts.advance(font_id, font_size, 'm').map(|s| s.width).unwrap_or(px(8.));
+    let line_h = (font_size * 1.3).round();
+    let origin = point(bounds.origin.x + px(PAD_X), bounds.origin.y + px(PAD_Y));
+    layout_out.set(Some(Layout { origin, cell_w, line_h }));
+
+    let cols = (f32::from(bounds.size.width - px(PAD_X * 2.)) / f32::from(cell_w)).floor().max(2.) as u16;
+    let rows = (f32::from(bounds.size.height - px(PAD_Y * 2.)) / f32::from(line_h)).floor().max(1.) as u16;
+    resize(GridSize { cols, rows, cell_w: f32::from(cell_w), cell_h: f32::from(line_h) });
+
+    let term = session_term.lock();
+    let content = term.renderable_content();
+    let offset = content.display_offset as i32;
+    let colors = content.colors;
+    let selection = content.selection;
+    let default_bg = c(theme::BG);
+
+    let mut frame = Frame { backgrounds: vec![], text: vec![], cursor: vec![], line_h };
+    let cell_x = |col: usize| origin.x + cell_w * col as f32;
+    let row_y = |row: i32| origin.y + line_h * row as f32;
+
+    // Runs of same-styled text on one row: (row, start column, text, style, wide).
+    let mut runs: Vec<(i32, usize, String, Style)> = vec![];
+    let mut bg_run: Option<(i32, usize, usize, Hsla)> = None;
+    let flush_bg = |bg_run: &mut Option<(i32, usize, usize, Hsla)>, frame: &mut Frame| {
+        if let Some((row, start, end, color)) = bg_run.take() {
+            let b = Bounds::new(point(cell_x(start), row_y(row)), size(cell_w * (end - start) as f32, line_h));
+            frame.backgrounds.push((b, color));
+        }
+    };
+
+    for indexed in content.display_iter {
+        let cell = indexed.cell;
+        let row = indexed.point.line.0 + offset;
+        let col = indexed.point.column.0;
+        if cell.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
+            continue;
+        }
+        let mut fg = resolve(cell.fg, colors);
+        let mut bg = resolve(cell.bg, colors);
+        let mut has_bg = !matches!(cell.bg, Color::Named(NamedColor::Background));
+        if cell.flags.contains(Flags::INVERSE) {
+            std::mem::swap(&mut fg, &mut bg);
+            has_bg = true;
+        }
+        if cell.flags.contains(Flags::DIM) {
+            fg.a *= 0.66;
+        }
+        if cell.flags.contains(Flags::HIDDEN) {
+            fg = if has_bg { bg } else { default_bg };
+        }
+        if selection.is_some_and(|s| s.contains(indexed.point)) {
+            bg = ca(theme::SELECTION, 0.85);
+            has_bg = true;
+        }
+        let width = if cell.flags.contains(Flags::WIDE_CHAR) { 2 } else { 1 };
+
+        // Background rectangles, merged across neighbouring cells.
+        match (&mut bg_run, has_bg) {
+            (Some((r, _, end, color)), true) if *r == row && *end == col && *color == bg => *end = col + width,
+            (_, true) => {
+                flush_bg(&mut bg_run, &mut frame);
+                bg_run = Some((row, col, col + width, bg));
+            }
+            (_, false) => flush_bg(&mut bg_run, &mut frame),
+        }
+
+        let style = Style {
+            fg,
+            bold: cell.flags.contains(Flags::BOLD),
+            italic: cell.flags.contains(Flags::ITALIC),
+            underline: cell.flags.intersects(Flags::ALL_UNDERLINES),
+            strike: cell.flags.contains(Flags::STRIKEOUT),
+        };
+        let mut ch = String::new();
+        ch.push(cell.c);
+        if let Some(extra) = cell.zerowidth() {
+            ch.extend(extra);
+        }
+        // Wide characters get their own run so the text after them stays on the grid.
+        let continues = runs.last().is_some_and(|(r, start, text, s)| {
+            *r == row && *s == style && width == 1 && start + text.chars().count() == col && !text.ends_with(is_wide)
+        });
+        if continues {
+            runs.last_mut().unwrap().2.push_str(&ch);
+        } else {
+            runs.push((row, col, ch, style));
+        }
+    }
+    flush_bg(&mut bg_run, &mut frame);
+
+    for (row, col, text, style) in runs {
+        let trimmed = text.trim_end();
+        if trimmed.is_empty() && !style.underline && !style.strike {
+            continue;
+        }
+        let text: SharedString = if style.underline || style.strike { text.into() } else { trimmed.to_string().into() };
+        let mut f = base.clone();
+        if style.bold {
+            f.weight = FontWeight::BOLD;
+        }
+        if style.italic {
+            f.style = FontStyle::Italic;
+        }
+        let run = TextRun {
+            len: text.len(),
+            font: f,
+            color: style.fg,
+            background_color: None,
+            underline: style.underline.then(|| UnderlineStyle { thickness: px(1.), color: Some(style.fg), wavy: false }),
+            strikethrough: style.strike.then(|| StrikethroughStyle { thickness: px(1.), color: Some(style.fg) }),
+        };
+        let line = window.text_system().shape_line(text, font_size, &[run], None);
+        frame.text.push(TextPiece { origin: point(cell_x(col), row_y(row)), line });
+    }
+
+    // Cursor: a steady bar (or the shape the program asked for); hollow when unfocused.
+    let cur = content.cursor;
+    let row = cur.point.line.0 + offset;
+    if cur.shape != CursorShape::Hidden && row >= 0 && (row as usize) < term.screen_lines() {
+        let x = cell_x(cur.point.column.0);
+        let y = row_y(row);
+        let amber = c(theme::AMBER);
+        let cell = Bounds::new(point(x, y), size(cell_w, line_h));
+        if !focused {
+            let t = px(1.);
+            frame.cursor.push((Bounds::new(cell.origin, size(cell_w, t)), amber));
+            frame.cursor.push((Bounds::new(point(x, y + line_h - t), size(cell_w, t)), amber));
+            frame.cursor.push((Bounds::new(cell.origin, size(t, line_h)), amber));
+            frame.cursor.push((Bounds::new(point(x + cell_w - t, y), size(t, line_h)), amber));
+        } else {
+            match cur.shape {
+                CursorShape::Block => frame.cursor.push((cell, ca(theme::AMBER, 0.55))),
+                CursorShape::Underline => frame.cursor.push((Bounds::new(point(x, y + line_h - px(2.)), size(cell_w, px(2.))), amber)),
+                _ => frame.cursor.push((Bounds::new(cell.origin, size(px(2.), line_h)), amber)),
+            }
+        }
+    }
+    frame
+}
+
+fn is_wide(c: char) -> bool {
+    // CJK, emoji and other double-width characters.
+    let cp = c as u32;
+    (0x1100..=0x115f).contains(&cp)
+        || (0x2e80..=0xa4cf).contains(&cp)
+        || (0xac00..=0xd7a3).contains(&cp)
+        || (0xf900..=0xfaff).contains(&cp)
+        || (0xfe30..=0xfe4f).contains(&cp)
+        || (0xff00..=0xff60).contains(&cp)
+        || (0x1f300..=0x1faff).contains(&cp)
+}
+
+impl Render for TerminalView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let settings = cx.global::<Settings>().clone();
+        let focused = self.focus.is_focused(window);
+        let body = if let Some(err) = &self.error {
+            div().p_4().text_color(c(theme::RED)).child(err.clone()).into_any_element()
+        } else if let Some(session) = &self.session {
+            let term = session.term.clone();
+            let layout = self.layout.clone();
+            let weak = cx.entity().downgrade();
+            canvas(
+                move |bounds, window, cx| {
+                    let mut resize = |size: GridSize| {
+                        let _ = weak.update(cx, |this, _| {
+                            if let Some(s) = this.session.as_mut() {
+                                s.resize(size);
+                            }
+                        });
+                    };
+                    build_frame(&term, bounds, settings.mono_family.clone(), px(settings.font_size), focused, &layout, &mut resize, window)
+                },
+                move |_, frame, window, cx| {
+                    for (b, color) in frame.backgrounds {
+                        window.paint_quad(fill(b, color));
+                    }
+                    for piece in frame.text {
+                        let _ = piece.line.paint(piece.origin, frame.line_h, TextAlign::Left, None, window, cx);
+                    }
+                    for (b, color) in frame.cursor {
+                        window.paint_quad(fill(b, color));
+                    }
+                },
+            )
+            .size_full()
+            .into_any_element()
+        } else {
+            div().into_any_element()
+        };
+        div()
+            .id(SharedString::from(format!("term-{}", self.state.id)))
+            .key_context("Terminal")
+            .track_focus(&self.focus)
+            .size_full()
+            .bg(c(theme::BG))
+            .cursor(CursorStyle::IBeam)
+            .on_key_down(cx.listener(Self::on_key_down))
+            .on_action(cx.listener(Self::copy))
+            .on_action(cx.listener(Self::paste))
+            .on_action(cx.listener(Self::select_all))
+            .on_action(cx.listener(Self::clear_action))
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
+            .on_mouse_move(cx.listener(Self::mouse_move))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
+            .on_scroll(cx.listener(Self::scroll))
+            .child(body)
+    }
+}

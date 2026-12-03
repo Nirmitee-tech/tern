@@ -1,6 +1,2 @@
-node_modules/
-dist/
-release/
-e2e/shots/
-*.log
+target/
 .DS_Store

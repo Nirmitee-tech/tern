@@ -1,79 +1,84 @@
 # Tern
 
-A small terminal app for macOS that replaces opening VS Code, Cursor or Antigravity just to get at a project.
-It does five things:
+A small, native terminal app for macOS, written in Rust, for working in the terminal instead of opening VS Code,
+Cursor or Antigravity. One process, about 85 MB idle, a 22 MB app.
 
-- **Several terminals, each in its own folder.** The list on the left shows every terminal with its folder,
-  git branch and whatever program is running in it. The folder updates as you `cd`.
-- **Saved workspaces.** A workspace is a set of terminals and the folders they are in, plus the files you had open.
-  It saves itself as you work. Reopen it from the welcome screen, **File → Open recent**, or the workspace name in
-  the title bar, and every terminal starts back in its folder.
-- **Files button** (⌘B): the folder tree for the active terminal's project (its git repository, or its folder).
-  Click a file to open it; hover a folder and click `>_` to open a terminal there.
-- **Git button** (⇧⌘G): changed, staged and new files in the active terminal's repository, with a count on the button.
-  Click a file to see its changes side by side.
-- **Open and edit any file** in VS Code's own editor (Monaco), with syntax highlighting, search and save (⌘S).
-  Files changed by another program (for example an AI agent in a terminal) reload automatically.
+- **Several terminals, each in its own folder.** The list on the left shows each terminal's project, folder, git
+  branch and running program. The folder follows `cd`.
+- **A menu on every terminal**: click its **⋯** or right-click it for Rename, Copy path, Show in Finder,
+  **Colour** (a dot by its name), group options and Close.
+- **Groups**: "Group this project's terminals" puts every terminal in the same git project under one header,
+  named after the project, in its own colour. You can also move a terminal to any group or start a new one.
+  Click a header to collapse it, double-click to rename it, or use its ⋯ for colour, a new terminal in the group,
+  Ungroup and Close. ⌘T in a grouped terminal adds the new one to the same group.
+- **Saved workspaces.** Terminals, their folders, names, colours and groups, open files and layout save as you work
+  and come back when you reopen Tern. Reopen older ones from the welcome screen, **File → Open recent** or the
+  workspace name.
+- **Files button** (⌘B): the active terminal's project tree. Hover a folder for `>_` to open a terminal there.
+- **Git button** (⇧⌘G): changed, staged and new files, with a count. Click one for a side-by-side diff.
+- **Open and edit any file**: syntax colours, search, save (⌘S). Files changed by another program (an AI agent, a
+  build) reload by themselves; if you have unsaved edits, Tern asks first.
+- **⌘-click** a path in terminal output (`src/app.ts:12:5`) or a link, or run **`tern <file>`** in a terminal.
 
-## Opening files from the terminal
+On first launch it reads workspaces saved by the earlier Electron version of Tern, so they carry over.
 
-- **⌘-click** a file path in terminal output (`src/app.ts:12:5` opens at line 12, column 5). ⌘-click also opens links.
-- Run **`tern <file>`** in a Tern terminal. A file that does not exist yet opens empty and is created when you save.
+## Memory and CPU
 
-## Keys
+Measured with `node tests/measure.mjs` on an M-series Mac. One window, three terminals. Memory is Activity
+Monitor's figure (physical footprint); CPU is the share of one core.
 
-| Keys | Does |
-| --- | --- |
-| ⌘T | New terminal in the same folder |
-| ⇧⌘T | New terminal in another folder |
-| ⌘1 … ⌘9, ⇧⌘[ / ⇧⌘] | Switch terminals |
-| ⌘W | Close the file or terminal you are in |
-| ⌘K | Clear the terminal |
-| ⌘J | Back to the terminal |
-| ⌘B / ⇧⌘G | Files / Git status |
-| ⌘O | Open a folder as a new workspace |
-| ⇧⌘N | New window |
-| ⌘= / ⌘- / ⌘0 | Text size |
-| ⌥← ⌥→, ⌘← ⌘→ | Move by word / to line start and end (in the terminal) |
-| ⌥⌫, ⌘⌫ | Delete word / delete to line start (in the terminal) |
-| ⇧↩ | New line without running the command |
+The first version of Tern was built on Electron (removed; see the git history). Compared:
 
-Double-click a terminal in the list to rename it.
+| Situation | Electron (first version) | Electron (optimised) | Native |
+| --- | --- | --- | --- |
+| Processes | 4 | 4 | **1** |
+| Idle, three terminals | 484 MB, 2.1% | 147 MB, 1.0% | **85 MB, 0–0.5%** |
+| Files, two files and a diff open (settled) | 476 MB, 5.0% | 237 MB, 1.9% | **82–117 MB, 0%** |
+| A hidden terminal printing 50 lines a second | 11.2% | 4.7% | **0.4–0.8%** |
+| 300,000 lines printed at once | 613 MB after | 242 MB after | **118–123 MB after, 15–16%** |
+| App size | 266 MB | 266 MB | **22 MB** |
 
-## Build and run
+Why it is small:
 
-Needs Node 22 and macOS.
+- One process, drawn on the GPU by [GPUI](https://www.gpui.rs) (the framework behind the Zed editor), with
+  components from [GPUI Kit](https://gpui-kit.com). No bundled browser.
+- The terminal engine is [alacritty_terminal](https://crates.io/crates/alacritty_terminal). Hidden terminals keep
+  their output but are not drawn.
+- A terminal's folder and running program are read with macOS system calls (`proc_pidinfo`, `tcgetpgrp`), with
+  no `lsof`. The git branch is looked up only after a command finishes.
+- Cursors do not blink. A blinking editor cursor kept about 100 MB of graphics memory, so both cursors are steady.
+
+## Build
+
+Needs Rust (`brew install rustup && rustup default stable`). The first build compiles GPUI and takes a few minutes.
 
 ```sh
-npm install          # also fixes node-pty's spawn-helper permission (see scripts/postinstall.mjs)
-npm start            # build and run
-npm run dist         # build release/mac-arm64/Tern.app
-cp -R release/mac-arm64/Tern.app /Applications/
+cargo run                    # development
+./scripts/bundle.sh          # target/Tern.app (release, ad-hoc signed)
+cp -R target/Tern.app /Applications/
 ```
-
-The app is not code-signed. It runs on the Mac that built it; to run it on another Mac, sign it or remove the
-quarantine flag there with `xattr -dr com.apple.quarantine /Applications/Tern.app`.
 
 ## Checks
 
 ```sh
-npm run typecheck
-npm test             # unit tests for git status parsing, paths and saved workspaces
-npm run e2e          # drives the real app against a throwaway git repo and takes screenshots
-TERN_APP=$PWD/release/mac-arm64/Tern.app/Contents/MacOS/Tern node e2e/smoke.mjs   # same, against the packaged app
+cargo test                                   # git status parsing, paths, saved workspaces, keys
+cargo build --features test-support          # adds window screenshots for the tests
+node tests/smoke.mjs                         # drives the app against a throwaway git repo
+node tests/tabs.mjs                          # the terminal menu, colours and groups (real clicks)
+node tests/measure.mjs target/release/tern   # memory and CPU
 ```
 
-## How it is built
+The tests talk to the app through its control socket (`~/Library/Application Support/Tern/tern.sock`). Normally it
+only accepts "open this file" (used by the `tern` command). Reading state, typing and screenshots work only
+when the app was started with `TERN_TEST=1`.
 
-Electron, with the same open-source parts VS Code uses: [xterm.js](https://xtermjs.org) for the terminal,
-[node-pty](https://github.com/microsoft/node-pty) for shells and [Monaco](https://microsoft.github.io/monaco-editor/)
-for the editor. Built with esbuild; no framework.
+## Code
 
-- `src/main` — windows, menu, shells (`pty.ts`), saved workspaces (`store.ts`, in
-  `~/Library/Application Support/Tern/workspaces.json`), file and git access.
-- `src/preload` — the small API the window may use.
-- `src/renderer` — the interface: terminal list, file tree, git panel, editor, welcome screen.
-- `src/shared` — pure logic shared by both sides, covered by unit tests.
+- `src/terminal/` — shells (`mod.rs`), drawing and input (`view.rs`), key translation (`keys.rs`).
+- `src/workspace.rs` — the window: terminal list, panels, editor, saving.
+- `src/explorer.rs`, `src/gitpanel.rs`, `src/editor.rs`, `src/welcome.rs` — the panels and screens.
+- `src/store.rs` — saved workspaces (`state.json`). `src/git.rs`, `src/paths.rs`, `src/procinfo.rs` — helpers.
+- `src/app.rs`, `src/actions.rs` — menus, shortcuts, windows. `src/control.rs` — the control socket.
 
-A terminal's folder is read from the shell process with `lsof` after each command, so it works with any shell and
-needs no shell setup. Git is read with `GIT_OPTIONAL_LOCKS=0`, so it never blocks a commit you are running.
+Windows support: the terminal engine and GPUI both run on Windows. The parts that are macOS-only today are reading a
+terminal's folder (Windows needs the shell to report it) and the app bundle script.

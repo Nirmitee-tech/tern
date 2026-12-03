@@ -1,0 +1,103 @@
+//! Small building blocks shared by the views.
+
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::prelude::*;
+use gpui_kit::*;
+
+use crate::theme::{self, c};
+
+/// A monochrome icon from the bundled set (Lucide), drawn in the current text colour.
+pub fn icon(path: &'static str, size: f32) -> Svg {
+    svg().path(path).size(px(size)).flex_none().text_color(currentcolor())
+}
+
+/// SVG icons take the colour of their element; this keeps them in step with the text around them.
+fn currentcolor() -> Hsla {
+    c(theme::MUTED)
+}
+
+pub fn tooltip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    let text: SharedString = text.into();
+    move |window, cx| Tooltip::new(text.clone()).build(window, cx)
+}
+
+/// A 26-pixel square icon button with a tooltip.
+pub fn icon_button(id: impl Into<ElementId>, path: &'static str, label: &'static str) -> Stateful<Div> {
+    div()
+        .id(id)
+        .size(px(26.))
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .rounded(px(6.))
+        .text_color(c(theme::MUTED))
+        .hover(|s| s.bg(c(theme::RAISED)).text_color(c(theme::TEXT)))
+        .child(svg().path(path).size(px(16.)).text_color(c(theme::MUTED)))
+        .tooltip(tooltip(label))
+}
+
+/// The header row at the top of the Files and Git panels.
+pub fn panel_header(title: impl IntoElement, actions: impl IntoElement) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_between()
+        .gap(px(8.))
+        .min_h(px(38.))
+        .pl(px(13.))
+        .pr(px(6.))
+        .border_b_1()
+        .border_color(c(theme::LINE))
+        .child(div().flex_1().min_w_0().child(title))
+        .child(actions)
+}
+
+/// A bordered button with a text label.
+pub fn text_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .px(px(12.))
+        .py(px(6.))
+        .rounded(px(7.))
+        .border_1()
+        .border_color(c(theme::LINE_STRONG))
+        .bg(c(theme::RAISED))
+        .text_color(c(theme::TEXT))
+        .font_weight(FontWeight::MEDIUM)
+        .hover(|s| s.border_color(c(0x4a5570)))
+        .child(label.into())
+}
+
+pub fn small_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
+    div()
+        .id(id)
+        .px(px(9.))
+        .py(px(2.))
+        .rounded(px(6.))
+        .border_1()
+        .border_color(c(theme::LINE_STRONG))
+        .bg(c(theme::RAISED))
+        .text_size(px(12.))
+        .text_color(c(theme::TEXT))
+        .hover(|s| s.border_color(c(0x4a5570)))
+        .child(label.into())
+}
+
+/// A draggable divider between panels.
+pub fn splitter(id: &'static str) -> Stateful<Div> {
+    div()
+        .id(id)
+        .w(px(5.))
+        .h_full()
+        .flex_none()
+        .flex()
+        .justify_center()
+        .cursor(CursorStyle::ResizeLeftRight)
+        .group(id)
+        .child(div().w(px(1.)).h_full().bg(c(theme::LINE)).group_hover(id, |s| s.bg(theme::ca(theme::AMBER, 0.5))))
+}

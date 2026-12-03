@@ -1,0 +1,176 @@
+//! A local socket for the `tern <file>` command (open a file in the editor) and, when the app is
+//! started with TERN_TEST=1, for automated tests (read state, type, run actions, screenshots).
+//! The socket lives in the user's own data folder and is readable by the user only.
+
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::UnixListener;
+use std::path::PathBuf;
+
+use futures::StreamExt;
+use futures::channel::{mpsc, oneshot};
+use gpui_kit::*;
+use serde_json::{Value, json};
+
+use crate::app::{self, AppState};
+
+pub fn socket_path() -> PathBuf {
+    crate::store::data_dir().join("tern.sock")
+}
+
+type Request = (Value, oneshot::Sender<Value>);
+
+pub fn start(cx: &mut App) {
+    let path = socket_path();
+    let _ = std::fs::create_dir_all(path.parent().unwrap());
+    let _ = std::fs::remove_file(&path);
+    let listener = match UnixListener::bind(&path) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("tern: control socket unavailable: {e}");
+            return;
+        }
+    };
+    let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+    let (tx, mut rx) = mpsc::unbounded::<Request>();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                let mut reader = BufReader::new(stream.try_clone().expect("socket"));
+                let mut line = String::new();
+                while reader.read_line(&mut line).map(|n| n > 0).unwrap_or(false) {
+                    let req: Value = serde_json::from_str(line.trim()).unwrap_or(Value::Null);
+                    let close = req["close"].as_bool().unwrap_or(false);
+                    line.clear();
+                    let (rtx, rrx) = oneshot::channel();
+                    if tx.unbounded_send((req, rtx)).is_err() {
+                        return;
+                    }
+                    let reply = futures::executor::block_on(rrx).unwrap_or(json!({"error": "no reply"}));
+                    let mut w = &stream;
+                    if writeln!(w, "{reply}").is_err() || close {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    let testing = std::env::var_os("TERN_TEST").is_some();
+    cx.spawn(async move |cx| {
+        while let Some((req, reply)) = rx.next().await {
+            let resp = cx.update(|cx| handle(&req, testing, cx));
+            let _ = reply.send(resp);
+        }
+    })
+    .detach();
+}
+
+fn workspace_views(cx: &App) -> Vec<(AnyWindowHandle, WeakEntity<crate::workspace::WorkspaceView>)> {
+    cx.global::<AppState>().views.clone()
+}
+
+fn handle(req: &Value, testing: bool, cx: &mut App) -> Value {
+    let cmd = req["cmd"].as_str().unwrap_or("");
+    let target = workspace_views(cx).into_iter().find(|(_, v)| v.upgrade().is_some());
+    match cmd {
+        "open" => {
+            let Some(path) = req["path"].as_str().map(PathBuf::from) else { return json!({"error": "path missing"}) };
+            let line = req["line"].as_u64().map(|l| l as u32);
+            match target {
+                Some((handle, view)) => {
+                    let _ = handle.update(cx, |_, window, cx| {
+                        window.activate_window();
+                        let _ = view.update(cx, |v, cx| v.open_path(path, line, window, cx));
+                    });
+                    json!({"ok": true})
+                }
+                None => json!({"error": "no workspace window open"}),
+            }
+        }
+        _ if !testing => json!({"error": "unknown command"}),
+        "state" => {
+            let windows: Vec<Value> = workspace_views(cx)
+                .into_iter()
+                .filter_map(|(_, v)| v.upgrade())
+                .map(|v| v.read(cx).test_state(cx))
+                .collect();
+            let welcome = cx.global::<AppState>().windows.iter().filter(|(_, id)| id.is_none()).count();
+            json!({"workspaces": windows, "welcome": welcome})
+        }
+        "screenshot" if req["window"] == "welcome" => {
+            let handle = cx.global::<AppState>().windows.iter().find(|(_, id)| id.is_none()).map(|(h, _)| *h);
+            let path = req["path"].as_str().unwrap_or("/tmp/tern.png").to_string();
+            match handle {
+                Some(h) => h.update(cx, |_, window, _| screenshot(window, &path)).unwrap_or(json!({"error": "window closed"})),
+                None => json!({"error": "no welcome window"}),
+            }
+        }
+        "new_window" => {
+            app::open_welcome(cx);
+            json!({"ok": true})
+        }
+        "mouse" | "key" => {
+            // Sent at window level, outside any view update, as the system would send them.
+            let Some((handle, _)) = target else { return json!({"error": "no workspace window"}) };
+            let req = req.clone();
+            handle.update(cx, |_, window, cx| send_input(&req, window, cx)).unwrap_or(json!({"error": "window closed"}))
+        }
+        "type" | "action" | "editor_set" | "git_open" | "screenshot" | "tab" => {
+            let Some((handle, view)) = target else { return json!({"error": "no workspace window"}) };
+            let req = req.clone();
+            handle
+                .update(cx, |_, window, cx| match cmd {
+                    "screenshot" => screenshot(window, req["path"].as_str().unwrap_or("/tmp/tern.png")),
+                    _ => view.update(cx, |v, cx| v.test_command(&req, window, cx)).unwrap_or(json!({"error": "gone"})),
+                })
+                .unwrap_or(json!({"error": "window closed"}))
+        }
+        "open_workspace" => {
+            let id = req["id"].as_str().unwrap_or("").to_string();
+            app::open_workspace(&id, None, cx);
+            json!({"ok": true})
+        }
+        "quit" => {
+            cx.quit();
+            json!({"ok": true})
+        }
+        _ => json!({"error": "unknown command"}),
+    }
+}
+
+/// A real click (`mouse`: x, y, button "left"/"right", kind "click"/"move") or key press
+/// (`key`: "down", "enter", "escape"…), in logical window pixels.
+fn send_input(req: &Value, window: &mut Window, cx: &mut App) -> Value {
+    let modifiers = Modifiers::default();
+    if req["cmd"] == "key" {
+        let key = req["key"].as_str().unwrap_or("").to_string();
+        let keystroke = Keystroke { modifiers, key, key_char: None };
+        window.dispatch_event(PlatformInput::KeyDown(KeyDownEvent { keystroke, is_held: false, prefer_character_input: false }), cx);
+        return json!({"ok": true});
+    }
+    let position = point(px(req["x"].as_f64().unwrap_or(0.) as f32), px(req["y"].as_f64().unwrap_or(0.) as f32));
+    let button = if req["button"] == "right" { MouseButton::Right } else { MouseButton::Left };
+    window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: None, modifiers }), cx);
+    if req["kind"] != "move" {
+        window.dispatch_event(PlatformInput::MouseDown(MouseDownEvent { button, position, modifiers, click_count: 1, first_mouse: false }), cx);
+        window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent { button, position, modifiers, click_count: 1 }), cx);
+    }
+    json!({"ok": true})
+}
+
+#[cfg(feature = "test-support")]
+fn screenshot(window: &mut Window, path: &str) -> Value {
+    match window.render_to_image() {
+        Ok(img) => match img.save(path) {
+            Ok(()) => json!({"ok": true, "path": path}),
+            Err(e) => json!({"error": e.to_string()}),
+        },
+        Err(e) => json!({"error": e.to_string()}),
+    }
+}
+
+#[cfg(not(feature = "test-support"))]
+fn screenshot(_: &mut Window, _: &str) -> Value {
+    json!({"error": "build with --features test-support for screenshots"})
+}

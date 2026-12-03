@@ -1,0 +1,54 @@
+[package]
+name = "tern"
+version = "0.2.0"
+edition = "2024"
+description = "A small terminal workspace: terminals with saved folders, a file browser, git status and an editor."
+license = "MIT"
+
+[dependencies]
+# The same crate gpui-kit uses, named `gpui` so derive macros resolve.
+gpui = { package = "gpui-pre", version = "=0.3.15" }
+gpui-kit = { version = "0.12.0", default-features = false, features = [
+  "gpui-pre",
+  "component",
+  "assets",
+  "tree-sitter-bash",
+  "tree-sitter-css",
+  "tree-sitter-go",
+  "tree-sitter-html",
+  "tree-sitter-javascript",
+  "tree-sitter-markdown",
+  "tree-sitter-markdown-inline",
+  "tree-sitter-python",
+  "tree-sitter-rust",
+  "tree-sitter-toml",
+  "tree-sitter-tsx",
+  "tree-sitter-typescript",
+  "tree-sitter-yaml",
+] }
+alacritty_terminal = "0.26"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+anyhow = "1"
+dirs = "6"
+libc = "0.2"
+futures = "0.3"
+schemars = "1"
+image = { version = "0.25", default-features = false, features = ["png"], optional = true }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[features]
+# Test builds: lets the control socket save screenshots of the window.
+test-support = ["gpui-kit/test-support", "gpui/test-support", "dep:image"]

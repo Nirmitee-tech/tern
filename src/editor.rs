@@ -1,0 +1,659 @@
+//! The editor pane: file tabs (edit and save), diffs of changed files, image previews.
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+use gpui_kit::component::diff::{Diff, DiffFile, DiffMode, DiffState};
+use gpui_kit::component::input::{Editor, EditorState, InputEvent, Position};
+use gpui_kit::prelude::*;
+use gpui_kit::*;
+
+use crate::git::FileStatus;
+use crate::paths;
+use crate::theme::{self, c};
+use crate::ui;
+
+const MAX_TEXT: u64 = 10 * 1024 * 1024;
+const IMAGE_EXT: [&str; 8] = ["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "ico"];
+
+pub enum EditorEvent {
+    /// Tabs opened, closed or switched: the workspace saves and lays out again.
+    Changed,
+    ActiveFile(Option<PathBuf>),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Notice {
+    ChangedOnDisk,
+    DeletedOnDisk,
+}
+
+enum Body {
+    Text { state: Entity<EditorState>, saved: String, dirty: bool, is_new: bool, _sub: Subscription },
+    Image,
+    Message(String),
+    Diff { state: Entity<DiffState>, staged: bool, root: PathBuf, file: FileStatus },
+}
+
+struct Tab {
+    path: PathBuf,
+    body: Body,
+    mtime: Option<SystemTime>,
+    notice: Option<Notice>,
+    /// A disk version you chose to ignore with "Keep mine".
+    dismissed: Option<SystemTime>,
+    error: Option<String>,
+}
+
+impl Tab {
+    fn key(&self) -> String {
+        match &self.body {
+            Body::Diff { staged, .. } => format!("diff:{}:{}", staged, self.path.display()),
+            _ => self.path.display().to_string(),
+        }
+    }
+
+    fn is_dirty(&self) -> bool {
+        matches!(self.body, Body::Text { dirty: true, .. })
+    }
+}
+
+pub struct EditorArea {
+    tabs: Vec<Tab>,
+    active: Option<usize>,
+    focus: FocusHandle,
+}
+
+impl EventEmitter<EditorEvent> for EditorArea {}
+
+fn mtime(path: &Path) -> Option<SystemTime> {
+    std::fs::metadata(path).ok().filter(|m| m.is_file()).and_then(|m| m.modified().ok())
+}
+
+/// Syntax colouring for a file, from the grammars built in (see Cargo.toml).
+fn language_for(path: &Path) -> &'static str {
+    let name = path.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+    if matches!(name.as_str(), ".zshrc" | ".bashrc" | ".zprofile" | ".bash_profile" | ".profile" | ".zshenv") {
+        return "bash";
+    }
+    let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    match ext.as_str() {
+        "rs" => "rust",
+        "ts" | "mts" | "cts" => "typescript",
+        "tsx" => "tsx",
+        "js" | "mjs" | "cjs" | "jsx" => "javascript",
+        "json" | "jsonc" => "json",
+        "py" | "pyi" => "python",
+        "go" => "go",
+        "sh" | "bash" | "zsh" => "bash",
+        "css" | "scss" | "less" => "css",
+        "html" | "htm" | "vue" | "svelte" => "html",
+        "md" | "mdx" | "markdown" => "markdown",
+        "toml" => "toml",
+        "yml" | "yaml" => "yaml",
+        _ => "text",
+    }
+}
+
+enum Loaded {
+    Text(String),
+    Image,
+    Message(String),
+    Missing,
+}
+
+fn load(path: &Path) -> Loaded {
+    let Ok(meta) = std::fs::metadata(path) else { return Loaded::Missing };
+    if !meta.is_file() {
+        return Loaded::Missing;
+    }
+    let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    if IMAGE_EXT.contains(&ext.as_str()) {
+        return Loaded::Image;
+    }
+    if meta.len() > MAX_TEXT {
+        return Loaded::Message(format!("This file is {}. Tern opens text files up to 10 MB.", size_label(meta.len())));
+    }
+    let Ok(bytes) = std::fs::read(path) else { return Loaded::Message("Tern can't read this file.".into()) };
+    if bytes.iter().take(8000).any(|b| *b == 0) {
+        return Loaded::Message("This file is not text, so Tern cannot show it.".into());
+    }
+    match String::from_utf8(bytes) {
+        Ok(text) => Loaded::Text(text),
+        // Editing and saving a file in another encoding as UTF-8 would damage it.
+        Err(_) => Loaded::Message("This file uses a text encoding other than UTF-8. Tern only opens UTF-8 files, so saving can never change its encoding.".into()),
+    }
+}
+
+fn size_label(n: u64) -> String {
+    match n {
+        n if n < 1024 => format!("{n} bytes"),
+        n if n < 1024 * 1024 => format!("{:.1} KB", n as f64 / 1024.),
+        n => format!("{:.1} MB", n as f64 / 1024. / 1024.),
+    }
+}
+
+impl EditorArea {
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        EditorArea { tabs: vec![], active: None, focus: cx.focus_handle() }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.tabs.is_empty()
+    }
+
+    pub fn contains_focus(&self, window: &Window, cx: &App) -> bool {
+        self.focus.contains_focused(window, cx)
+    }
+
+    pub fn open_files(&self) -> Vec<PathBuf> {
+        self.tabs.iter().filter(|t| !matches!(t.body, Body::Diff { .. })).map(|t| t.path.clone()).collect()
+    }
+
+    pub fn active_file(&self) -> Option<PathBuf> {
+        self.active.and_then(|i| self.tabs.get(i)).filter(|t| !matches!(t.body, Body::Diff { .. })).map(|t| t.path.clone())
+    }
+
+    pub fn tab_names(&self) -> Vec<String> {
+        self.tabs.iter().map(|t| match &t.body { Body::Diff { .. } => format!("diff:{}", paths::file_name(&t.path)), _ => paths::file_name(&t.path) }).collect()
+    }
+
+    pub fn active_text(&self, cx: &App) -> Option<String> {
+        match self.active.and_then(|i| self.tabs.get(i)).map(|t| &t.body) {
+            Some(Body::Text { state, .. }) => Some(state.read(cx).text().to_string()),
+            _ => None,
+        }
+    }
+
+    pub fn active_dirty(&self) -> bool {
+        self.active.and_then(|i| self.tabs.get(i)).is_some_and(|t| t.is_dirty())
+    }
+
+    /// Replace the active file's text, as an edit (tests).
+    pub fn set_active_text(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(Body::Text { state, saved, dirty, .. }) = self.active.and_then(|i| self.tabs.get_mut(i)).map(|t| &mut t.body) {
+            *dirty = text != *saved;
+            let state = state.clone();
+            state.update(cx, |s, cx| s.set_value(text, window, cx));
+            cx.notify();
+        }
+    }
+
+    pub fn dirty_names(&self) -> Vec<String> {
+        self.tabs.iter().filter(|t| t.is_dirty()).map(|t| paths::file_name(&t.path)).collect()
+    }
+
+    /// Reopen saved tabs, skipping files that no longer exist.
+    pub fn restore(&mut self, files: &[PathBuf], active: Option<&PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        for f in files {
+            if f.is_file() {
+                self.open(f.clone(), None, false, window, cx);
+            }
+        }
+        if let Some(i) = active.and_then(|a| self.tabs.iter().position(|t| &t.path == a)) {
+            self.active = Some(i);
+        }
+        self.changed(cx);
+    }
+
+    pub fn open(&mut self, path: PathBuf, line: Option<(u32, u32)>, focus: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let ix = match self.tabs.iter().position(|t| t.path == path && !matches!(t.body, Body::Diff { .. })) {
+            Some(ix) => ix,
+            None => {
+                let body = match load(&path) {
+                    Loaded::Text(text) => self.text_body(&path, text, false, window, cx),
+                    Loaded::Missing => self.text_body(&path, String::new(), true, window, cx),
+                    Loaded::Image => Body::Image,
+                    Loaded::Message(m) => Body::Message(m),
+                };
+                let tab = Tab { mtime: mtime(&path), path, body, notice: None, dismissed: None, error: None };
+                let at = self.active.map(|a| a + 1).unwrap_or(self.tabs.len()).min(self.tabs.len());
+                self.tabs.insert(at, tab);
+                at
+            }
+        };
+        self.active = Some(ix);
+        if let Some(Body::Text { state, .. }) = self.tabs.get(ix).map(|t| &t.body) {
+            if let Some((line, column)) = line {
+                let state = state.clone();
+                let pos = Position::new(line.saturating_sub(1), column.saturating_sub(1));
+                state.update(cx, |s, cx| s.set_cursor_position(pos, window, cx));
+            }
+            if focus {
+                let handle = state.read(cx).focus_handle(cx);
+                window.focus(&handle, cx);
+            }
+        }
+        self.changed(cx);
+    }
+
+    fn text_body(&mut self, path: &Path, text: String, is_new: bool, window: &mut Window, cx: &mut Context<Self>) -> Body {
+        let language = language_for(path);
+        let state = cx.new(|cx| {
+            EditorState::new(window, cx)
+                .language(language)
+                .line_number(true)
+                .soft_wrap(matches!(path.extension().and_then(|e| e.to_str()), Some("md" | "mdx" | "markdown" | "txt")))
+                .default_value(text.clone())
+        });
+        let watched = path.to_path_buf();
+        let sub = cx.subscribe(&state, move |this, state, event: &InputEvent, cx| {
+            if !matches!(event, InputEvent::Change) {
+                return;
+            }
+            let now = state.read(cx).text().to_string();
+            if let Some(tab) = this.tabs.iter_mut().find(|t| t.path == watched) {
+                if let Body::Text { saved, dirty, .. } = &mut tab.body {
+                    let d = now != *saved;
+                    if d != *dirty {
+                        *dirty = d;
+                        cx.notify();
+                    }
+                }
+            }
+        });
+        Body::Text { state, saved: text, dirty: false, is_new, _sub: sub }
+    }
+
+    pub fn open_diff(&mut self, root: PathBuf, file: FileStatus, staged: bool, cx: &mut Context<Self>) {
+        let path = root.join(&file.path);
+        let key = format!("diff:{}:{}", staged, path.display());
+        let patch = crate::git::diff(&root, &file, staged).unwrap_or_default();
+        let files = DiffFile::parse(&patch).unwrap_or_default();
+        let state = cx.new(|cx| DiffState::new(files, cx).with_mode(DiffMode::Split));
+        let ix = match self.tabs.iter().position(|t| t.key() == key) {
+            Some(ix) => {
+                // Opening it again shows the latest changes.
+                self.tabs[ix].body = Body::Diff { state, staged, root, file };
+                ix
+            }
+            None => {
+                let tab = Tab { path, body: Body::Diff { state, staged, root, file }, mtime: None, notice: None, dismissed: None, error: None };
+                let at = self.active.map(|a| a + 1).unwrap_or(self.tabs.len()).min(self.tabs.len());
+                self.tabs.insert(at, tab);
+                at
+            }
+        };
+        self.active = Some(ix);
+        self.changed(cx);
+    }
+
+    fn changed(&mut self, cx: &mut Context<Self>) {
+        cx.emit(EditorEvent::Changed);
+        cx.emit(EditorEvent::ActiveFile(self.active_file()));
+        cx.notify();
+    }
+
+    fn activate(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.active = Some(ix);
+        if let Some(Body::Text { state, .. }) = self.tabs.get(ix).map(|t| &t.body) {
+            let handle = state.read(cx).focus_handle(cx);
+            window.focus(&handle, cx);
+        }
+        self.changed(cx);
+    }
+
+    // ---------- closing and saving ----------
+
+    pub fn close_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(ix) = self.active {
+            self.close(ix, window, cx);
+        }
+    }
+
+    fn close(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(ix) else { return };
+        if tab.is_dirty() {
+            let name = paths::file_name(&tab.path);
+            let answer = window.prompt(
+                PromptLevel::Warning,
+                &format!("Save changes to {name}?"),
+                Some("Your changes will be lost if you close without saving."),
+                &["Save", "Don't save", "Cancel"],
+                cx,
+            );
+            let path = tab.path.clone();
+            cx.spawn_in(window, async move |this, cx| {
+                let Ok(choice) = answer.await else { return };
+                let _ = this.update_in(cx, |this, window, cx| {
+                    let Some(ix) = this.tabs.iter().position(|t| t.path == path) else { return };
+                    match choice {
+                        0 => {
+                            if this.save(ix, false, window, cx) {
+                                this.remove(ix, cx);
+                            }
+                        }
+                        1 => this.remove(ix, cx),
+                        _ => {}
+                    }
+                });
+            })
+            .detach();
+            return;
+        }
+        self.remove(ix, cx);
+    }
+
+    fn remove(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if ix >= self.tabs.len() {
+            return;
+        }
+        self.tabs.remove(ix);
+        self.active = match self.active {
+            _ if self.tabs.is_empty() => None,
+            Some(a) if a > ix => Some(a - 1),
+            Some(a) if a == ix => Some(ix.min(self.tabs.len() - 1)),
+            other => other,
+        };
+        self.changed(cx);
+    }
+
+    pub fn save_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(ix) = self.active {
+            self.save(ix, false, window, cx);
+        }
+    }
+
+    /// Write a text tab to disk. Unless `force`, a file changed (or created) by another program
+    /// since it was opened is not overwritten without asking.
+    fn save(&mut self, ix: usize, force: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(tab) = self.tabs.get_mut(ix) else { return false };
+        let Body::Text { state, saved, dirty, is_new, .. } = &mut tab.body else { return false };
+        if !*dirty && !*is_new && tab.notice.is_none() && !force {
+            return true; // unchanged: nothing to write
+        }
+        let text = state.read(cx).text().to_string();
+        let disk = mtime(&tab.path);
+        let conflict = if *is_new { disk.is_some() } else { disk.is_some() && disk != tab.mtime };
+        if conflict && !force {
+            let name = paths::file_name(&tab.path);
+            let (message, detail) = if *is_new {
+                (format!("{name} already exists."), "Another program created this file after you opened it here. Replace it with your version?")
+            } else {
+                (format!("{name} changed on disk."), "Another program changed this file after you opened it. Replace it with your version?")
+            };
+            let answer = window.prompt(PromptLevel::Warning, &message, Some(detail), &["Replace", "Cancel"], cx);
+            let path = tab.path.clone();
+            cx.spawn_in(window, async move |this, cx| {
+                if answer.await == Ok(0) {
+                    let _ = this.update_in(cx, |this, window, cx| {
+                        if let Some(ix) = this.tabs.iter().position(|t| t.path == path) {
+                            this.save(ix, true, window, cx);
+                        }
+                    });
+                }
+            })
+            .detach();
+            return false;
+        }
+        match std::fs::write(&tab.path, &text) {
+            Ok(()) => {
+                *saved = text;
+                *dirty = false;
+                *is_new = false;
+                tab.mtime = mtime(&tab.path);
+                tab.notice = None;
+                tab.error = None;
+                cx.notify();
+                true
+            }
+            Err(e) => {
+                tab.error = Some(format!("Could not save: {e}"));
+                cx.notify();
+                false
+            }
+        }
+    }
+
+    /// Pick up changes other programs made to open files: reload clean tabs, flag edited ones.
+    pub fn check_disk(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut changed = false;
+        for tab in &mut self.tabs {
+            let Body::Text { state, saved, dirty, is_new, .. } = &mut tab.body else { continue };
+            if *is_new {
+                continue;
+            }
+            let disk = mtime(&tab.path);
+            match disk {
+                None => {
+                    if tab.notice != Some(Notice::DeletedOnDisk) {
+                        tab.notice = Some(Notice::DeletedOnDisk);
+                        changed = true;
+                    }
+                }
+                Some(t) if Some(t) != tab.mtime && Some(t) != tab.dismissed && tab.notice != Some(Notice::ChangedOnDisk) => {
+                    if *dirty {
+                        tab.notice = Some(Notice::ChangedOnDisk);
+                    } else if let Loaded::Text(text) = load(&tab.path) {
+                        if text != *saved {
+                            let value = text.clone();
+                            state.update(cx, |s, cx| s.set_value(value, window, cx));
+                            *saved = text;
+                        }
+                        tab.mtime = Some(t);
+                        tab.notice = None;
+                    }
+                    changed = true;
+                }
+                Some(t) if Some(t) == tab.mtime && tab.notice == Some(Notice::DeletedOnDisk) => {
+                    tab.notice = None;
+                    changed = true;
+                }
+                _ => {}
+            }
+        }
+        if changed {
+            cx.notify();
+        }
+    }
+
+    fn reload(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get_mut(ix) else { return };
+        if let (Body::Text { state, saved, dirty, .. }, Loaded::Text(text)) = (&mut tab.body, load(&tab.path)) {
+            let value = text.clone();
+            state.update(cx, |s, cx| s.set_value(value, window, cx));
+            *saved = text;
+            *dirty = false;
+            tab.mtime = mtime(&tab.path);
+            tab.notice = None;
+        }
+        cx.notify();
+    }
+
+    fn keep_mine(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if let Some(tab) = self.tabs.get_mut(ix) {
+            tab.dismissed = mtime(&tab.path);
+            tab.notice = None;
+        }
+        cx.notify();
+    }
+
+    // ---------- drawing ----------
+
+    fn render_tabs(&self, cx: &mut Context<Self>) -> AnyElement {
+        let names: Vec<String> = self.tabs.iter().map(|t| paths::file_name(&t.path)).collect();
+        div()
+            .id("tabs")
+            .flex()
+            .flex_none()
+            .h(px(36.))
+            .overflow_x_scroll()
+            .bg(c(theme::RAIL))
+            .border_b_1()
+            .border_color(c(theme::LINE))
+            .children(self.tabs.iter().enumerate().map(|(ix, tab)| {
+                let active = self.active == Some(ix);
+                let name = names[ix].clone();
+                let dup = names.iter().filter(|n| **n == name).count() > 1;
+                let kind = match &tab.body {
+                    Body::Diff { staged, .. } => Some(if *staged { "staged".to_string() } else { "changes".to_string() }),
+                    _ if dup => tab.path.parent().map(paths::file_name),
+                    _ => None,
+                };
+                let dirty = tab.is_dirty();
+                div()
+                    .id(("tab", ix))
+                    .group("tab")
+                    .relative()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(6.))
+                    .max_w(px(240.))
+                    .pl(px(13.))
+                    .pr(px(6.))
+                    .border_r_1()
+                    .border_color(c(theme::LINE))
+                    .text_size(px(12.5))
+                    .text_color(if active { c(theme::TEXT) } else { c(theme::MUTED) })
+                    .when(active, |d| d.bg(c(theme::BG)).child(div().absolute().top_0().left_0().right_0().h(px(2.)).bg(c(theme::AMBER))))
+                    .hover(|s| s.text_color(c(theme::TEXT)))
+                    .tooltip(ui::tooltip(paths::tildify(&tab.path, &paths::home())))
+                    .on_click(cx.listener(move |this, _, window, cx| this.activate(ix, window, cx)))
+                    .child(div().truncate().when(matches!(tab.body, Body::Diff { .. }), |d| d.italic()).child(name))
+                    .when_some(kind, |d, k| d.child(div().text_size(px(11.)).text_color(c(theme::FAINT)).child(k)))
+                    .child(
+                        div()
+                            .id(("tab-close", ix))
+                            .size(px(20.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(5.))
+                            .hover(|s| s.bg(c(theme::LINE_STRONG)))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.close(ix, window, cx);
+                            }))
+                            .child(if dirty {
+                                div().size(px(8.)).rounded_full().bg(c(theme::TEXT)).into_any_element()
+                            } else {
+                                ui::icon("icons/close.svg", 13.)
+                                    .invisible()
+                                    .when(active, |s| s.visible())
+                                    .group_hover("tab", |s| s.visible())
+                                    .into_any_element()
+                            }),
+                    )
+            }))
+            .into_any_element()
+    }
+
+    fn render_bar(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+        let tab = &self.tabs[ix];
+        let path = paths::tildify(&tab.path, &paths::home());
+        let mut actions = div().flex().items_center().gap(px(4.)).ml_auto().flex_none();
+        let notice: Option<(String, bool)> = match (&tab.body, tab.notice, &tab.error) {
+            (_, _, Some(e)) => Some((e.clone(), true)),
+            (Body::Diff { staged, .. }, _, _) => Some((
+                if *staged { "Staged changes, compared with the last commit" } else { "Unstaged changes, compared with the staged version" }.into(),
+                false,
+            )),
+            (_, Some(Notice::ChangedOnDisk), _) => {
+                actions = actions
+                    .child(ui::small_button("reload", "Reload").on_click(cx.listener(move |this, _, window, cx| this.reload(ix, window, cx))))
+                    .child(ui::small_button("keep", "Keep mine").on_click(cx.listener(move |this, _, _, cx| this.keep_mine(ix, cx))));
+                Some(("Changed on disk.".into(), true))
+            }
+            (_, Some(Notice::DeletedOnDisk), _) => Some(("Deleted on disk. Save to keep it.".into(), true)),
+            (Body::Text { is_new: true, .. }, _, _) => Some(("New file. Save to create it.".into(), false)),
+            _ => None,
+        };
+        if let Body::Diff { root, file, .. } = &tab.body {
+            let target = root.join(&file.path);
+            if target.is_file() {
+                actions = actions.child(ui::small_button("open-file", "Open file").on_click(cx.listener(move |this, _, window, cx| {
+                    this.open(target.clone(), None, true, window, cx)
+                })));
+            }
+        }
+        let reveal = tab.path.clone();
+        actions = actions.child(ui::icon_button("reveal", "icons/external-link.svg", "Show in Finder").on_click(move |_, _, cx| cx.reveal_path(&reveal)));
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(12.))
+            .h(px(30.))
+            .pl(px(14.))
+            .pr(px(6.))
+            .border_b_1()
+            .border_color(c(theme::LINE))
+            .text_size(px(12.))
+            .text_color(c(theme::MUTED))
+            .child(div().min_w_0().truncate().child(path))
+            .when_some(notice, |d, (text, warn)| {
+                d.child(div().flex_1().min_w_0().truncate().text_color(if warn { c(theme::AMBER) } else { c(theme::FAINT) }).child(text))
+            })
+            .child(actions)
+            .into_any_element()
+    }
+
+    fn render_body(&self, ix: usize) -> AnyElement {
+        let tab = &self.tabs[ix];
+        match &tab.body {
+            Body::Text { state, .. } => Editor::new(state).bordered(false).h_full().into_any_element(),
+            Body::Diff { state, .. } => Diff::new(state).into_any_element(),
+            Body::Image => div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .p(px(24.))
+                .child(img(tab.path.clone()).max_w_full().max_h_full().object_fit(ObjectFit::Contain))
+                .into_any_element(),
+            Body::Message(msg) => {
+                let path = tab.path.clone();
+                let path2 = tab.path.clone();
+                div()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        div()
+                            .max_w(px(420.))
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap(px(16.))
+                            .text_color(c(theme::MUTED))
+                            .child(div().text_center().child(msg.clone()))
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap(px(8.))
+                                    .child(ui::text_button("open-default", "Open with default app").on_click(move |_, _, cx| cx.open_with_system(&path)))
+                                    .child(ui::text_button("show-finder", "Show in Finder").on_click(move |_, _, cx| cx.reveal_path(&path2))),
+                            ),
+                    )
+                    .into_any_element()
+            }
+        }
+    }
+}
+
+impl Focusable for EditorArea {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for EditorArea {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(ix) = self.active.filter(|i| *i < self.tabs.len()) else { return div().into_any_element() };
+        div()
+            .track_focus(&self.focus)
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(c(theme::BG))
+            .child(self.render_tabs(cx))
+            .child(self.render_bar(ix, cx))
+            .child(div().flex_1().min_h_0().relative().child(self.render_body(ix)))
+            .into_any_element()
+    }
+}
+
+/// Seconds between checks for changes other programs made to open files.
+pub const DISK_CHECK: Duration = Duration::from_secs(2);
