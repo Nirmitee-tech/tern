@@ -7,6 +7,7 @@ use gpui_kit::component::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use crate::settings::{self, Settings, ThemeChoice};
 use crate::store::{Store, Workspace, now_ms};
 use crate::welcome::WelcomeView;
 use crate::workspace::WorkspaceView;
@@ -208,6 +209,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-+", FontBigger, None),
         KeyBinding::new("cmd--", FontSmaller, None),
         KeyBinding::new("cmd-0", FontReset, None),
+        KeyBinding::new("cmd-,", OpenSettings, None),
         KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new("cmd-h", Hide, None),
         KeyBinding::new("cmd-alt-h", HideOthers, None),
@@ -228,6 +230,21 @@ pub fn set_menus(cx: &mut App) {
     let recent: Vec<MenuItem> =
         cx.global::<AppState>().store.recent().into_iter().take(12).map(|w| MenuItem::action(w.name.clone(), OpenRecent { id: w.id.clone() })).collect();
     let recent = if recent.is_empty() { vec![MenuItem::action("No recent workspaces", NewWindow).disabled(true)] } else { recent };
+    let file = &cx.global::<Settings>().file;
+    let theme_item =
+        |name: &str, value: &str, choice: ThemeChoice| MenuItem::action(name.to_string(), SetTheme { theme: value.into() }).checked(file.theme == choice);
+    let themes = vec![
+        theme_item("Dark", "dark", ThemeChoice::Dark),
+        theme_item("Light", "light", ThemeChoice::Light),
+        theme_item("Match system", "system", ThemeChoice::System),
+    ];
+    let list = &file.terminal_list;
+    let detail_item = |name: &str, value: &str, on: bool| MenuItem::action(name.to_string(), ToggleListDetail { detail: value.into() }).checked(on);
+    let details = vec![
+        detail_item("Folder", "folder", list.show_folder),
+        detail_item("Branch", "branch", list.show_branch),
+        detail_item("Running program", "program", list.show_program),
+    ];
     let view = vec![
         MenuItem::action("Files", ToggleFiles),
         MenuItem::action("Git status", ToggleGit),
@@ -240,9 +257,14 @@ pub fn set_menus(cx: &mut App) {
         MenuItem::action("Bigger text", FontBigger),
         MenuItem::action("Smaller text", FontSmaller),
         MenuItem::action("Default text size", FontReset),
+        MenuItem::separator(),
+        MenuItem::submenu(Menu::new("Theme").items(themes)),
+        MenuItem::submenu(Menu::new("Terminal list shows").items(details)),
     ];
     cx.set_menus([
         Menu::new("Tern").items([
+            MenuItem::action("Settings…", OpenSettings),
+            MenuItem::separator(),
             MenuItem::os_submenu("Services", SystemMenuType::Services),
             MenuItem::separator(),
             MenuItem::action("Hide Tern", Hide),
@@ -287,4 +309,47 @@ pub fn register_global_actions(cx: &mut App) {
     cx.on_action(|_: &NewWindow, cx| open_welcome(cx));
     cx.on_action(|_: &OpenFolder, cx| open_folder(None, cx));
     cx.on_action(|a: &OpenRecent, cx| open_workspace(&a.id, None, cx));
+    cx.on_action(|_: &OpenSettings, cx| open_settings(cx));
+    cx.on_action(|a: &SetTheme, cx| set_theme(&a.theme, cx));
+    cx.on_action(|a: &ToggleListDetail, cx| toggle_list_detail(&a.detail, cx));
+}
+
+/// Open settings.json in the frontmost workspace's editor (any workspace's if a welcome window
+/// is in front), or in the system's app for it when no workspace is open.
+pub fn open_settings(cx: &mut App) {
+    let path = settings::ensure_file(cx);
+    let views = cx.global::<AppState>().views.clone();
+    let active = cx.active_window();
+    let target = views.iter().find(|(h, _)| Some(*h) == active).or(views.first()).and_then(|(h, v)| v.upgrade().map(|v| (*h, v)));
+    match target {
+        // Deferred: a menu click runs inside that window's update, which cannot be re-entered.
+        Some((handle, view)) => cx.defer(move |cx| {
+            let _ = handle.update(cx, |_, window, cx| {
+                window.activate_window();
+                view.update(cx, |v, cx| v.open_path(path, None, window, cx));
+            });
+        }),
+        None => cx.open_with_system(&path),
+    }
+}
+
+pub fn set_theme(name: &str, cx: &mut App) {
+    let choice = match name {
+        "light" => ThemeChoice::Light,
+        "system" => ThemeChoice::System,
+        _ => ThemeChoice::Dark,
+    };
+    settings::update(cx, |f| f.theme = choice);
+}
+
+pub fn toggle_list_detail(detail: &str, cx: &mut App) {
+    settings::update(cx, |f| {
+        let l = &mut f.terminal_list;
+        match detail {
+            "folder" => l.show_folder = !l.show_folder,
+            "branch" => l.show_branch = !l.show_branch,
+            "program" => l.show_program = !l.show_program,
+            _ => {}
+        }
+    });
 }

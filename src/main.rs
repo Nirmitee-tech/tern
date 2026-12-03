@@ -55,9 +55,7 @@ fn main() {
     });
     application.run(|cx: &mut App| {
         gpui_kit::init(cx);
-        theme::apply(cx);
-        let settings = settings::Settings::detect(cx);
-        cx.set_global(settings);
+        settings::init(cx);
         cx.set_global(app::AppState::new());
         app::bind_keys(cx);
         app::register_global_actions(cx);

@@ -179,7 +179,15 @@ impl BranchPicker {
                     .when(!current, |d| d.hover(|s| s.bg(c(theme::HOVER))))
                     .on_click(move |_, _, cx| me.update(cx, |this, cx| this.switch(b.clone(), cx)))
                     .child(div().w(px(14.)).flex_none().text_color(c(theme::AMBER)).when(current, |d| d.child(ui::icon("icons/check.svg", 13.))))
-                    .child(div().flex_1().min_w_0().truncate().text_size(px(12.5)).text_color(if current { c(theme::TEXT) } else { c(0xc4cbd8) }).child(name))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(12.5))
+                            .text_color(if current { c(theme::TEXT) } else { c(theme::TEXT_SOFT) })
+                            .child(name),
+                    )
                     .when(switching, |d| d.child(div().flex_none().text_size(px(11.)).text_color(c(theme::FAINT)).child("Switching…")))
                     .into_any_element(),
             );

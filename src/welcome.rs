@@ -18,8 +18,14 @@ impl WelcomeView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        // The list shows which workspaces are open elsewhere; keep it current.
-        cx.observe_window_activation(window, |_, _, cx| cx.notify()).detach();
+        // The list shows which workspaces are open elsewhere; keep it current. A settings.json
+        // edited elsewhere is picked up when the window comes forward.
+        cx.observe_window_activation(window, |_, _, cx| {
+            crate::settings::check_file(cx);
+            cx.notify()
+        })
+        .detach();
+        cx.observe_window_appearance(window, |_, _, cx| crate::settings::appearance_changed(cx)).detach();
         WelcomeView { focus }
     }
 
@@ -66,7 +72,7 @@ impl Render for WelcomeView {
                 .px(px(10.))
                 .py(px(14.))
                 .pr(px(44.))
-                .hover(|s| s.bg(c(0x1c212c)))
+                .hover(|s| s.bg(c(theme::HOVER)))
                 .on_click(move |_, _, cx| app::open_workspace(&id, Some(me), cx))
                 .child(
                     div()
@@ -88,7 +94,7 @@ impl Render for WelcomeView {
                                 .px(px(8.))
                                 .py(px(1.))
                                 .rounded(px(5.))
-                                .bg(c(0x1f2533))
+                                .bg(c(theme::SURFACE))
                                 .border_1()
                                 .border_color(c(theme::LINE))
                                 .text_size(px(12.))
@@ -184,13 +190,13 @@ impl Render for WelcomeView {
                                     .py(px(8.))
                                     .rounded(px(7.))
                                     .bg(c(theme::AMBER))
-                                    .text_color(c(0x1d1505))
+                                    .text_color(c(theme::ON_AMBER))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .hover(|s| s.bg(c(0xf0b562)))
+                                    .hover(|s| s.bg(c(theme::AMBER_HOVER)))
                                     .on_click(move |_, _, cx| app::open_folder(Some(me), cx))
-                                    .child(ui::icon("icons/folder-open.svg", 16.).text_color(c(0x1d1505)))
+                                    .child(ui::icon("icons/folder-open.svg", 16.).text_color(c(theme::ON_AMBER)))
                                     .child("Open folder")
-                                    .child(div().px(px(5.)).rounded(px(4.)).bg(theme::ca(0x000000, 0.16)).text_size(px(11.)).child("⌘O")),
+                                    .child(div().px(px(5.)).rounded(px(4.)).bg(theme::hexa(0x000000, 0.16)).text_size(px(11.)).child("⌘O")),
                             ),
                         )
                         .child(list),

@@ -44,10 +44,11 @@ Details, and how to run the comparison yourself, are under [Memory and CPU](#mem
 ### Terminals
 
 - **Several terminals, each in its own folder.** The list on the left shows each one's project, folder, git branch
-  and running program, and follows `cd`.
+  and running program, and follows `cd`. The settings button under the list hides the lines you don't need, down to
+  names only.
 - **Groups and colours.** "Group this project's terminals" puts all terminals of a git project under one header.
-  Every terminal has a menu (its **⋯** or a right-click) to rename it, copy its path, colour it, move it to a group
-  or close it.
+  Every terminal has a menu (its **⋯** or a right-click) to rename it, copy its path, colour it (its whole row is
+  tinted), move it to a group or close it.
 - **Workspaces that save themselves.** Terminals, folders, names, groups, open files and layout come back when you
   reopen Tern; older workspaces are a click away in **File → Open recent**.
 - **Paths and links you can click.** ⌘-click `src/app.ts:12:5` in any output to open the file at that line, or a
@@ -88,6 +89,12 @@ Details, and how to run the comparison yourself, are under [Memory and CPU](#mem
 - **Background agents cost almost nothing**: terminals you aren't looking at keep running but aren't drawn.
 - **See what each terminal is running** at a glance in the list.
 
+### Themes and settings
+
+- **Dark, light, or matching macOS**, from the settings button under the terminal list or **View → Theme**.
+- **One settings file** for the theme, the terminal font, what the terminal list shows and any colour you want to
+  change. See [Settings](#settings).
+
 ## Install
 
 Tern runs on macOS 13 or later (developed and tested on Apple silicon). There are no prebuilt downloads yet, so you
@@ -121,6 +128,50 @@ without warnings.
 | ⌘S | Save the open file |
 | ⌘W / ⇧⌘W | Close the tab / the window |
 | ⌘= / ⌘- / ⌘0 | Text size bigger / smaller / reset |
+| ⌘, | Open the settings file |
+
+## Settings
+
+Settings live in one JSON file, `~/Library/Application Support/Tern/settings.json`. Open it with ⌘, (it opens in
+Tern's editor) or **Open settings file** under the terminal list. Changes apply when you save, with no restart.
+Changing a setting from a menu rewrites the file with every option at its current value, so the file always shows
+what you can set.
+
+```json
+{
+  "theme": "dark",
+  "fontFamily": "auto",
+  "fontSize": 13,
+  "terminalList": {
+    "showFolder": true,
+    "showBranch": true,
+    "showProgram": true,
+    "colorStrength": 0.16
+  },
+  "colors": {
+    "dark": { "accent": "#e9a84c" },
+    "light": {}
+  }
+}
+```
+
+| Setting | Values |
+| --- | --- |
+| `theme` | `"dark"`, `"light"` or `"system"` (follows macOS) |
+| `fontFamily` | A font installed on your Mac, or `"auto"` (JetBrains Mono, else SF Mono, else Menlo) |
+| `fontSize` | The terminal's text size, 6–40. ⌘= and ⌘- change it until you quit; ⌘0 returns to this |
+| `terminalList` | Which lines each terminal shows under its name, and how strongly a terminal's colour tints its row (0–1) |
+| `colors` | Colours to change in the dark or light theme, as `"name": "#rrggbb"` |
+
+Colour names: `background`, `sidebar`, `selected`, `hover`, `surface`, `border`, `borderStrong`, `borderHover`,
+`text`, `textSoft`, `textStrong`, `muted`, `faint`, `accent`, `accentHover`, `accentActive`, `onAccent`,
+`selection`, `searchMatch`, `overlay`, `editorActiveLine`, `editorLineNumber`, `editorActiveLineNumber`, `red`,
+`orange`, `yellow`, `green`, `cyan`, `blue`, `violet`, `pink`, `gray`, and the terminal's 16 colours `terminalBlack`,
+`terminalRed`, `terminalGreen`, `terminalYellow`, `terminalBlue`, `terminalMagenta`, `terminalCyan`,
+`terminalWhite`, and the same with `Bright` (`terminalBrightRed`, …).
+
+If the file has a mistake, Tern tells you what it is. A file that isn't valid JSON is ignored until it's fixed, and
+the settings already in use stay.
 
 ## Memory and CPU
 

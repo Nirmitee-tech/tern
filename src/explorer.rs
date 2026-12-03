@@ -545,11 +545,11 @@ impl Explorer {
                         let dotfile = entry.name.starts_with('.');
                         let path = entry.path.clone();
                         let name_color = if active {
-                            c(0xffffff)
+                            c(theme::TEXT_STRONG)
                         } else if dotfile {
                             c(theme::MUTED)
                         } else if entry.is_dir {
-                            c(0xc8d2e2)
+                            c(theme::TEXT_SOFT)
                         } else {
                             c(theme::TEXT)
                         };
@@ -643,7 +643,7 @@ impl Explorer {
                     }
                     Hit::Line { path, line, text, hit } => {
                         let (open, line_no) = (path.clone(), *line);
-                        let mark = HighlightStyle { color: Some(c(0xffffff)), background_color: Some(c(0x5a4a26)), ..Default::default() };
+                        let mark = HighlightStyle { color: Some(c(theme::TEXT_STRONG)), background_color: Some(c(theme::MATCH)), ..Default::default() };
                         div()
                             .id(("hit-line", ix))
                             .h(px(ROW_H))

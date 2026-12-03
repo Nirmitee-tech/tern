@@ -51,8 +51,9 @@ it to /Applications).
 | `src/gitpanel.rs`, `src/branches.rs`, `src/git.rs` | Git changes, history graph, branch switcher, and reading git |
 | `src/editor.rs` | Open files and diffs |
 | `src/store.rs` | Saved workspaces (`state.json`) |
+| `src/settings.rs`, `src/theme.rs` | `settings.json`, and the colours of the dark and light themes |
 | `src/control.rs` | The local socket used by the `tern` command and by the tests |
-| `src/procinfo.rs`, `src/paths.rs`, `src/theme.rs`, `src/ui.rs` | Helpers |
+| `src/procinfo.rs`, `src/paths.rs`, `src/ui.rs` | Helpers |
 | `bin/tern` | The `tern <file>` shell command |
 | `tests/` | End-to-end tests and benchmarks (Node scripts) |
 | `docs/history.md` | The decision log: what was built, why, and what was tried |
@@ -63,13 +64,14 @@ Tern is built on [GPUI](https://www.gpui.rs) through [GPUI Kit](https://github.c
 ## Tests
 
 ```sh
-cargo test                                   # unit tests: git parsing, graph layout, search, paths, keys, store
+cargo test                                   # unit tests: git parsing, graph layout, search, paths, keys, store, settings
 cargo build --features test-support          # a debug build the end-to-end tests drive (adds screenshots)
 node tests/smoke.mjs                         # terminals, files, editor and git against a throwaway repository
 node tests/tabs.mjs                          # the terminal menu, colours and groups, with real clicks
 node tests/mouse.mjs                         # the mouse wheel in full-screen programs and the shell
 node tests/files.mjs                         # file search, new files and folders, dragging onto a terminal
 node tests/git.mjs                           # git list and tree, history, commit diffs, switching branches
+node tests/settings.mjs                      # tinted rows, what the list shows, the light theme, settings.json reloads
 ```
 
 The end-to-end tests need Node 18 or later. Each starts its own Tern with a temporary data folder and drives it
@@ -78,7 +80,7 @@ to a folder to keep their screenshots, and `TERN_KEEP=1` to keep their temporary
 
 The control socket accepts test commands only when Tern was started with `TERN_TEST=1`: `state` (what's on screen),
 `type`, `key`, `mouse` (click, move, scroll, drag, file drop), `action`, `tab`, `explorer`, `git`, `branch`,
-`screenshot` and `quit`. They're implemented in `src/control.rs` and `test_command` in `src/workspace.rs`. A new
+`settings`, `screenshot` and `quit`. They're implemented in `src/control.rs` and `test_command` in `src/workspace.rs`. A new
 feature should come with a test in this style, and new logic with unit tests.
 
 ## Keep it small and fast
@@ -97,6 +99,9 @@ folders>` compares Tern with Terminal and Warp on the same work.
 Some things learned the hard way, all in `docs/history.md`: a blinking cursor kept about 100 MB of graphics memory;
 polling `lsof` cost CPU where a system call costs nothing; work that runs on a timer should run only when its
 result can be seen.
+
+Colours come from `theme.rs` tokens (`c(theme::TEXT)`), never hex values in views, so the light theme and the
+colours people set in `settings.json` reach every part of the app.
 
 ## Style
 

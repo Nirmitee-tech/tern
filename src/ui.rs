@@ -69,7 +69,7 @@ pub fn text_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> 
         .bg(c(theme::RAISED))
         .text_color(c(theme::TEXT))
         .font_weight(FontWeight::MEDIUM)
-        .hover(|s| s.border_color(c(0x4a5570)))
+        .hover(|s| s.border_color(c(theme::BORDER_HOVER)))
         .child(label.into())
 }
 
@@ -84,7 +84,7 @@ pub fn small_button(id: impl Into<ElementId>, label: impl Into<SharedString>) ->
         .bg(c(theme::RAISED))
         .text_size(px(12.))
         .text_color(c(theme::TEXT))
-        .hover(|s| s.border_color(c(0x4a5570)))
+        .hover(|s| s.border_color(c(theme::BORDER_HOVER)))
         .child(label.into())
 }
 

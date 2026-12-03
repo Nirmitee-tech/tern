@@ -38,6 +38,13 @@ Scope rule: few features. A new feature has to serve one of the four above.
 11. **Compared with Warp and Terminal** (`tests/compare.mjs`): with three Claude Code sessions Tern used 111 MB,
     Terminal 167 MB and a Warp already in use 623 MB; Tern printed a million lines about 5× faster than Terminal
     and used 0.6% CPU for steady output against Terminal's 10.2%. Warp was measured as it was, not restarted.
+12. **Tinted terminal rows, a light theme and a settings file.** A coloured terminal showed only a small dot, which
+    was easy to miss; now its whole row is tinted. The terminal list can hide the folder, branch and running
+    program lines (down to names only). Themes: dark, light, or following macOS. Everything is in one
+    `settings.json`, which the settings button under the list and the View menu also change. Measured before and
+    after on the same machine (three runs of `tests/measure.mjs` each): idle 80–83 MB and 0% CPU both; a hidden
+    terminal printing 0.4% both; a burst 15–16% both; files open settled at 64–111 MB before and 84–111 MB after
+    (that scenario swings by about 25 MB from run to run in both); binary 165 KB larger.
 
 ## Decisions and why
 
@@ -65,6 +72,14 @@ Scope rule: few features. A new feature has to serve one of the four above.
 | A remote branch label is left out when its local branch is on the same commit | Two labels for one branch crowded out the message; ahead/behind already shows in the panel header. |
 | Branch switching runs `git switch` (`-c … --track` for a remote branch) and shows git's message on failure | Tern does not stash or force anything; git decides, and its reason is clear enough to act on. |
 | After a switch, the panels and every terminal's branch label are read again | A switch from the button is not a terminal command, so nothing else would notice it. |
+| A coloured terminal's whole row is tinted (16% of the colour, stronger on hover and when active) instead of a dot | The dot was easy to miss; a tint is seen at a glance and costs nothing to draw. |
+| Settings in one JSON file, `settings.json` next to `state.json`, not YAML or TOML | serde_json is already in the app (no new dependency, no bigger binary) and `state.json` is JSON too. YAML would add a crate and indentation mistakes. Parsing takes microseconds, once. |
+| Re-read `settings.json` only when its modification time changes: checked on the existing 2-second open-file timer, when a window comes forward, and at once when Tern saves it | No file-watcher thread and no new timer: one file-status call that rides on work already done. |
+| Colours are named tokens in a table of atomics; a theme switch refills the table and redraws | A colour lookup is one load and nothing is cached per view, so switching theme costs one redraw. Colours set in `settings.json` go into the same table. |
+| A menu change rewrites the whole settings file, keeping keys Tern doesn't know | The file then lists every option and its value, which documents it; plain JSON can't carry comments. |
+| A settings file that isn't valid JSON is ignored (previous settings stay); other mistakes are repaired and reported | A half-typed edit never breaks the app, and the message says what to fix. |
+| "Match system" follows macOS through GPUI's appearance observer; Dark and Light also set the native appearance | No polling; alerts and the file picker match the chosen theme. |
+| Dim terminal text is blended a third of the way to the background (was: two-thirds brightness) | Works on a light background too. |
 | Release build: thin LTO, stripped, abort on panic | Smaller, faster binary. |
 | Keep macOS-only code in `procinfo.rs`, `control.rs` (Unix socket) and `scripts/bundle.sh` | Keeps the Windows port contained. |
 

@@ -4,10 +4,10 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use gpui_kit::component::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem};
+use gpui_kit::component::{Icon, IconName};
 use gpui_kit::component::{Sizable, TitleBar};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -18,7 +18,7 @@ use crate::editor::{DISK_CHECK, EditorArea, EditorEvent};
 use crate::explorer::{Explorer, ExplorerEvent};
 use crate::gitpanel::{GitPanel, GitPanelEvent};
 use crate::paths;
-use crate::settings::{DEFAULT_FONT_SIZE, Settings};
+use crate::settings::{self, Settings, ThemeChoice};
 use crate::store::{Group, Panel, TAB_COLORS, TerminalState, Workspace, new_id};
 use crate::terminal::view::{TerminalEvent, TerminalView};
 use crate::theme::{self, c};
@@ -120,11 +120,13 @@ impl WorkspaceView {
                     this.save(cx);
                 }
             }),
+            cx.observe_window_appearance(window, |_, _, cx| settings::appearance_changed(cx)),
             cx.observe_window_activation(window, |this, window, cx| {
                 this.window_active = window.is_window_active();
                 if this.window_active {
                     this.refresh_panels(cx);
                     this.editor.update(cx, |ed, cx| ed.check_disk(window, cx));
+                    settings::check_file(cx);
                 }
             }),
         ];
@@ -140,8 +142,11 @@ impl WorkspaceView {
             loop {
                 cx.background_executor().timer(DISK_CHECK).await;
                 // A few file-status calls every 2 seconds; cheap enough to run while in the background,
-                // where AI agents and builds edit files too.
-                let alive = this.update_in(cx, |this, window, cx| this.editor.update(cx, |ed, cx| ed.check_disk(window, cx)));
+                // where AI agents and builds edit files too. settings.json rides along (one more call).
+                let alive = this.update_in(cx, |this, window, cx| {
+                    this.editor.update(cx, |ed, cx| ed.check_disk(window, cx));
+                    settings::check_file(cx);
+                });
                 if alive.is_err() {
                     break;
                 }
@@ -766,6 +771,8 @@ impl WorkspaceView {
 
     fn on_save(&mut self, _: &SaveFile, window: &mut Window, cx: &mut Context<Self>) {
         self.editor.update(cx, |ed, cx| ed.save_active(window, cx));
+        // Saving settings.json here applies it at once.
+        settings::check_file_now(cx);
     }
 
     fn toggle_panel(&mut self, panel: Panel, window: &mut Window, cx: &mut Context<Self>) {
@@ -1026,6 +1033,7 @@ impl WorkspaceView {
                 div()
                     .flex()
                     .flex_none()
+                    .items_center()
                     .gap(px(4.))
                     .p(px(8.))
                     .border_t_1()
@@ -1052,6 +1060,14 @@ impl WorkspaceView {
                     .child(
                         ui::icon_button("term-in-folder", "icons/folder-plus.svg", "New terminal in another folder (⇧⌘T)")
                             .on_click(cx.listener(|this, _, window, cx| this.on_new_terminal_in_folder(&NewTerminalInFolder, window, cx))),
+                    )
+                    .child(
+                        Button::new("rail-settings")
+                            .icon(Icon::new(IconName::Settings).with_size(px(16.)).text_color(c(theme::MUTED)))
+                            .ghost()
+                            .with_size(px(26.))
+                            .tooltip("Theme and terminal list")
+                            .dropdown_menu(settings_menu),
                     ),
             )
             .into_any_element()
@@ -1060,23 +1076,33 @@ impl WorkspaceView {
     fn term_item(&self, ix: usize, group: Option<&Group>, cx: &mut Context<Self>) -> AnyElement {
         let home = paths::home();
         let weak = cx.entity().downgrade();
+        let list = cx.global::<Settings>().file.terminal_list.clone();
         let t = self.terminals[ix].read(cx);
         let id = t.state.id.clone();
         let active = self.active == Some(ix);
-        let dot = t.state.color.as_deref().and_then(theme::tab_color);
         let name: AnyElement = match &self.rename {
             Some(Rename::Terminal(rid, input)) if *rid == t.state.id => Input::new(input).small().into_any_element(),
             _ => div()
-                .flex()
-                .items_center()
-                .gap(px(6.))
                 .min_w_0()
-                .when_some(dot, |d, hex| d.child(div().size(px(8.)).flex_none().rounded_full().bg(c(hex))))
-                .child(div().truncate().font_weight(FontWeight::MEDIUM).text_color(if active { c(theme::TEXT) } else { c(0xc3c9d4) }).child(t.display_name()))
+                .truncate()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(if active { c(theme::TEXT) } else { c(theme::TEXT_SOFT) })
+                .child(t.display_name())
                 .into_any_element(),
         };
         let tip = format!("{}{}", paths::tildify(&t.info.cwd, &home), if ix < 9 { format!("  (⌘{})", ix + 1) } else { String::new() });
-        let meta = (t.info.branch.is_some() || t.info.process.is_some()).then(|| {
+        // A coloured terminal's whole row is tinted; stronger on hover and when it is the active one.
+        let tint = t.state.color.as_deref().and_then(theme::tab_color);
+        let k = list.color_strength;
+        let (bg_idle, bg_hover, bg_active) = match tint {
+            Some(tk) => (Some(theme::ca(tk, k)), theme::ca(tk, (k * 1.45).min(1.)), theme::ca(tk, (k * 2.).min(1.))),
+            None => (None, c(theme::HOVER), c(theme::RAISED)),
+        };
+        let branch = t.info.branch.clone().filter(|_| list.show_branch);
+        let process = t.info.process.clone().filter(|_| list.show_program);
+        let folder = list.show_folder.then(|| paths::abbreviate(&t.info.cwd, &home, 2));
+        let compact = folder.is_none() && branch.is_none() && process.is_none();
+        let meta = (branch.is_some() || process.is_some()).then(|| {
             div()
                 .flex()
                 .gap(px(10.))
@@ -1084,7 +1110,7 @@ impl WorkspaceView {
                 .text_size(px(11.5))
                 .text_color(c(theme::FAINT))
                 .min_w_0()
-                .when_some(t.info.branch.clone(), |d, b| {
+                .when_some(branch, |d, b| {
                     d.child(
                         div()
                             .flex()
@@ -1095,9 +1121,10 @@ impl WorkspaceView {
                             .child(div().truncate().child(b)),
                     )
                 })
-                .when_some(t.info.process.clone(), |d, p| d.child(div().flex_none().text_color(c(theme::AMBER)).child(p)))
+                .when_some(process, |d, p| d.child(div().flex_none().text_color(c(theme::AMBER)).child(p)))
         });
         let guide = group.map(|g| g.color.as_deref().and_then(theme::tab_color).unwrap_or(theme::MUTED));
+        let (top, bar) = if compact { (5., 7.) } else { (7., 9.) };
         let menu_id = id.clone();
         let more_id = id.clone();
         let more_weak = weak.clone();
@@ -1106,14 +1133,15 @@ impl WorkspaceView {
             .group("term-item")
             .relative()
             .px(px(13.))
-            .py(px(8.))
+            .py(px(if compact { 6. } else { 8. }))
             .pr(px(48.))
             .mb(px(2.))
             .rounded(px(7.))
             .when(group.is_some(), |d| d.ml(px(12.)))
-            .when_some(guide, |d, hex| d.child(div().absolute().left(px(-7.)).top(px(2.)).bottom(px(2.)).w(px(2.)).rounded(px(1.)).bg(theme::ca(hex, 0.55))))
-            .when(active, |d| d.bg(c(theme::RAISED)).child(div().absolute().left_0().top(px(9.)).bottom(px(9.)).w(px(3.)).rounded(px(2.)).bg(c(theme::AMBER))))
-            .when(!active, |d| d.hover(|s| s.bg(c(theme::HOVER))))
+            .when_some(guide, |d, tk| d.child(div().absolute().left(px(-7.)).top(px(2.)).bottom(px(2.)).w(px(2.)).rounded(px(1.)).bg(theme::ca(tk, 0.55))))
+            .when_some(bg_idle.filter(|_| !active), |d, bg| d.bg(bg))
+            .when(active, |d| d.bg(bg_active).child(div().absolute().left_0().top(px(bar)).bottom(px(bar)).w(px(3.)).rounded(px(2.)).bg(c(theme::AMBER))))
+            .when(!active, |d| d.hover(move |s| s.bg(bg_hover)))
             .tooltip(ui::tooltip(tip))
             .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
                 if e.click_count() >= 2 {
@@ -1123,13 +1151,13 @@ impl WorkspaceView {
                 }
             }))
             .child(name)
-            .child(div().mt(px(1.)).truncate().text_size(px(12.)).text_color(c(theme::MUTED)).child(paths::abbreviate(&t.info.cwd, &home, 2)))
+            .children(folder.map(|f| div().mt(px(1.)).truncate().text_size(px(12.)).text_color(c(theme::MUTED)).child(f)))
             .children(meta)
             .child(
                 div()
                     .id(SharedString::from(format!("term-close-{id}")))
                     .absolute()
-                    .top(px(7.))
+                    .top(px(top))
                     .right(px(27.))
                     .size(px(20.))
                     .flex()
@@ -1147,7 +1175,7 @@ impl WorkspaceView {
                     .child(ui::icon("icons/close.svg", 14.)),
             )
             .child(
-                div().absolute().top(px(6.)).right(px(5.)).child(
+                div().absolute().top(px(top - 1.)).right(px(5.)).child(
                     Button::new(SharedString::from(format!("term-more-{id}")))
                         .icon(IconName::Ellipsis)
                         .ghost()
@@ -1163,7 +1191,7 @@ impl WorkspaceView {
     fn group_header(&self, group: &Group, count: usize, has_active: bool, cx: &mut Context<Self>) -> AnyElement {
         let weak = cx.entity().downgrade();
         let gid = group.id.clone();
-        let hex = group.color.as_deref().and_then(theme::tab_color).unwrap_or(theme::MUTED);
+        let dot = group.color.as_deref().and_then(theme::tab_color).unwrap_or(theme::MUTED);
         let name: AnyElement = match &self.rename {
             Some(Rename::Group(rid, input)) if *rid == group.id => Input::new(input).small().into_any_element(),
             _ => div().truncate().font_weight(FontWeight::SEMIBOLD).child(group.name.clone()).into_any_element(),
@@ -1199,7 +1227,7 @@ impl WorkspaceView {
                 }
             }))
             .child(div().text_color(c(theme::FAINT)).child(ui::icon(if group.collapsed { "icons/chevron-right.svg" } else { "icons/chevron-down.svg" }, 12.)))
-            .child(div().size(px(9.)).flex_none().rounded_full().bg(c(hex)))
+            .child(div().size(px(9.)).flex_none().rounded_full().bg(c(dot)))
             .child(div().flex_1().min_w_0().child(name))
             .child(div().flex_none().text_size(px(11.5)).text_color(c(theme::FAINT)).child(count.to_string()))
             .child(
@@ -1304,7 +1332,10 @@ impl Render for WorkspaceView {
                 let s = cx.global::<Settings>().font_size - 1.;
                 this.set_font_size(s, cx)
             }))
-            .on_action(cx.listener(|this, _: &FontReset, _, cx| this.set_font_size(DEFAULT_FONT_SIZE, cx)))
+            .on_action(cx.listener(|this, _: &FontReset, _, cx| {
+                let s = cx.global::<Settings>().file.font_size;
+                this.set_font_size(s, cx)
+            }))
             .on_action(cx.listener(|this, _: &RenameWorkspace, window, cx| this.start_rename_workspace(window, cx)))
             .on_action(cx.listener(|_, _: &Minimize, window, _| window.minimize_window()))
             .on_action(cx.listener(|_, _: &Zoom, window, _| window.zoom_window()))
@@ -1361,7 +1392,7 @@ fn on_ws(
 fn swatch(name: Option<&str>) -> Div {
     let d = div().size(px(10.)).flex_none().rounded_full();
     match name.and_then(theme::tab_color) {
-        Some(hex) => d.bg(c(hex)),
+        Some(tk) => d.bg(c(tk)),
         None => d.border_1().border_color(c(theme::FAINT)),
     }
 }
@@ -1385,6 +1416,32 @@ fn color_items(mut menu: PopupMenu, current: Option<String>, pick: Rc<dyn Fn(Opt
         );
     }
     menu
+}
+
+/// The terminal list's settings button: what each row shows, the theme, and the settings file.
+fn settings_menu(menu: PopupMenu, window: &mut Window, cx: &mut Context<PopupMenu>) -> PopupMenu {
+    let f = cx.global::<Settings>().file.clone();
+    let l = &f.terminal_list;
+    let detail =
+        |label: &'static str, key: &'static str, on: bool| PopupMenuItem::new(label).checked(on).on_click(move |_, _, cx| app::toggle_list_detail(key, cx));
+    let theme = f.theme;
+    menu.label("Terminal list shows")
+        .item(detail("Folder", "folder", l.show_folder))
+        .item(detail("Branch", "branch", l.show_branch))
+        .item(detail("Running program", "program", l.show_program))
+        .separator()
+        .submenu("Theme", window, cx, move |m, _, _| {
+            let pick = |label: &'static str, key: &'static str, choice: ThemeChoice| {
+                PopupMenuItem::new(label).checked(theme == choice).on_click(move |_, _, cx| app::set_theme(key, cx))
+            };
+            m.item(pick("Dark", "dark", ThemeChoice::Dark)).item(pick("Light", "light", ThemeChoice::Light)).item(pick(
+                "Match system",
+                "system",
+                ThemeChoice::System,
+            ))
+        })
+        .separator()
+        .menu("Open settings file", Box::new(OpenSettings))
 }
 
 fn terminal_menu(ws: WeakEntity<WorkspaceView>, id: String, menu: PopupMenu, window: &mut Window, cx: &mut Context<PopupMenu>) -> PopupMenu {

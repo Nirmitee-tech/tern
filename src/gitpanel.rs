@@ -19,7 +19,7 @@ const ROW_H: f32 = 26.;
 const LANE_W: f32 = 12.;
 /// Lanes drawn. Lanes past the last one share it (drawn faint), so every commit keeps its dot.
 const MAX_LANES: usize = 10;
-const LANE_COLORS: [u32; 8] = [theme::BLUE, theme::GREEN, theme::AMBER, theme::VIOLET, 0x6cc7c7, 0xe58fb5, 0xe8a06a, theme::RED];
+const LANE_COLORS: [theme::Token; 8] = [theme::BLUE, theme::GREEN, theme::AMBER, theme::VIOLET, theme::CYAN, theme::PINK, theme::ORANGE, theme::RED];
 
 pub enum GitPanelEvent {
     OpenDiff {
@@ -397,7 +397,7 @@ impl GitPanel {
                                         .min_w_0()
                                         .truncate()
                                         .text_size(px(12.5))
-                                        .text_color(if commit.is_head { c(theme::TEXT) } else { c(0xc4cbd8) })
+                                        .text_color(if commit.is_head { c(theme::TEXT) } else { c(theme::TEXT_SOFT) })
                                         .when(commit.is_head, |d| d.font_weight(FontWeight::MEDIUM))
                                         .child(commit.subject.clone()),
                                 ),
@@ -534,7 +534,7 @@ impl GitPanel {
                     .text_color(c(theme::FAINT))
                     .child(ui::icon(if open { "icons/chevron-down.svg" } else { "icons/chevron-right.svg" }, 12.)),
             )
-            .child(div().min_w_0().truncate().text_color(c(0xc8d2e2)).child(label.to_string()))
+            .child(div().min_w_0().truncate().text_color(c(theme::TEXT_SOFT)).child(label.to_string()))
             .into_any_element()
     }
 

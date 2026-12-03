@@ -563,7 +563,7 @@ fn index_rgb(index: usize, colors: &Colors) -> Rgb {
         return rgb;
     }
     let hex = match index {
-        0..=15 => theme::ANSI[index],
+        0..=15 => theme::ansi(index),
         16..=231 => {
             let i = index - 16;
             let level = |v: usize| if v == 0 { 0 } else { (v * 40 + 55) as u32 };
@@ -573,19 +573,19 @@ fn index_rgb(index: usize, colors: &Colors) -> Rgb {
             let g = (8 + (index - 232) * 10) as u32;
             (g << 16) | (g << 8) | g
         }
-        256 => theme::TEXT,  // foreground
-        257 => theme::BG,    // background
-        258 => theme::AMBER, // cursor
-        259..=266 => dim(theme::ANSI[index - 259]),
-        267 => 0xf2f4f8,   // bright foreground
-        _ => theme::MUTED, // dim foreground
+        256 => theme::hex(theme::TEXT),  // foreground
+        257 => theme::hex(theme::BG),    // background
+        258 => theme::hex(theme::AMBER), // cursor
+        259..=266 => dim(theme::ansi(index - 259)),
+        267 => theme::hex(theme::TEXT_STRONG), // bright foreground
+        _ => theme::hex(theme::MUTED),         // dim foreground
     };
     Rgb { r: (hex >> 16) as u8, g: (hex >> 8) as u8, b: hex as u8 }
 }
 
+/// A third of the way towards the background: darker in the dark theme, lighter in the light one.
 fn dim(hex: u32) -> u32 {
-    let f = |v: u32| v * 2 / 3;
-    (f(hex >> 16 & 0xff) << 16) | (f(hex >> 8 & 0xff) << 8) | f(hex & 0xff)
+    theme::mix(hex, theme::hex(theme::BG), 0.34)
 }
 
 fn resolve(color: Color, colors: &Colors) -> Hsla {
@@ -787,7 +787,10 @@ fn is_wide(c: char) -> bool {
 
 impl Render for TerminalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let settings = cx.global::<Settings>().clone();
+        let (family, font_size) = {
+            let s = cx.global::<Settings>();
+            (s.mono_family.clone(), s.font_size)
+        };
         let focused = self.focus.is_focused(window);
         let body = if let Some(err) = &self.error {
             div().p_4().text_color(c(theme::RED)).child(err.clone()).into_any_element()
@@ -804,7 +807,7 @@ impl Render for TerminalView {
                             }
                         });
                     };
-                    build_frame(&term, bounds, settings.mono_family.clone(), px(settings.font_size), focused, &layout, &mut resize, window)
+                    build_frame(&term, bounds, family, px(font_size), focused, &layout, &mut resize, window)
                 },
                 move |_, frame, window, cx| {
                     for (b, color) in frame.backgrounds {

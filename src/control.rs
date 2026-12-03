@@ -70,6 +70,16 @@ fn workspace_views(cx: &App) -> Vec<(AnyWindowHandle, WeakEntity<crate::workspac
     cx.global::<AppState>().views.clone()
 }
 
+fn settings_state(cx: &App) -> Value {
+    let s = cx.global::<crate::settings::Settings>();
+    json!({
+        "file": s.file, "path": crate::settings::path(), "dark": crate::theme::is_dark(),
+        "accent": format!("#{:06x}", crate::theme::hex(crate::theme::AMBER)),
+        "background": format!("#{:06x}", crate::theme::hex(crate::theme::BG)),
+        "fontFamily": s.mono_family, "fontSize": s.font_size,
+    })
+}
+
 fn handle(req: &Value, testing: bool, cx: &mut App) -> Value {
     let cmd = req["cmd"].as_str().unwrap_or("");
     let target = workspace_views(cx).into_iter().find(|(_, v)| v.upgrade().is_some());
@@ -92,7 +102,20 @@ fn handle(req: &Value, testing: bool, cx: &mut App) -> Value {
         "state" => {
             let windows: Vec<Value> = workspace_views(cx).into_iter().filter_map(|(_, v)| v.upgrade()).map(|v| v.read(cx).test_state(cx)).collect();
             let welcome = cx.global::<AppState>().windows.iter().filter(|(_, id)| id.is_none()).count();
-            json!({"workspaces": windows, "welcome": welcome})
+            json!({"workspaces": windows, "welcome": welcome, "settings": settings_state(cx)})
+        }
+        "settings" => {
+            // Settings as the menus change them: "theme" (dark/light/system), "detail"
+            // (folder/branch/program, toggled), "check" (read settings.json now), "open" (in the editor).
+            let value = req["value"].as_str().unwrap_or("");
+            match req["op"].as_str().unwrap_or("") {
+                "theme" => app::set_theme(value, cx),
+                "detail" => app::toggle_list_detail(value, cx),
+                "check" => crate::settings::check_file_now(cx),
+                "open" => app::open_settings(cx),
+                _ => return json!({"error": "unknown settings op"}),
+            }
+            settings_state(cx)
         }
         "screenshot" if req["window"] == "welcome" => {
             let handle = cx.global::<AppState>().windows.iter().find(|(_, id)| id.is_none()).map(|(h, _)| *h);

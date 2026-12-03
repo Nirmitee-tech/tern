@@ -30,6 +30,7 @@ actions!(
         ShowAll,
         Minimize,
         Zoom,
+        OpenSettings,
     ]
 );
 
@@ -43,4 +44,18 @@ pub struct SelectTerminal {
 #[action(namespace = tern)]
 pub struct OpenRecent {
     pub id: String,
+}
+
+/// Theme from the View menu: "dark", "light" or "system".
+#[derive(Clone, PartialEq, Deserialize, schemars::JsonSchema, Action)]
+#[action(namespace = tern)]
+pub struct SetTheme {
+    pub theme: String,
+}
+
+/// Show or hide a line in the terminal list: "folder", "branch" or "program".
+#[derive(Clone, PartialEq, Deserialize, schemars::JsonSchema, Action)]
+#[action(namespace = tern)]
+pub struct ToggleListDetail {
+    pub detail: String,
 }
