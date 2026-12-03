@@ -54,8 +54,7 @@ Needs Rust (`brew install rustup && rustup default stable`). The first build com
 
 ```sh
 cargo run                    # development
-./scripts/bundle.sh          # target/Tern.app (release, ad-hoc signed)
-cp -R target/Tern.app /Applications/
+./scripts/bundle.sh --install   # build Tern.app (release, ad-hoc signed) and put it in /Applications
 ```
 
 ## Checks

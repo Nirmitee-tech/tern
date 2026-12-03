@@ -1,11 +1,14 @@
 #!/bin/sh
-# Build Tern.app (release) into target/Tern.app.
+# Build Tern.app (release). Pass --install to copy it into /Applications.
+# It is built in a folder ending in .noindex, so Spotlight does not list it next to the installed app.
 set -eu
 cd "$(dirname "$0")/.."
 export PATH="/opt/homebrew/opt/rustup/bin:$HOME/.cargo/bin:$PATH"
 
 cargo build --release
-APP=target/Tern.app
+OUT=target/app.noindex
+APP=$OUT/Tern.app
+mkdir -p "$OUT"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/bin"
 cp target/release/tern "$APP/Contents/MacOS/Tern"
@@ -13,7 +16,7 @@ cp bin/tern "$APP/Contents/Resources/bin/tern"
 chmod +x "$APP/Contents/Resources/bin/tern"
 
 # App icon from the shared 1024px PNG.
-ICONSET=target/Tern.iconset
+ICONSET=$OUT/Tern.iconset
 rm -rf "$ICONSET" && mkdir -p "$ICONSET"
 for s in 16 32 128 256 512; do
   sips -z $s $s assets/icon.png --out "$ICONSET/icon_${s}x${s}.png" >/dev/null
@@ -48,3 +51,11 @@ PLIST
 # Ad-hoc signature: runs on this Mac. Sign with a Developer ID to share it.
 codesign --force --deep --sign - "$APP"
 echo "Built $APP ($(du -sh "$APP" | cut -f1))"
+
+if [ "${1:-}" = "--install" ]; then
+  # Replace the installed copy in one step, so a half-copied app is never left behind.
+  ditto "$APP" /Applications/Tern.app.new
+  rm -rf /Applications/Tern.app
+  mv /Applications/Tern.app.new /Applications/Tern.app
+  echo "Installed /Applications/Tern.app"
+fi
