@@ -15,7 +15,19 @@ Cursor or Antigravity. One process, about 85 MB idle, a 22 MB app.
   and come back when you reopen Tern. Reopen older ones from the welcome screen, **File → Open recent** or the
   workspace name.
 - **Files button** (⌘B): the active terminal's project tree. Hover a folder for `>_` to open a terminal there.
+  - **Search** box at the top: file names and text inside files, skipping what git ignores. Click a line to open
+    the file there.
+  - **New file / New folder**: buttons in the panel header (in the project), or right-click a row (in that folder).
+    A name like `src/new.ts` makes the folders too.
+  - **Drag a file or folder onto a terminal** to type its path, escaped for the shell. In Claude Code, a dropped
+    image is attached. Files dragged from Finder work the same way.
 - **Git button** (⇧⌘G): changed, staged and new files, with a count. Click one for a side-by-side diff.
+  - **Changes** shows them as a list or a folder tree (the button next to Refresh switches; the choice is saved).
+  - **History** shows the commits of every branch with a graph, branch and tag labels and their age. Click a
+    commit for the files it changed, and a file for what the commit changed in it.
+- **Branch button** at the top right shows the active terminal's branch. Click it to find a branch and switch to
+  it (a remote branch becomes a local branch that tracks it). If git refuses, for example because local changes
+  would be overwritten, its message is shown.
 - **Open and edit any file**: syntax colours, search, save (⌘S). Files changed by another program (an AI agent, a
   build) reload by themselves; if you have unsaved edits, Tern asks first.
 - **⌘-click** a path in terminal output (`src/app.ts:12:5`) or a link, or run **`tern <file>`** in a terminal.
@@ -82,6 +94,10 @@ cargo test                                   # git status parsing, paths, saved 
 cargo build --features test-support          # adds window screenshots for the tests
 node tests/smoke.mjs                         # drives the app against a throwaway git repo
 node tests/tabs.mjs                          # the terminal menu, colours and groups (real clicks)
+node tests/mouse.mjs                         # the mouse wheel in full-screen programs and the shell
+node tests/files.mjs                         # file search, new files and folders, dragging onto a terminal
+node tests/git.mjs                           # git list and tree, history, commit diffs, switching branches
+node tests/compare.mjs ~/a ~/b ~/c           # memory and CPU against Terminal and a running Warp
 node tests/measure.mjs target/release/tern   # memory and CPU
 ```
 
@@ -91,10 +107,13 @@ when the app was started with `TERN_TEST=1`.
 
 ## Code
 
-- `src/terminal/` — shells (`mod.rs`), drawing and input (`view.rs`), key translation (`keys.rs`).
+- `src/terminal/` — shells (`mod.rs`), drawing and input (`view.rs`), key translation (`keys.rs`), the mouse wheel
+  (`mouse.rs`).
 - `src/workspace.rs` — the window: terminal list, panels, editor, saving.
-- `src/explorer.rs`, `src/gitpanel.rs`, `src/editor.rs`, `src/welcome.rs` — the panels and screens.
-- `src/store.rs` — saved workspaces (`state.json`). `src/git.rs`, `src/paths.rs`, `src/procinfo.rs` — helpers.
+- `src/explorer.rs`, `src/gitpanel.rs`, `src/branches.rs`, `src/editor.rs`, `src/welcome.rs` — the panels and
+  screens.
+- `src/store.rs` — saved workspaces (`state.json`). `src/search.rs` — file search. `src/git.rs`, `src/paths.rs`,
+  `src/procinfo.rs` — helpers.
 - `src/app.rs`, `src/actions.rs` — menus, shortcuts, windows. `src/control.rs` — the control socket.
 
 Windows support: the terminal engine and GPUI both run on Windows. The parts that are macOS-only today are reading a
