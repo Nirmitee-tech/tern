@@ -1,11 +1,24 @@
 #!/bin/sh
-# Build Tern.app (release). Pass --install to copy it into /Applications.
+# Build Tern.app (release).
+#   --install  copy it into /Applications
+#   --zip      also make target/app.noindex/Tern-macos.zip and its .sha256, as a release carries them
+#   --locked   build with the versions in Cargo.lock only (CI)
 # It is built in a folder ending in .noindex, so Spotlight does not list it next to the installed app.
 set -eu
 cd "$(dirname "$0")/.."
 export PATH="/opt/homebrew/opt/rustup/bin:$HOME/.cargo/bin:$PATH"
 
-cargo build --release
+INSTALL=0 ZIP=0 LOCKED=
+for arg in "$@"; do
+  case $arg in
+    --install) INSTALL=1 ;;
+    --zip) ZIP=1 ;;
+    --locked) LOCKED=--locked ;;
+    *) echo "unknown option $arg" >&2; exit 2 ;;
+  esac
+done
+
+cargo build --release $LOCKED
 OUT=target/app.noindex
 APP=$OUT/Tern.app
 mkdir -p "$OUT"
@@ -48,11 +61,20 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
-# Ad-hoc signature: runs on this Mac. Sign with a Developer ID to share it.
+# Ad-hoc signature. Downloaded with curl (the install script, or Tern's own updater) it opens as is;
+# downloaded with a browser, macOS asks once (right-click → Open). A Developer ID would avoid that.
 codesign --force --deep --sign - "$APP"
 echo "Built $APP ($(du -sh "$APP" | cut -f1))"
 
-if [ "${1:-}" = "--install" ]; then
+if [ $ZIP = 1 ]; then
+  # The zip Tern's updater and scripts/install.sh download, with its checksum next to it.
+  rm -f "$OUT/Tern-macos.zip" "$OUT/Tern-macos.zip.sha256"
+  ditto -c -k --keepParent "$APP" "$OUT/Tern-macos.zip"
+  (cd "$OUT" && shasum -a 256 Tern-macos.zip > Tern-macos.zip.sha256)
+  echo "Zipped $OUT/Tern-macos.zip ($(du -h "$OUT/Tern-macos.zip" | cut -f1)), version $VERSION"
+fi
+
+if [ $INSTALL = 1 ]; then
   # Replace the installed copy in one step, so a half-copied app is never left behind.
   ditto "$APP" /Applications/Tern.app.new
   rm -rf /Applications/Tern.app

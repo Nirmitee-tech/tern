@@ -16,6 +16,7 @@ use crate::paths;
 use crate::settings::{self, DEFAULT_FONT_SIZE, ListLayout, Settings, ThemeChoice};
 use crate::theme::{self, c, ca};
 use crate::ui;
+use crate::update::{self, Status, Updates};
 
 pub enum SettingsEvent {
     Close,
@@ -29,10 +30,11 @@ pub enum Section {
     Terminal,
     TerminalList,
     File,
+    Updates,
 }
 
 impl Section {
-    pub const ALL: [Section; 4] = [Section::Appearance, Section::Terminal, Section::TerminalList, Section::File];
+    pub const ALL: [Section; 5] = [Section::Appearance, Section::Terminal, Section::TerminalList, Section::File, Section::Updates];
 
     fn title(self) -> &'static str {
         match self {
@@ -40,6 +42,7 @@ impl Section {
             Section::Terminal => "Terminal",
             Section::TerminalList => "Terminal list",
             Section::File => "Settings file",
+            Section::Updates => "Updates",
         }
     }
 
@@ -49,6 +52,7 @@ impl Section {
             Section::Terminal => "icons/terminal.svg",
             Section::TerminalList => "icons/panel-left.svg",
             Section::File => "icons/file-text.svg",
+            Section::Updates => "icons/circle-arrow-up.svg",
         }
     }
 
@@ -58,6 +62,7 @@ impl Section {
             Section::Terminal => "The text in your terminals.",
             Section::TerminalList => "How terminals are laid out, and what the list on the left shows.",
             Section::File => "Every setting lives in one JSON file. This page writes to it as you change things.",
+            Section::Updates => "New versions of Tern, from its releases on GitHub.",
         }
     }
 
@@ -68,6 +73,7 @@ impl Section {
             Section::Terminal => "terminal",
             Section::TerminalList => "list",
             Section::File => "file",
+            Section::Updates => "updates",
         }
     }
 
@@ -369,6 +375,44 @@ impl SettingsPage {
         )]
     }
 
+    fn updates(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let auto = cx.global::<Settings>().file.check_for_updates;
+        let u = cx.global::<Updates>();
+        let installed = u.app.is_some();
+        let (state, button): (String, Option<(&'static str, fn(&mut App))>) = match &u.status {
+            _ if !installed => ("This is a development build, not an installed Tern.app, so it doesn't update itself.".into(), None),
+            Status::Idle | Status::UpToDate => ("Up to date, as of the last check.".into(), Some(("Check now", |cx| update::check(true, cx)))),
+            Status::Checking => ("Checking…".into(), None),
+            Status::Available(r) => (format!("Tern {} is available.", r.version), Some(("Update", update::install))),
+            Status::Downloading(r) => (format!("Downloading Tern {} and checking it…", r.version), None),
+            Status::Ready(r) => (format!("Tern {} is installed. Restart to use it.", r.version), Some(("Restart", update::restart))),
+            Status::Failed { error, release } => (
+                format!("The last attempt failed: {error}"),
+                Some(if release.is_some() { ("Retry", update::install as fn(&mut App)) } else { ("Check now", |cx: &mut App| update::check(true, cx)) }),
+            ),
+        };
+        let page = match &u.status {
+            Status::Available(r) | Status::Ready(r) | Status::Downloading(r) => Some(r.page.clone()).filter(|p| !p.is_empty()),
+            _ => None,
+        };
+        let controls = div()
+            .flex()
+            .gap(px(8.))
+            .children(page.map(|url| ui::small_button("update-notes", "What's new").on_click(move |_, _, cx| cx.open_url(&url))))
+            .children(button.map(|(label, run)| ui::small_button("update-now", label).on_click(move |_, _, cx| run(cx))));
+        vec![group(
+            "Version",
+            vec![
+                row(format!("Tern {}", update::current()), state, controls),
+                row(
+                    "Check automatically",
+                    "Look for a new version a few seconds after Tern starts and every six hours. Updating always waits for you.",
+                    Switch::new("check-updates").checked(auto).on_click(|_, _, cx| settings::update(cx, |f| f.check_for_updates = !f.check_for_updates)),
+                ),
+            ],
+        )]
+    }
+
     /// Test hooks: "section" (a section's key), "toggle" ("folder", "branch", "program"),
     /// "font_size" (a number), "layout" ("list"/"tabs"), "open_file" (as "Open in editor").
     pub fn test_op(&mut self, op: &str, arg: &serde_json::Value, cx: &mut Context<Self>) {
@@ -401,6 +445,7 @@ impl Render for SettingsPage {
             Section::Terminal => self.terminal(cx),
             Section::TerminalList => self.terminal_list(cx),
             Section::File => self.file(cx),
+            Section::Updates => self.updates(cx),
         };
         div()
             .id("settings-page")
@@ -460,7 +505,7 @@ fn group(title: &'static str, rows: Vec<AnyElement>) -> AnyElement {
 }
 
 /// One setting: its name and what it does on the left, its control on the right.
-fn row(title: &'static str, detail: &'static str, control: impl IntoElement) -> AnyElement {
+fn row(title: impl Into<SharedString>, detail: impl Into<SharedString>, control: impl IntoElement) -> AnyElement {
     div()
         .flex()
         .items_center()
@@ -474,8 +519,8 @@ fn row(title: &'static str, detail: &'static str, control: impl IntoElement) -> 
                 .flex()
                 .flex_col()
                 .gap(px(2.))
-                .child(div().text_size(px(13.)).text_color(c(theme::TEXT)).child(title))
-                .child(div().text_size(px(12.)).text_color(c(theme::MUTED)).child(detail)),
+                .child(div().text_size(px(13.)).text_color(c(theme::TEXT)).child(title.into()))
+                .child(div().text_size(px(12.)).text_color(c(theme::MUTED)).child(detail.into())),
         )
         .child(div().flex_none().child(control))
         .into_any_element()

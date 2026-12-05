@@ -19,6 +19,7 @@ mod store;
 mod terminal;
 mod theme;
 mod ui;
+mod update;
 mod watch;
 mod welcome;
 mod workspace;
@@ -26,7 +27,10 @@ mod workspace;
 pub use app::ClearTerminal;
 use gpui_kit::*;
 
-gpui_kit::assets::icon_assets!(ExtraIcons, [GitBranch, FolderPlus, FilePlus, ChevronsDownUp, Terminal, List, ListTree, CloudUpload, Monitor, FolderGit2]);
+gpui_kit::assets::icon_assets!(
+    ExtraIcons,
+    [GitBranch, FolderPlus, FilePlus, ChevronsDownUp, Terminal, List, ListTree, CloudUpload, Monitor, FolderGit2, CircleArrowUp, Download, RefreshCw]
+);
 
 /// The component library's icons plus the few extra ones Tern uses.
 struct Assets;
@@ -60,6 +64,7 @@ fn main() {
         gpui_kit::init(cx);
         settings::init(cx);
         cx.set_global(app::AppState::new());
+        update::init(cx);
         app::bind_keys(cx);
         app::register_global_actions(cx);
         app::set_menus(cx);

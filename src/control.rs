@@ -102,7 +102,7 @@ fn handle(req: &Value, testing: bool, cx: &mut App) -> Value {
         "state" => {
             let windows: Vec<Value> = workspace_views(cx).into_iter().filter_map(|(_, v)| v.upgrade()).map(|v| v.read(cx).test_state(cx)).collect();
             let welcome = cx.global::<AppState>().windows.iter().filter(|(_, id)| id.is_none()).count();
-            json!({"workspaces": windows, "welcome": welcome, "settings": settings_state(cx)})
+            json!({"workspaces": windows, "welcome": welcome, "settings": settings_state(cx), "update": crate::update::test_state(cx)})
         }
         "settings" => {
             // Settings as the menus change them: "theme" (dark/light/system), "detail"
@@ -118,6 +118,17 @@ fn handle(req: &Value, testing: bool, cx: &mut App) -> Value {
                 _ => return json!({"error": "unknown settings op"}),
             }
             settings_state(cx)
+        }
+        "update" => {
+            // The updater, as its card and the Settings page drive it: "check", "install", "later", "restart".
+            match req["op"].as_str().unwrap_or("") {
+                "check" => crate::update::check(true, cx),
+                "install" => crate::update::install(cx),
+                "later" => crate::update::later(cx),
+                "restart" => crate::update::restart(cx),
+                _ => return json!({"error": "unknown update op"}),
+            }
+            crate::update::test_state(cx)
         }
         "screenshot" if req["window"] == "welcome" => {
             let handle = cx.global::<AppState>().windows.iter().find(|(_, id)| id.is_none()).map(|(h, _)| *h);

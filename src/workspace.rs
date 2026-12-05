@@ -1161,6 +1161,17 @@ impl WorkspaceView {
     }
 
     /// Back to the terminals.
+    pub fn show_settings_section(&mut self, section: crate::settings_page::Section, cx: &mut Context<Self>) {
+        if let Some(page) = &self.settings_page {
+            page.update(cx, |p, cx| p.set_section(section, cx));
+        }
+    }
+
+    /// The programs running in this window's terminals.
+    pub fn running_programs(&self, cx: &App) -> Vec<String> {
+        self.terminals.iter().filter_map(|t| t.read(cx).info.process.clone()).collect()
+    }
+
     fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.settings_open {
             return;
@@ -1718,6 +1729,8 @@ impl WorkspaceView {
                         this.drop_dragged(dragged.clone(), at, cx);
                     })),
             )
+            // A new version, offered next to the settings button.
+            .children(crate::update::banner(cx))
             .child(
                 div()
                     .flex()
@@ -1734,10 +1747,22 @@ impl WorkspaceView {
                                 .on_click(cx.listener(|this, _, window, cx| this.on_new_project(&NewProject, window, cx))),
                         )
                     })
-                    .child(
-                        ui::icon_button("rail-settings", "icons/settings.svg", "Settings (⌘,)")
-                            .on_click(cx.listener(|this, _, window, cx| this.open_settings_page(window, cx))),
-                    ),
+                    .child({
+                        let update = crate::update::needs_attention(cx);
+                        ui::icon_button(
+                            "rail-settings",
+                            "icons/settings.svg",
+                            if update { "Settings (⌘,): a new version is available" } else { "Settings (⌘,)" },
+                        )
+                        .relative()
+                        .when(update, |d| d.child(div().absolute().top(px(3.)).right(px(3.)).size(px(7.)).rounded_full().bg(c(theme::AMBER))))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.open_settings_page(window, cx);
+                            if update {
+                                this.show_settings_section(crate::settings_page::Section::Updates, cx);
+                            }
+                        }))
+                    }),
             )
             .into_any_element()
     }

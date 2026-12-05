@@ -36,14 +36,15 @@ The first build compiles GPUI and takes a few minutes; later builds take seconds
 build doesn't share state with a Tern you have installed. `TERN_FRESH=1` starts without reopening the last windows.
 
 To build the app bundle: `./scripts/bundle.sh` (it lands in `target/app.noindex/Tern.app`; add `--install` to copy
-it to /Applications).
+it to /Applications, `--zip` to also make the zip and checksum a release carries).
 
 ## How the code is laid out
 
 | Path | What it does |
 | --- | --- |
 | `src/main.rs`, `src/app.rs`, `src/actions.rs` | Start-up, windows, menus and keyboard shortcuts |
-| `src/workspace.rs` | A window: the terminal list or projects and tabs, groups, panels, editor area, saving |
+| `src/workspace.rs` | A window: the terminal list or projects and tabs, groups and sections, dragging, panels, editor area, saving |
+| `src/arrange.rs` | The order of terminals: keeping sections and projects together, moving dragged ones |
 | `src/terminal/mod.rs` | Starting a shell in a pseudo-terminal (alacritty_terminal) |
 | `src/terminal/view.rs` | Drawing a terminal, selection, scrolling, ⌘-click, dropped files |
 | `src/terminal/keys.rs`, `src/terminal/mouse.rs` | Keystrokes and mouse wheel to bytes for the program |
@@ -56,8 +57,10 @@ it to /Applications).
 | `src/settings.rs`, `src/theme.rs` | `settings.json`, and the colours of the dark and light themes |
 | `src/settings_page.rs` | The Settings page shown in place of the terminals |
 | `src/control.rs` | The local socket used by the `tern` command and by the tests |
+| `src/update.rs` | Updates from GitHub releases: checking, downloading, checking the download, replacing the app |
 | `src/procinfo.rs`, `src/paths.rs`, `src/ui.rs` | Helpers |
 | `bin/tern` | The `tern <file>` shell command |
+| `scripts/` | `bundle.sh` builds Tern.app, `release.sh` publishes a version, `install.sh` installs the latest release |
 | `tests/` | End-to-end tests and benchmarks (Node scripts) |
 | `docs/history.md` | The decision log: what was built, why, and what was tried |
 
@@ -78,6 +81,7 @@ node tests/settings.mjs                      # tinted rows, what the list shows,
 node tests/complete.mjs                      # Tab reaching the shell, path suggestions after cd, cat, ls
 node tests/projects.mjs                      # the tabs layout: projects, tabs, ⌘T, ⌘1…⌘9, a new project, ⇧⌘N
 node tests/drag.mjs                          # dragging projects, sections and tabs, and terminals into groups, with real drags
+node tests/update.mjs                        # the updater against a release made on disk: offer, checksum, install, restart
 ```
 
 The end-to-end tests need Node 18 or later. Each starts its own Tern with a temporary data folder and drives it
@@ -87,7 +91,7 @@ to a folder to keep their screenshots, and `TERN_KEEP=1` to keep their temporary
 The control socket accepts test commands only when Tern was started with `TERN_TEST=1`: `state` (what's on screen),
 `type`, `key` (with `mods` such as `"cmd-shift"`), `mouse` (click, move, scroll, drag, file drop), `action`, `tab`,
 `project`, `explorer`, `git`, `branch`,
-`settings`, `screenshot` and `quit`. They're implemented in `src/control.rs` and `test_command` in `src/workspace.rs`. A new
+`settings`, `settings_page`, `update`, `screenshot` and `quit`. They're implemented in `src/control.rs` and `test_command` in `src/workspace.rs`. A new
 feature should come with a test in this style, and new logic with unit tests.
 
 ## Keep it small and fast
@@ -124,6 +128,26 @@ colours people set in `settings.json` reach every part of the app.
 - Small, focused commits with messages that explain the reason for the change.
 - When you make a decision others will wonder about, add a line to `docs/history.md`.
 - CI runs `cargo fmt --check`, `cargo test` and a release build on every pull request.
+
+## Releasing
+
+Installed copies of Tern update themselves from this repository's GitHub releases, so a release reaches everyone
+within six hours (or at once from **Check for Updates…**). To publish one, from an up-to-date `main` with nothing
+uncommitted:
+
+```sh
+scripts/release.sh 0.3.1
+```
+
+It sets the version in `Cargo.toml`, commits, tags `v0.3.1` and pushes. The Release workflow
+(`.github/workflows/release.yml`) then runs the unit tests, builds Tern.app with `scripts/bundle.sh --zip` and
+publishes `Tern-macos.zip` and `Tern-macos.zip.sha256` as the release, with notes from the commits since the last one.
+It refuses a tag that doesn't match `Cargo.toml`. A version only ever goes up: Tern offers a release only when its
+version is newer than its own.
+
+The app is signed ad hoc. Tern's updater and `scripts/install.sh` download with curl, which doesn't quarantine
+files, so macOS opens the app without asking; a zip downloaded in a browser needs right-click → **Open** once.
+Signing with a Developer ID and notarizing would remove that step.
 
 ## Windows and Linux
 

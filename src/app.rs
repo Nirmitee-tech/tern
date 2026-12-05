@@ -143,6 +143,11 @@ pub fn forget_window(handle: AnyWindowHandle, cx: &mut App) {
 
 /// Quit, asking first when any window has files with unsaved changes.
 pub fn quit(cx: &mut App) {
+    quit_then_open(None, cx);
+}
+
+/// Quit as `quit` does; once Tern has exited, open `app` (an updated Tern) if given.
+pub fn quit_then_open(app: Option<PathBuf>, cx: &mut App) {
     let views = cx.global::<AppState>().views.clone();
     let mut unsaved = 0;
     let mut first = None;
@@ -159,6 +164,9 @@ pub fn quit(cx: &mut App) {
         }
     }
     let Some(handle) = first else {
+        if let Some(app) = &app {
+            crate::update::open_after_exit(app);
+        }
         cx.quit();
         return;
     };
@@ -168,6 +176,9 @@ pub fn quit(cx: &mut App) {
         let answer = window.prompt(PromptLevel::Warning, &message, Some("Quit anyway? Your changes will be lost."), &["Quit without saving", "Cancel"], cx);
         cx.spawn(async move |cx| {
             if answer.await == Ok(0) {
+                if let Some(app) = &app {
+                    crate::update::open_after_exit(app);
+                }
                 let _ = cx.update(|cx| cx.quit());
             }
         })
@@ -273,6 +284,7 @@ pub fn set_menus(cx: &mut App) {
     cx.set_menus([
         Menu::new("Tern").items([
             MenuItem::action("Settings…", OpenSettings),
+            MenuItem::action("Check for Updates…", CheckForUpdates),
             MenuItem::separator(),
             MenuItem::os_submenu("Services", SystemMenuType::Services),
             MenuItem::separator(),
@@ -322,14 +334,25 @@ pub fn register_global_actions(cx: &mut App) {
     cx.on_action(|_: &NewProject, cx| open_folder(None, cx));
     cx.on_action(|a: &OpenRecent, cx| open_workspace(&a.id, None, cx));
     cx.on_action(|_: &OpenSettings, cx| open_settings(cx));
+    cx.on_action(|_: &CheckForUpdates, cx| check_for_updates(cx));
     cx.on_action(|a: &SetTheme, cx| set_theme(&a.theme, cx));
     cx.on_action(|a: &ToggleListDetail, cx| toggle_list_detail(&a.detail, cx));
     cx.on_action(|a: &SetListLayout, cx| set_list_layout(&a.layout, cx));
 }
 
+/// Check for a new version now, and show the Settings page's Updates section, which says how it went.
+pub fn check_for_updates(cx: &mut App) {
+    crate::update::check(true, cx);
+    open_settings_section(Some(crate::settings_page::Section::Updates), cx);
+}
+
 /// Show the Settings page in the frontmost workspace (any workspace's if a welcome window is in
 /// front), or open settings.json in the system's app for it when no workspace is open.
 pub fn open_settings(cx: &mut App) {
+    open_settings_section(None, cx);
+}
+
+fn open_settings_section(section: Option<crate::settings_page::Section>, cx: &mut App) {
     let views = cx.global::<AppState>().views.clone();
     let active = cx.active_window();
     let target = views.iter().find(|(h, _)| Some(*h) == active).or(views.first()).and_then(|(h, v)| v.upgrade().map(|v| (*h, v)));
@@ -338,7 +361,12 @@ pub fn open_settings(cx: &mut App) {
         Some((handle, view)) => cx.defer(move |cx| {
             let _ = handle.update(cx, |_, window, cx| {
                 window.activate_window();
-                view.update(cx, |v, cx| v.open_settings_page(window, cx));
+                view.update(cx, |v, cx| {
+                    v.open_settings_page(window, cx);
+                    if let Some(section) = section {
+                        v.show_settings_section(section, cx);
+                    }
+                });
             });
         }),
         None => {

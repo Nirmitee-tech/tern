@@ -118,11 +118,29 @@ Details, and how to run the comparison yourself, are under [Memory and CPU](#mem
 - **Dark, light, or matching macOS**, from **Settings → Appearance** or **View → Theme**.
 - **One settings file** for the theme, the terminal font, what the terminal list shows and any colour you want to
   change. See [Settings](#settings).
+- **Updates in the app.** Tern looks for a new release a few seconds after it starts and every six hours. When there
+  is one, a card next to the settings button offers it (and the button gets a dot): **Update** downloads it, checks it
+  and puts it in place of the app; **Restart** then opens the new version, with your terminals back in their folders.
+  **Tern → Check for Updates…** and **Settings → Updates** check at once.
 
 ## Install
 
-Tern runs on macOS 13 or later (developed and tested on Apple silicon). There are no prebuilt downloads yet, so you
-build it from source. The first build compiles the UI framework and takes a few minutes.
+Tern runs on macOS 13 or later on Macs with Apple silicon. To install the latest release (or update to it), paste
+this into Terminal:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/gulshanAI/tern/main/scripts/install.sh | sh
+```
+
+It downloads the release, checks it against its checksum, puts Tern.app in /Applications and opens it. After that,
+Tern updates itself (see [Themes and settings](#themes-and-settings)). Releases are signed only ad hoc, not with an
+Apple Developer ID: installed this way macOS opens Tern without asking, but if you download the zip from the
+[releases page](https://github.com/gulshanAI/tern/releases) in a browser, macOS asks once (right-click Tern.app →
+**Open**, or allow it in **System Settings → Privacy & Security**).
+
+### Build from source
+
+The first build compiles the UI framework and takes a few minutes.
 
 ```sh
 xcode-select --install                            # Apple's command line tools, if you don't have them
@@ -179,7 +197,8 @@ current value, so the file always shows what you can set.
   "colors": {
     "dark": { "accent": "#e9a84c" },
     "light": {}
-  }
+  },
+  "checkForUpdates": true
 }
 ```
 
@@ -190,6 +209,7 @@ current value, so the file always shows what you can set.
 | `fontSize` | The terminal's text size, 6–40. ⌘= and ⌘- change it until you quit; ⌘0 returns to this |
 | `terminalList` | `layout`: `"list"` (every terminal in the list on the left) or `"tabs"` (projects on the left, their terminals as tabs on top). Also which lines each row shows under its name, and how strongly a terminal's colour tints its row (0–1) |
 | `colors` | Colours to change in the dark or light theme, as `"name": "#rrggbb"` |
+| `checkForUpdates` | `true` to look for a new release when Tern starts and every six hours (updating always waits for you), `false` to check only when asked |
 
 Colour names: `background`, `sidebar`, `selected`, `hover`, `surface`, `border`, `borderStrong`, `borderHover`,
 `text`, `textSoft`, `textStrong`, `muted`, `faint`, `accent`, `accentHover`, `accentActive`, `onAccent`,

@@ -73,6 +73,8 @@ pub struct SettingsFile {
     pub font_size: f32,
     pub terminal_list: TerminalList,
     pub colors: ColorOverrides,
+    /// Look for a new release when Tern starts and every six hours.
+    pub check_for_updates: bool,
     /// Keys Tern does not know, kept so rewriting the file does not lose them.
     #[serde(flatten)]
     pub other: Map<String, Value>,
@@ -86,6 +88,7 @@ impl Default for SettingsFile {
             font_size: DEFAULT_FONT_SIZE,
             terminal_list: TerminalList::default(),
             colors: ColorOverrides::default(),
+            check_for_updates: true,
             other: Map::new(),
         }
     }

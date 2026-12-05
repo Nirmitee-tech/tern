@@ -86,6 +86,15 @@ Scope rule: few features. A new feature has to serve one of the four above.
     burst was measured directly: the CPU time Tern spends on the same 300,000 lines was 0.78–0.85 s before and
     0.83 s after (medians of five bursts, two processes each), the same; the difference was other work landing in
     the 6-second window. Release binary 100 KB larger.
+18. **Releases and updates in the app** (2026-12-05). Asked for a build to share with a team, and a way to update it
+    while bugs get fixed and features land. A pushed version tag now builds Tern.app on GitHub and publishes it as a
+    release (`scripts/release.sh` sets the version, tags and pushes). Teammates install it with one `curl … | sh`
+    line. Tern then checks for a newer release a few seconds after it starts and every six hours, and offers it in a
+    card next to the settings button (which gets a dot); **Update** downloads it, checks it and swaps it in, and
+    **Restart** opens it. **Check for Updates…** and **Settings → Updates** check at once; `checkForUpdates` turns
+    the automatic check off. Measured before and after (three runs of `tests/measure.mjs` each, the updater active
+    against a local release): idle 83 MB and 0–0.2% CPU both; a hidden terminal printing 0.1–0.4% both; a burst
+    and files open swing as usual in both. Release binary 80 KB larger; the zip a release carries is 8.2 MB.
 
 ## Decisions and why
 
@@ -143,6 +152,12 @@ Scope rule: few features. A new feature has to serve one of the four above.
 | Sections: named headings in the tabs layout's list that hold projects | Asked whether "group" meant merging projects into one or sections of projects, the user chose sections. Saved as `sections` in `state.json`, with each group naming its `section`; a section with no projects left is removed, as an empty group is. Made from a project's menu (**Move to section → New section…**); the list layout doesn't show them. |
 | Dragging moves terminals in the saved list; projects and sections are then kept together where each first appears | The order of terminals in `state.json` stays the only record of order, so nothing else had to be saved and both layouts read the same list (`src/arrange.rs`, unit-tested). A project dropped next to another joins that one's section; dropped on a section, it goes in at the end. |
 | Where a drag lands is worked out in one listener per list, from the rows' places as last drawn | One place decides before / after / into for every kind of row, and a row needs no drop code of its own. A line marks before or after, a tint marks into, and the dragged label sits beside the pointer so it doesn't cover the line. The tests read the same places to drag real rows. |
+| Updates come from the repository's GitHub releases, fetched with `curl`; downloads are checked with `shasum`, unpacked with `ditto` and checked with `codesign` | Every Mac has these programs, so Tern needs no HTTP or zip library and the binary grew 80 KB. The repository is public, so no token is needed; `TERN_UPDATE_URL` points the updater elsewhere (the tests use a release on disk). A development build, not running from a Tern.app, doesn't check. |
+| Check a few seconds after start and every six hours; say nothing unless there is a new version; never update without a click | One small request per check, well inside GitHub's limit for unauthenticated clients. Offline or a failed check stays quiet and is tried again next time; a check you ask for says "up to date" or what went wrong. "Later" hides that version until you check again. |
+| An update replaces the app only after its checksum, bundle identifier, version and signature match, then swaps it in with two renames | The new app is unpacked next to the old one (same disk), so the swap can't leave a half-copied app; if the second rename fails, the old app is put back. A wrong download leaves the installed app untouched. |
+| Restart quits Tern and a small shell waits for it to exit, then opens the new app | The usual quit path runs first, so unsaved files are asked about and workspaces are saved; when programs are running in terminals, Tern asks before stopping them. Terminals reopen in their folders. |
+| Releases are built for Apple silicon only and signed ad hoc; teammates install with `curl … \| sh` | The machine this was built on runs macOS 27, which runs only on Apple silicon, and an Intel build would double build time and download size. Files curl downloads aren't quarantined, so macOS opens the app without the warning an unsigned browser download gets. A Developer ID and notarization would remove that warning for browser downloads. |
+| A release is made by pushing a version tag; CI builds and publishes it, and refuses a tag that doesn't match `Cargo.toml` | Builds come from a clean machine rather than a laptop, the zip and its checksum are always published together, and the version the app reports is the one in the release. |
 | Settings is a page in place of the terminals, with its sections listed on the left, not a menu | Asked for. Built from Tern's colour tokens rather than gpui-component's Settings component, so it looks like the rest of the app. The View menu keeps its theme and layout items. |
 | Release build: thin LTO, stripped, abort on panic | Smaller, faster binary. |
 | Keep macOS-only code in `procinfo.rs`, `control.rs` (Unix socket) and `scripts/bundle.sh` | Keeps the Windows port contained. |

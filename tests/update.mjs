@@ -1,0 +1,171 @@
+// Checks the updater through the control socket (TERN_TEST=1) against a release made on disk: the release is
+// offered after the automatic check, "Later" hides it, a manual check says when Tern is up to date, a download
+// that doesn't match its checksum is refused and leaves the app alone, Retry installs it in place of the app,
+// and Restart quits and opens the new app.
+// TERN_UPDATE_URL points the updater at the fake release and TERN_UPDATE_APP at a fake installed app.
+// Build first: cargo build --features test-support   Usage: node tests/update.mjs [binary]
+// Screenshots go to $TERN_SHOTS (default /tmp).
+import { execFileSync, spawn } from 'node:child_process';
+import fs from 'node:fs';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+const bin = process.argv[2] ?? path.join(root, 'target/debug/tern');
+const shots = process.env.TERN_SHOTS ?? os.tmpdir();
+fs.mkdirSync(shots, { recursive: true });
+const work = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'tern-update-'));
+const ud = path.join(work, 'ud');
+const apps = path.join(work, 'Apps');
+const release = path.join(work, 'release');
+const opened = path.join(work, 'opened.txt');
+for (const d of [ud, apps, release]) fs.mkdirSync(d);
+
+// A stand-in Tern.app: its program only notes that it was opened.
+const makeApp = (dir, version) => {
+  const app = path.join(dir, 'Tern.app');
+  fs.mkdirSync(path.join(app, 'Contents/MacOS'), { recursive: true });
+  fs.writeFileSync(path.join(app, 'Contents/Info.plist'), `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>CFBundleIdentifier</key><string>dev.tern.updatetest</string>
+  <key>CFBundleName</key><string>Tern</string>
+  <key>CFBundleExecutable</key><string>Tern</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>${version}</string>
+  <key>CFBundleVersion</key><string>${version}</string>
+</dict></plist>
+`);
+  const exe = path.join(app, 'Contents/MacOS/Tern');
+  fs.writeFileSync(exe, `#!/bin/sh\necho "opened ${version}" >> '${opened}'\n`);
+  fs.chmodSync(exe, 0o755);
+  execFileSync('codesign', ['--force', '--deep', '--sign', '-', app], { stdio: 'ignore' });
+  return app;
+};
+const installed = makeApp(apps, '0.0.1');
+const staging = path.join(work, 'staging');
+fs.mkdirSync(staging);
+makeApp(staging, '9.9.9');
+const zip = path.join(release, 'Tern-macos.zip');
+execFileSync('ditto', ['-c', '-k', '--keepParent', path.join(staging, 'Tern.app'), zip]);
+const goodSha = execFileSync('shasum', ['-a', '256', 'Tern-macos.zip'], { cwd: release, encoding: 'utf8' });
+const shaFile = path.join(release, 'Tern-macos.zip.sha256');
+const latest = path.join(release, 'latest.json');
+const publish = (tag) => fs.writeFileSync(latest, JSON.stringify({
+  tag_name: tag, html_url: 'https://example.invalid/releases/tag/' + tag, draft: false, prerelease: false,
+  assets: [
+    { name: 'Tern-macos.zip', browser_download_url: 'file://' + zip },
+    { name: 'Tern-macos.zip.sha256', browser_download_url: 'file://' + shaFile },
+  ],
+}));
+publish('v9.9.9');
+fs.writeFileSync(shaFile, goodSha);
+const plistVersion = (app) => execFileSync('plutil', ['-extract', 'CFBundleShortVersionString', 'raw', '-o', '-', path.join(app, 'Contents/Info.plist')], { encoding: 'utf8' }).trim();
+
+const layout = { panel: null, panelWidth: 280, railWidth: 220, editorFraction: 0.5 };
+fs.writeFileSync(path.join(ud, 'state.json'), JSON.stringify({ version: 1, openWindows: ['w'], workspaces: [{ id: 'w', name: 'update', folder: work, terminals: [{ id: 't1', cwd: work }], activeTerminalId: 't1', openFiles: [], layout }] }));
+
+const failures = [];
+const check = (ok, what) => {
+  console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`);
+  if (!ok) failures.push(what);
+};
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function connect() {
+  for (let i = 0; i < 100; i++) {
+    await sleep(100);
+    try {
+      const c = await new Promise((res, rej) => { const s = net.connect(path.join(ud, 'tern.sock'), () => res(s)); s.once('error', rej); });
+      let buf = '';
+      const w = [];
+      c.on('data', (d) => { buf += d; let i; while ((i = buf.indexOf('\n')) >= 0) { const l = buf.slice(0, i); buf = buf.slice(i + 1); w.shift()(JSON.parse(l)); } });
+      return { send: (o) => new Promise((r) => { w.push(r); c.write(JSON.stringify(o) + '\n'); }), close: () => c.end() };
+    } catch {}
+  }
+  throw new Error('no control socket');
+}
+
+const env = { ...process.env, TERN_USER_DATA: ud, TERN_TEST: '1', TERN_UPDATE_URL: 'file://' + latest, TERN_UPDATE_APP: installed };
+const child = spawn(bin, [], { env, stdio: 'ignore' });
+const exited = new Promise((r) => child.once('exit', r));
+try {
+  const { send, close } = await connect();
+  const update = async () => (await send({ cmd: 'state' })).update;
+  const waitUpdate = async (pred, ms = 10000) => {
+    const t0 = Date.now();
+    let u;
+    while (Date.now() - t0 < ms) {
+      u = await update();
+      if (pred(u)) return u;
+      await sleep(100);
+    }
+    return u;
+  };
+  const shot = async (name) => {
+    await sleep(300);
+    await send({ cmd: 'screenshot', path: path.join(shots, name) });
+  };
+
+  // Offered once the automatic check finds it, with a dot on the settings button.
+  let u = await waitUpdate((u) => u.status === 'available');
+  check(u.status === 'available' && u.version === '9.9.9', `the automatic check offers the new release (${JSON.stringify(u)})`);
+  check(u.app === installed, `it would replace the installed app (${u.app})`);
+  await shot('update-1-available.png');
+
+  // "Later" hides it; a manual check says so when there is nothing newer, then offers it again.
+  u = await send({ cmd: 'update', op: 'later' });
+  check(u.status === 'idle', `"Later" hides the offer (${u.status})`);
+  publish('v0.0.1');
+  await send({ cmd: 'update', op: 'check' });
+  u = await waitUpdate((u) => u.status === 'uptodate');
+  check(u.status === 'uptodate', `a manual check with nothing newer says Tern is up to date (${u.status})`);
+  await shot('update-2-up-to-date.png');
+  u = await waitUpdate((u) => u.status === 'idle', 8000);
+  check(u.status === 'idle', 'and that message goes away by itself');
+  publish('v9.9.9');
+  await send({ cmd: 'update', op: 'check' });
+  u = await waitUpdate((u) => u.status === 'available');
+  check(u.status === 'available', `checking again offers it again (${u.status})`);
+
+  // A download that doesn't match its checksum is refused, and the app is left alone.
+  fs.writeFileSync(shaFile, `${'0'.repeat(64)}  Tern-macos.zip\n`);
+  await send({ cmd: 'update', op: 'install' });
+  u = await waitUpdate((u) => u.status === 'failed');
+  check(u.status === 'failed' && /checksum/.test(u.error ?? ''), `a download that doesn't match its checksum is refused (${u.error})`);
+  check(plistVersion(installed) === '0.0.1', 'the installed app is left as it was');
+  check(!fs.readdirSync(apps).some((f) => f.startsWith('.tern-update')), 'and nothing is left next to it');
+  await shot('update-3-failed.png');
+
+  // Retry with a good download: the new app takes the old one's place.
+  fs.writeFileSync(shaFile, goodSha);
+  await send({ cmd: 'update', op: 'install' });
+  u = await waitUpdate((u) => u.status === 'ready');
+  check(u.status === 'ready' && u.version === '9.9.9', `Retry installs it (${JSON.stringify(u)})`);
+  check(plistVersion(installed) === '9.9.9', `the app in place is the new version (${plistVersion(installed)})`);
+  check(fs.readdirSync(apps).join() === 'Tern.app', `the old app and the download are cleaned up (${fs.readdirSync(apps)})`);
+  await shot('update-4-ready.png');
+  await send({ cmd: 'settings_page', op: 'open' });
+  await send({ cmd: 'settings_page', op: 'section', value: 'updates' });
+  await shot('update-5-settings.png');
+  await send({ cmd: 'settings_page', op: 'close' });
+
+  // Restart quits Tern and opens the new app.
+  await send({ cmd: 'update', op: 'restart' });
+  const code = await Promise.race([exited.then(() => 'exited'), sleep(8000).then(() => 'still running')]);
+  check(code === 'exited', `Restart quits Tern (${code})`);
+  for (let i = 0; i < 50 && !fs.existsSync(opened); i++) await sleep(200);
+  const log = fs.existsSync(opened) ? fs.readFileSync(opened, 'utf8').trim() : '';
+  check(log === 'opened 9.9.9', `and opens the updated app (${JSON.stringify(log)})`);
+  close();
+} catch (e) {
+  console.error(e);
+  failures.push(String(e));
+} finally {
+  child.kill();
+  if (!process.env.TERN_KEEP) fs.rmSync(work, { recursive: true, force: true });
+}
+console.log(failures.length ? `\n${failures.length} check(s) failed` : '\nAll checks passed');
+process.exit(failures.length ? 1 : 0);
