@@ -36,6 +36,8 @@ impl WelcomeView {
 
 impl Render for WelcomeView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // No project here: the theme's own accent (another window may have drawn with its project's).
+        crate::theme::set_accent(None);
         let me = Self::this_window(window);
         let state = cx.global::<AppState>();
         let open_ids: Vec<String> = state.windows.iter().filter_map(|(_, id)| id.clone()).collect();

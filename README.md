@@ -57,6 +57,9 @@ Details, and how to run the comparison yourself, are under [Memory and CPU](#mem
   file it there, next to a project to put it in that project's section, and drag a section to move it with its
   projects. A tab dropped on another project moves the terminal there, and past the end of the list it becomes a
   project of its own. With the list layout, drag terminals and groups the same way.
+- **Project colours.** Give a project (or group) a colour and it becomes the window's accent while that project is
+  shown: the cursor, the marker on the active row and tab, the Files and Git buttons, the editor's caret and buttons.
+  A project with no colour uses the theme's amber. Each window follows its own project.
 - **Groups and colours.** "Group this project's terminals" puts all terminals of a git project under one header.
   Every terminal has a menu (its **⋯** or a right-click) to rename it, copy its path, colour it (its whole row is
   tinted), move it to a group or close it.

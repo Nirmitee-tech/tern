@@ -4,7 +4,7 @@
 //! colour lookup is a single load and switching theme (or applying the colours a user set in
 //! settings.json) is filling the table again and redrawing. Nothing is cached per view.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering::Relaxed};
 
 use gpui_kit::component::theme::{Theme, ThemeMode};
 use gpui_kit::{App, Hsla, Rgba, px, rgb};
@@ -91,12 +91,69 @@ static CURRENT: [AtomicU32; COUNT] = {
 };
 static IS_DARK: AtomicBool = AtomicBool::new(true);
 
+/// The accent and the colours made from it. A project's colour can stand in for them.
+const ACCENT: [Token; 4] = [AMBER, AMBER_HOVER, AMBER_ACTIVE, ON_AMBER];
+/// The theme's own accent (with the user's overrides), kept while a project's colour stands in.
+static BASE_ACCENT: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
+/// The colour given to the component library's accent, or NO_ACCENT for the theme's own.
+static COMPONENT_ACCENT: AtomicU8 = AtomicU8::new(NO_ACCENT);
+const NO_ACCENT: u8 = u8::MAX;
+
 /// Make `palette` the active colours.
 pub fn set_palette(palette: &[u32; COUNT], dark: bool) {
     for (slot, value) in CURRENT.iter().zip(palette) {
         slot.store(*value, Relaxed);
     }
+    for (base, token) in BASE_ACCENT.iter().zip(ACCENT) {
+        base.store(palette[token as usize], Relaxed);
+    }
     IS_DARK.store(dark, Relaxed);
+}
+
+/// The accent colours for `color`, a project's colour token, or the theme's own with None:
+/// accent, hover (a little lighter), pressed (a little darker), and text on it (the theme's).
+fn accent_values(color: Option<Token>) -> [u32; 4] {
+    let base = |i: usize| BASE_ACCENT[i].load(Relaxed);
+    match color {
+        None => [base(0), base(1), base(2), base(3)],
+        Some(token) => {
+            let a = CURRENT[token as usize].load(Relaxed);
+            [a, mix(a, 0xffffff, 0.1), mix(a, 0x000000, 0.08), base(3)]
+        }
+    }
+}
+
+/// Make `color` (a project's colour token) the accent, or the theme's own accent with None: the
+/// terminal cursor, the active row's marker, the Files and Git buttons and the rest that use it.
+/// Each window calls this as it starts drawing, so each shows its own project's colour; colours
+/// are read only while drawing, so this is four stores a frame and no extra redraw.
+pub fn set_accent(color: Option<Token>) {
+    for (token, value) in ACCENT.iter().zip(accent_values(color)) {
+        CURRENT[*token as usize].store(value, Relaxed);
+    }
+}
+
+/// Give the component library (the editor's caret, switches, buttons) `color` as its accent, or
+/// the theme's own with None. Its colours are one set for the whole app, so this follows the
+/// window in front; nothing happens when the colour is already set.
+pub fn set_component_accent(color: Option<Token>, cx: &mut App) {
+    let code = color.map_or(NO_ACCENT, |t| t as u8);
+    if COMPONENT_ACCENT.swap(code, Relaxed) != code {
+        Theme::update(cx, |t| component_accent(t, color));
+    }
+}
+
+fn component_accent(t: &mut Theme, color: Option<Token>) {
+    let [accent, hover, active, on] = accent_values(color).map(|v| -> Hsla { rgb(v).into() });
+    let k = &mut t.colors;
+    k.primary = accent;
+    k.primary_hover = hover;
+    k.primary_active = active;
+    k.primary_foreground = on;
+    k.caret = accent;
+    let mut ring = accent;
+    ring.a = 0.6;
+    k.ring = ring;
 }
 
 pub fn is_dark() -> bool {
@@ -227,8 +284,16 @@ pub fn apply(cx: &mut App) {
         t.font_size = px(13.);
         t.mono_font_family = "Menlo".into();
         t.mono_font_size = px(13.);
+        // The project colour the window in front gave the accent, if any.
+        let code = COMPONENT_ACCENT.load(Relaxed);
+        if let Some(token) = PROJECT_COLORS.into_iter().find(|tk| *tk as u8 == code) {
+            component_accent(t, Some(token));
+        }
     });
 }
+
+/// The colours a project can have (tab_color), to read back the component accent's number.
+const PROJECT_COLORS: [Token; 9] = [RED, ORANGE, YELLOW, GREEN, CYAN, BLUE, VIOLET, PINK, GRAY];
 
 #[cfg(test)]
 mod tests {
@@ -242,6 +307,18 @@ mod tests {
         assert_eq!(names.len(), COUNT);
         assert_eq!(ANSI_BRIGHT_WHITE as usize, COUNT - 1);
         assert_eq!(ANSI_BRIGHT_WHITE as usize - ANSI_BLACK as usize, 15);
+    }
+
+    #[test]
+    fn a_project_colour_stands_in_for_the_accent() {
+        set_palette(&DARK, true);
+        set_accent(Some(BLUE));
+        assert_eq!(hex(AMBER), DARK[BLUE as usize]);
+        assert_eq!(hex(AMBER_HOVER), mix(DARK[BLUE as usize], 0xffffff, 0.1));
+        assert_eq!(hex(ON_AMBER), DARK[ON_AMBER as usize], "text on the accent stays the theme's");
+        assert_eq!(hex(BLUE), DARK[BLUE as usize], "the colour itself is unchanged");
+        set_accent(None);
+        assert_eq!([hex(AMBER), hex(AMBER_HOVER), hex(AMBER_ACTIVE)], [DARK[AMBER as usize], DARK[AMBER_HOVER as usize], DARK[AMBER_ACTIVE as usize]]);
     }
 
     #[test]

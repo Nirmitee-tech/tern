@@ -2,7 +2,8 @@
 // selected project's terminals as tabs on top, ⌘T adding a tab to the project, ⌘1…⌘9 and ⇧⌘[ / ⇧⌘] moving
 // through the project's tabs, a new project (what ⌘N adds after its folder picker), closing a tab, switching
 // back to the list layout, and ⇧⌘N opening a new window. Also that the file browser and Git panel stay on the
-// project a terminal was opened in while its shell moves around with cd, and so does the branch its row shows.
+// project a terminal was opened in while its shell moves around with cd, and so does the branch its row shows; and
+// that the shown project's colour is the window's accent.
 // Build first: cargo build --features test-support   Usage: node tests/projects.mjs [binary]
 // Screenshots go to $TERN_SHOTS (default /tmp).
 import { execFileSync, spawn } from 'node:child_process';
@@ -89,6 +90,22 @@ try {
   check(JSON.stringify(s.tabBar) === '["server","src"]', `the active project's terminals are tabs on top, named after their folders (${JSON.stringify(s.tabBar)})`);
   await send({ cmd: 'action', name: 'focus_terminal' });
 
+  // The shown project's colour is the window's accent (the cursor, the active marker, the Files and Git
+  // buttons); a project with no colour has the theme's own. A pointer move draws the window first.
+  const dark = (await send({ cmd: 'state' })).settings.dark;
+  const hues = dark ? { accent: '#e9a84c', blue: '#7fb0e6', green: '#8cc67a' } : { accent: '#b06d10', blue: '#2d6bb0', green: '#3a8735' };
+  const accent = async () => {
+    await send({ cmd: 'mouse', kind: 'move', x: 900, y: 500 });
+    return (await state()).accent;
+  };
+  check(await accent() === hues.blue, `a blue project makes the accent blue (${await accent()})`);
+  await shot('projects-0-blue-accent.png');
+  await send({ cmd: 'project', op: 'select', index: 0 });
+  check(await accent() === hues.accent, `a project with no colour keeps the theme's accent (${await accent()})`);
+  await send({ cmd: 'project', op: 'select', index: 1 });
+  check(await accent() === hues.blue, 'and back to blue');
+  await send({ cmd: 'action', name: 'focus_terminal' });
+
   // ⌘T: a new tab in the same project, in the same folder as the active terminal.
   await key('t', 'cmd');
   s = await waitFor((s) => s.tabBar.length === 3 && active(s).id !== 'a2');
@@ -140,6 +157,7 @@ try {
   const adopted = s.groups.find((g) => g.name === workName);
   check(adopted?.color === 'green' && s.terminals.filter((t) => t.group === adopted.id).length === 2, `colouring it makes its terminals a group (${JSON.stringify(adopted)})`);
   check(projects(s).startsWith(`${workName}:2*`) && s.projects.length === 3, `and it stays the same project in the list (${projects(s)})`);
+  check(await accent() === hues.green, `colouring the shown project changes the accent at once (${await accent()})`);
   await send({ cmd: 'project', op: 'rename', index: 0 });
   s = await waitFor((s) => s.renaming === 'group', 2000);
   check(s.renaming === 'group', 'Rename project… edits its name in the list');

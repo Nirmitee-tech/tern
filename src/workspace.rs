@@ -183,6 +183,7 @@ impl WorkspaceView {
             cx.observe_window_activation(window, |this, window, cx| {
                 this.window_active = window.is_window_active();
                 if this.window_active {
+                    this.sync_component_accent(cx);
                     this.refresh_panels(cx);
                     this.editor.update(cx, |ed, cx| ed.check_disk(window, cx));
                     settings::check_file(cx);
@@ -349,8 +350,24 @@ impl WorkspaceView {
         term.update(cx, |t, cx| t.set_visible(true, cx));
         window.focus(&term.focus_handle(cx), cx);
         self.sync_panels(cx);
+        self.sync_component_accent(cx);
         self.save(cx);
         cx.notify();
+    }
+
+    /// The colour of the active terminal's project (its group), which this window uses as its
+    /// accent; None for the theme's own.
+    fn accent(&self, cx: &App) -> Option<theme::Token> {
+        let gid = self.active.and_then(|i| self.terminals.get(i)).and_then(|t| t.read(cx).state.group.clone())?;
+        self.ws.groups.iter().find(|g| g.id == gid).and_then(|g| g.color.as_deref()).and_then(theme::tab_color)
+    }
+
+    /// The component library's accent (the editor's caret, switches) is one for the whole app: it
+    /// follows the window in front.
+    fn sync_component_accent(&self, cx: &mut Context<Self>) {
+        if self.window_active {
+            theme::set_component_accent(self.accent(cx), cx);
+        }
     }
 
     /// Point the file browser and git panel at the active terminal's project.
@@ -621,6 +638,7 @@ impl WorkspaceView {
     fn after_group_change(&mut self, cx: &mut Context<Self>) {
         self.reorder(cx);
         self.prune_groups(cx);
+        self.sync_component_accent(cx);
         self.save(cx);
         cx.notify();
     }
@@ -663,6 +681,7 @@ impl WorkspaceView {
         if let Some(g) = self.ws.groups.iter_mut().find(|g| g.id == gid) {
             g.color = color;
         }
+        self.sync_component_accent(cx);
         self.save(cx);
         cx.notify();
     }
@@ -1236,6 +1255,8 @@ impl WorkspaceView {
             "files": self.explorer.read(cx).row_names(), "git": self.git.read(cx).file_names(),
             "gitRows": self.git.read(cx).test_rows(), "gitInfo": self.git.read(cx).test_info(cx), "branch": self.branch.read(cx).test_state(),
             "tabs": ed.tab_names(), "activeText": ed.active_text(cx), "activeDirty": ed.active_dirty(), "activePatch": ed.active_patch(),
+            // The accent as last drawn (a window sets it as it starts drawing).
+            "accent": format!("#{:06x}", theme::hex(theme::AMBER)),
             "settingsPage": if self.settings_open { self.settings_page.as_ref().map(|p| p.read(cx).section().key()) } else { None },
         })
     }
@@ -2318,6 +2339,8 @@ impl WorkspaceView {
 
 impl Render for WorkspaceView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Before anything is drawn: this window's accent is its project's colour.
+        theme::set_accent(self.accent(cx));
         if !cx.has_active_drag() {
             // A drag let go outside the list or the tab bar leaves no mark behind.
             self.rail_drop = None;

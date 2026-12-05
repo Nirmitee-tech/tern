@@ -95,6 +95,13 @@ Scope rule: few features. A new feature has to serve one of the four above.
     the automatic check off. Measured before and after (three runs of `tests/measure.mjs` each, the updater active
     against a local release): idle 83 MB and 0–0.2% CPU both; a hidden terminal printing 0.1–0.4% both; a burst
     and files open swing as usual in both. Release binary 80 KB larger; the zip a release carries is 8.2 MB.
+19. **A project's colour is the accent** (2026-12-05). Asked for: a project's colour should colour the rest of the
+    window too, not only its dot. While a project with a colour is shown, it replaces the theme's amber everywhere
+    the accent is used: the cursor, the active row's and tab's marker, the Files and Git buttons, the update card,
+    the editor's caret, switches and buttons. Measured before and after (three runs of `tests/measure.mjs` each):
+    idle 83–84 MB both; a hidden terminal printing 0.1–0.4% both; a burst 13.8–15.6% before and 13.8–14.4% after,
+    and the CPU time for the same 300,000-line burst 0.83 s before and 0.81 s after (medians of five). Release
+    binary 352 bytes larger.
 
 ## Decisions and why
 
@@ -158,6 +165,8 @@ Scope rule: few features. A new feature has to serve one of the four above.
 | Restart quits Tern and a small shell waits for it to exit, then opens the new app | The usual quit path runs first, so unsaved files are asked about and workspaces are saved; when programs are running in terminals, Tern asks before stopping them. Terminals reopen in their folders. |
 | Releases are built for Apple silicon only and signed ad hoc; teammates install with `curl … \| sh` | The machine this was built on runs macOS 27, which runs only on Apple silicon, and an Intel build would double build time and download size. Files curl downloads aren't quarantined, so macOS opens the app without the warning an unsigned browser download gets. A Developer ID and notarization would remove that warning for browser downloads. |
 | A release is made by pushing a version tag; CI builds and publishes it, and refuses a tag that doesn't match `Cargo.toml` | Builds come from a clean machine rather than a laptop, the zip and its checksum are always published together, and the version the app reports is the one in the release. |
+| A project's colour stands in for the accent by rewriting the accent's four entries in the colour table as each window starts drawing | Asked whether it would cost performance: colours are read from that table only while drawing, so this is four stores a frame and no extra redraw (switching project already redraws). Each window draws on its own, so two windows showing different projects each get their own colour; the welcome window puts the theme's amber back. Hover and pressed shades are mixed from the colour; text on it stays the theme's. |
+| The component library's accent (the editor's caret, switches, buttons) follows the window in front | Its colours are one set for the whole app and changing them notifies its observers, so it is changed only when the shown project or the front window changes, never per frame. |
 | Settings is a page in place of the terminals, with its sections listed on the left, not a menu | Asked for. Built from Tern's colour tokens rather than gpui-component's Settings component, so it looks like the rest of the app. The View menu keeps its theme and layout items. |
 | Release build: thin LTO, stripped, abort on panic | Smaller, faster binary. |
 | Keep macOS-only code in `procinfo.rs`, `control.rs` (Unix socket) and `scripts/bundle.sh` | Keeps the Windows port contained. |
