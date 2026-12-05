@@ -9,6 +9,7 @@ actions!(
     [
         NewTerminal,
         NewTerminalInFolder,
+        NewProject,
         NewWindow,
         OpenFolder,
         SaveFile,
@@ -31,6 +32,7 @@ actions!(
         Minimize,
         Zoom,
         OpenSettings,
+        CloseSettings,
     ]
 );
 
@@ -58,4 +60,12 @@ pub struct SetTheme {
 #[action(namespace = tern)]
 pub struct ToggleListDetail {
     pub detail: String,
+}
+
+/// How terminals are shown: "list" (all in the list on the left) or "tabs" (projects on the left,
+/// the selected project's terminals as tabs on top).
+#[derive(Clone, PartialEq, Deserialize, schemars::JsonSchema, Action)]
+#[action(namespace = tern)]
+pub struct SetListLayout {
+    pub layout: String,
 }

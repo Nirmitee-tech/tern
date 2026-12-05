@@ -1,13 +1,16 @@
 //! A workspace window: the terminal list, the Files and Git panels, terminals and the editor.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::Duration;
 
+use futures::StreamExt as _;
+
+use gpui_kit::component::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem};
-use gpui_kit::component::{Icon, IconName};
 use gpui_kit::component::{Sizable, TitleBar};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -16,13 +19,16 @@ use crate::app::{self, *};
 use crate::branches::{BranchEvent, BranchPicker};
 use crate::editor::{DISK_CHECK, EditorArea, EditorEvent};
 use crate::explorer::{Explorer, ExplorerEvent};
+use crate::git::{self, DiffBase};
 use crate::gitpanel::{GitPanel, GitPanelEvent};
 use crate::paths;
-use crate::settings::{self, Settings, ThemeChoice};
+use crate::settings::{self, ListLayout, Settings};
+use crate::settings_page::{SettingsEvent, SettingsPage};
 use crate::store::{Group, Panel, TAB_COLORS, TerminalState, Workspace, new_id};
 use crate::terminal::view::{TerminalEvent, TerminalView};
 use crate::theme::{self, c};
 use crate::ui;
+use crate::watch::{self, RepoWatcher};
 
 #[derive(Clone, Copy)]
 enum Drag {
@@ -41,6 +47,8 @@ pub struct WorkspaceView {
     ws: Workspace,
     terminals: Vec<Entity<TerminalView>>,
     active: Option<usize>,
+    /// The terminal last shown in each project (by group id; None holds the terminals in no group).
+    recent_tab: HashMap<Option<String>, String>,
     explorer: Entity<Explorer>,
     git: Entity<GitPanel>,
     branch: Entity<BranchPicker>,
@@ -52,6 +60,15 @@ pub struct WorkspaceView {
     started: bool,
     window_active: bool,
     handle: AnyWindowHandle,
+    /// The Settings page, made when first opened; shown in place of the terminals while open.
+    settings_page: Option<Entity<SettingsPage>>,
+    settings_open: bool,
+    /// Watches the active terminal's repository, so the panels follow changes as they happen.
+    watcher: Option<RepoWatcher>,
+    /// The folder last asked to watch (its repository is looked up only when it changes).
+    watch_folder: Option<PathBuf>,
+    watch_seq: u64,
+    _watch: Option<Task<()>>,
     _subs: Vec<Subscription>,
     _disk: Task<()>,
 }
@@ -59,18 +76,19 @@ pub struct WorkspaceView {
 impl WorkspaceView {
     pub fn new(ws: Workspace, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let explorer = cx.new(|cx| Explorer::new(window, cx));
-        let git = cx.new(|_| GitPanel::new(ws.layout.git_tree));
+        let git = cx.new(|cx| GitPanel::new(ws.layout.git_tree, window, cx));
         let branch = cx.new(|cx| BranchPicker::new(window, cx));
         let editor = cx.new(EditorArea::new);
         let mut subs = vec![
             cx.subscribe(&explorer, |this, _, e: &ExplorerEvent, cx| match e {
                 ExplorerEvent::OpenFile(p, line) => this.open_file(p.clone(), line.map(|l| (l, 1)), cx),
-                ExplorerEvent::NewTerminal(dir) => this.new_terminal_at(dir.clone(), cx),
+                // A folder in the project the file browser shows: the new terminal is in that project.
+                ExplorerEvent::NewTerminal(dir) => this.new_terminal_in(dir.clone(), None, cx),
             }),
             cx.subscribe(&git, |this, _, e: &GitPanelEvent, cx| match e {
-                GitPanelEvent::OpenDiff { root, file, staged } => {
-                    let (root, file, staged) = (root.clone(), file.clone(), *staged);
-                    this.editor.update(cx, |ed, cx| ed.open_diff(root, file, staged, cx));
+                GitPanelEvent::OpenDiff { root, file, base } => {
+                    let (root, file, base) = (root.clone(), file.clone(), *base);
+                    this.editor.update(cx, |ed, cx| ed.open_diff(root, file, base, cx));
                 }
                 GitPanelEvent::OpenFile(p) => this.open_file(p.clone(), None, cx),
                 GitPanelEvent::Count(n) => {
@@ -156,6 +174,7 @@ impl WorkspaceView {
         let mut view = WorkspaceView {
             terminals: vec![],
             active: None,
+            recent_tab: HashMap::new(),
             explorer,
             git,
             branch,
@@ -167,6 +186,12 @@ impl WorkspaceView {
             started: false,
             window_active: true,
             handle: window.window_handle(),
+            settings_page: None,
+            settings_open: false,
+            watcher: None,
+            watch_folder: None,
+            watch_seq: 0,
+            _watch: None,
             _subs: vec![],
             _disk: disk,
             ws,
@@ -248,6 +273,7 @@ impl WorkspaceView {
     }
 
     fn open_file(&mut self, path: PathBuf, line: Option<(u32, u32)>, cx: &mut Context<Self>) {
+        self.leave_settings(cx);
         self.later(cx, move |this, window, cx| this.editor.update(cx, |ed, cx| ed.open(path, line, true, window, cx)));
     }
 
@@ -262,6 +288,11 @@ impl WorkspaceView {
         }
         self.active = Some(ix);
         let term = self.terminals[ix].clone();
+        let (group, id) = {
+            let st = &term.read(cx).state;
+            (st.group.clone(), st.id.clone())
+        };
+        self.recent_tab.insert(group, id);
         // Showing a terminal opens its group if it was collapsed.
         if let Some(gid) = term.read(cx).state.group.clone() {
             if let Some(g) = self.ws.groups.iter_mut().find(|g| g.id == gid) {
@@ -281,7 +312,72 @@ impl WorkspaceView {
         let root = term.read(cx).root();
         self.explorer.update(cx, |ex, cx| ex.set_root(root.clone(), cx));
         self.branch.update(cx, |b, cx| b.set_root(root.clone(), cx));
-        self.git.update(cx, |g, cx| g.set_root(root, cx));
+        self.git.update(cx, |g, cx| g.set_root(root.clone(), cx));
+        self.watch_repo(root, cx);
+    }
+
+    /// Follow changes in the repository `folder` is in, whatever makes them.
+    fn watch_repo(&mut self, folder: PathBuf, cx: &mut Context<Self>) {
+        if self.watch_folder.as_ref() == Some(&folder) {
+            return;
+        }
+        self.watch_folder = Some(folder.clone());
+        self.watch_seq += 1;
+        let seq = self.watch_seq;
+        let task = cx.background_spawn(async move { git::head(&folder).0 });
+        cx.spawn(async move |this, cx| {
+            let top = task.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.watch_seq == seq {
+                    this.set_watch(top, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn set_watch(&mut self, top: Option<PathBuf>, cx: &mut Context<Self>) {
+        if self.watcher.as_ref().map(|w| &w.root) == top.as_ref() {
+            return;
+        }
+        self.watcher = None;
+        self._watch = None;
+        let Some(top) = top else { return };
+        let (tx, mut rx) = futures::channel::mpsc::unbounded();
+        let Some(w) = watch::watch(&top, tx) else { return };
+        self.watcher = Some(w);
+        let handle = self.handle;
+        self._watch = Some(cx.spawn(async move |this, cx| {
+            while rx.next().await.is_some() {
+                // Let a burst of writes settle, then refresh once.
+                cx.background_executor().timer(Duration::from_millis(200)).await;
+                let alive = cx.update_window(handle, |_, window, cx| this.update(cx, |this, cx| this.on_disk_change(window, cx)));
+                if !matches!(alive, Ok(Ok(()))) {
+                    break;
+                }
+                // At most about one refresh a second while files keep changing.
+                cx.background_executor().timer(Duration::from_millis(800)).await;
+            }
+        }));
+    }
+
+    /// Files or git's state changed in the watched repository.
+    fn on_disk_change(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let bits = self.watcher.as_ref().map_or(0, |w| w.take());
+        if bits == 0 {
+            return;
+        }
+        let files = bits & watch::FILES != 0;
+        self.git.update(cx, |g, cx| g.refresh_with(bits & watch::GIT != 0, cx));
+        self.editor.update(cx, |ed, cx| {
+            ed.refresh_diffs(cx);
+            if files {
+                ed.check_disk(window, cx);
+            }
+        });
+        if files && self.ws.layout.panel == Some(Panel::Files) {
+            self.explorer.update(cx, |ex, cx| ex.refresh_tree(cx));
+        }
     }
 
     /// A command finished or the window came forward: files and git status may have changed.
@@ -292,18 +388,30 @@ impl WorkspaceView {
         }
     }
 
+    /// Open a terminal after the active one, with `dir` as its own project.
     fn new_terminal_at(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
-        self.new_terminal_in(dir, None, cx);
+        let at = self.active.map(|a| a + 1).unwrap_or(self.terminals.len());
+        self.add_terminal(dir, None, None, at, cx);
     }
 
-    /// Open a terminal after the active one, optionally in a group, and show it.
+    /// Open a terminal in `dir` after the active one, in the active terminal's project and
+    /// optionally a group, and show it.
     fn new_terminal_in(&mut self, dir: PathBuf, group: Option<String>, cx: &mut Context<Self>) {
+        let at = self.active.map(|a| a + 1).unwrap_or(self.terminals.len());
+        let project = self.active.and_then(|i| self.terminals.get(i)).map(|t| t.read(cx).root());
+        self.add_terminal(dir, project, group, at, cx);
+    }
+
+    /// Open a terminal in `dir` at position `at` in the list and show it. Its project, which the
+    /// file browser and Git panel show, is `project`, or `dir` when that is None.
+    fn add_terminal(&mut self, dir: PathBuf, project: Option<PathBuf>, group: Option<String>, at: usize, cx: &mut Context<Self>) {
+        self.leave_settings(cx);
         let size = self.active.and_then(|i| self.terminals.get(i)).and_then(|t| t.read(cx).grid_size()).unwrap_or((100, 30));
-        let state = TerminalState { group, ..TerminalState::new(dir) };
+        let fresh = TerminalState::new(dir);
+        let state = TerminalState { group, project: project.unwrap_or_else(|| fresh.project.clone()), ..fresh };
         let (term, sub) = self.spawn_terminal(state, size, cx);
         self._subs.push(sub);
-        let at = self.active.map(|a| a + 1).unwrap_or(self.terminals.len());
-        self.terminals.insert(at, term.clone());
+        self.terminals.insert(at.min(self.terminals.len()), term.clone());
         self.reorder(cx);
         self.later(cx, move |this, window, cx| {
             if let Some(ix) = this.terminals.iter().position(|t| *t == term) {
@@ -354,13 +462,18 @@ impl WorkspaceView {
             return;
         }
         // Dropping the view ends its shell.
-        self.terminals.remove(ix);
+        let group = self.terminals.remove(ix).read(cx).state.group.clone();
         self.prune_groups(cx);
         let was_active = self.active == Some(ix);
+        // The next terminal in the same project takes its place, else the one before it in the
+        // project, else the nearest one.
+        let n = self.terminals.len();
+        let same = |i: &usize| self.terminals[*i].read(cx).state.group == group;
+        let next = (ix..n).find(same).or_else(|| (0..ix.min(n)).rev().find(same)).unwrap_or(ix.min(n.saturating_sub(1)));
         self.active = match self.active {
             _ if self.terminals.is_empty() => None,
             Some(a) if a > ix => Some(a - 1),
-            Some(a) if a == ix => Some(ix.min(self.terminals.len() - 1)),
+            Some(a) if a == ix => Some(next),
             other => other,
         };
         if was_active {
@@ -518,14 +631,28 @@ impl WorkspaceView {
     }
 
     fn new_terminal_in_group(&mut self, gid: &str, cx: &mut Context<Self>) {
-        let dir = self.group_members(gid, cx).first().map(|t| t.read(cx).info.cwd.clone()).unwrap_or_else(|| self.current_dir(cx));
-        self.new_terminal_in(dir, Some(gid.to_string()), cx);
+        self.new_terminal_in_project(Some(gid.to_string()), cx);
+    }
+
+    /// A terminal after the project's last one, in the folder of the terminal the project shows and
+    /// in that terminal's project.
+    fn new_terminal_in_project(&mut self, project: Option<String>, cx: &mut Context<Self>) {
+        let shown = self.project_tab(&project, cx).map(|i| self.terminals[i].read(cx));
+        let dir = shown.map(|t| t.info.cwd.clone()).unwrap_or_else(|| self.current_dir(cx));
+        let folder = shown.map(|t| t.root());
+        let at = self.project_members(&project, cx).last().map(|&i| i + 1).unwrap_or(self.terminals.len());
+        self.add_terminal(dir, folder, project, at, cx);
     }
 
     /// Close every terminal in a group, after asking.
     fn close_group(&mut self, gid: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let members = self.group_members(gid, cx);
-        let name = self.ws.groups.iter().find(|g| g.id == gid).map(|g| g.name.clone()).unwrap_or_default();
+        self.close_project(Some(gid.to_string()), window, cx);
+    }
+
+    /// Close every terminal in a project (a group, or the terminals in no group), after asking.
+    fn close_project(&mut self, project: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let members: Vec<Entity<TerminalView>> = self.project_members(&project, cx).into_iter().map(|i| self.terminals[i].clone()).collect();
+        let name = self.project_name(&project, cx);
         let running: Vec<String> = members.iter().filter_map(|t| t.read(cx).info.process.clone()).collect();
         let detail = if running.is_empty() {
             "Their shells will be ended.".to_string()
@@ -556,7 +683,109 @@ impl WorkspaceView {
         cx.notify();
     }
 
+    // ---------- projects (the list in the "tabs" layout) ----------
+
+    fn tabs_layout(&self, cx: &App) -> bool {
+        cx.global::<Settings>().file.terminal_list.layout == ListLayout::Tabs
+    }
+
+    /// Projects in list order: each group, and None for the terminals in no group.
+    fn projects(&self, cx: &App) -> Vec<Option<String>> {
+        let mut projects: Vec<Option<String>> = vec![];
+        for t in &self.terminals {
+            let g = &t.read(cx).state.group;
+            if !projects.contains(g) {
+                projects.push(g.clone());
+            }
+        }
+        projects
+    }
+
+    /// Positions of a project's terminals in the list.
+    fn project_members(&self, project: &Option<String>, cx: &App) -> Vec<usize> {
+        (0..self.terminals.len()).filter(|&i| &self.terminals[i].read(cx).state.group == project).collect()
+    }
+
+    /// The terminal a project shows: the one last shown in it, else its first.
+    fn project_tab(&self, project: &Option<String>, cx: &App) -> Option<usize> {
+        let members = self.project_members(project, cx);
+        let recent = self.recent_tab.get(project).and_then(|id| self.term_ix(id, cx)).filter(|ix| members.contains(ix));
+        recent.or(members.first().copied())
+    }
+
+    /// A group's name; terminals in no group are named after the folder of the one they show.
+    fn project_name(&self, project: &Option<String>, cx: &App) -> String {
+        match project.as_ref().and_then(|g| self.ws.groups.iter().find(|x| &x.id == g)) {
+            Some(g) => g.name.clone(),
+            None => self.project_tab(project, cx).map(|i| paths::file_name(&self.terminals[i].read(cx).root())).unwrap_or_default(),
+        }
+    }
+
+    /// Make the terminals in no group a group of their own, named as their project was, so the
+    /// project can be renamed or coloured. Returns the group's id.
+    fn adopt_loose(&mut self, cx: &mut Context<Self>) -> String {
+        let name = self.project_name(&None, cx);
+        let gid = self.create_group(name);
+        for i in self.project_members(&None, cx) {
+            let g = gid.clone();
+            self.terminals[i].update(cx, |t, _| t.state.group = Some(g));
+        }
+        // The project keeps showing the same tab.
+        if let Some(id) = self.recent_tab.remove(&None) {
+            self.recent_tab.insert(Some(gid.clone()), id);
+        }
+        self.after_group_change(cx);
+        gid
+    }
+
+    fn rename_project(&mut self, project: Option<String>, cx: &mut Context<Self>) {
+        let gid = project.unwrap_or_else(|| self.adopt_loose(cx));
+        // After the menu has closed, so it does not take focus back from the text field.
+        self.later(cx, move |this, window, cx| this.start_rename_group(&gid, window, cx));
+    }
+
+    fn color_project(&mut self, project: Option<String>, color: Option<String>, cx: &mut Context<Self>) {
+        let gid = project.unwrap_or_else(|| self.adopt_loose(cx));
+        self.set_group_color(&gid, color, cx);
+    }
+
+    fn select_project(&mut self, project: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(ix) = self.project_tab(&project, cx) {
+            self.activate(ix, window, cx);
+        }
+    }
+
+    /// A folder as a new project, with one terminal in it, at the end of the list.
+    fn add_project(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
+        let gid = self.create_group(paths::file_name(&dir));
+        self.add_terminal(dir, None, Some(gid), self.terminals.len(), cx);
+    }
+
+    /// The terminals ⌘1…⌘9 and ⇧⌘[ / ⇧⌘] move through: the whole list, or the active project's tabs.
+    fn switchable(&self, cx: &App) -> Vec<usize> {
+        if self.tabs_layout(cx) && self.active.is_some() { self.project_members(&self.active_group(cx), cx) } else { (0..self.terminals.len()).collect() }
+    }
+
+    fn select_nth(&mut self, n: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_settings(cx);
+        if let Some(&ix) = self.switchable(cx).get(n) {
+            self.activate(ix, window, cx);
+        }
+    }
+
     // ---------- actions ----------
+
+    fn on_new_project(&mut self, _: &NewProject, _: &mut Window, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some("Add project".into()) });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = picked.await
+                && let Some(dir) = paths.into_iter().next()
+            {
+                let _ = this.update(cx, |this, cx| this.add_project(dir, cx));
+            }
+        })
+        .detach();
+    }
 
     fn on_new_terminal(&mut self, _: &NewTerminal, _: &mut Window, cx: &mut Context<Self>) {
         // A new terminal opens in the same folder and the same group as the active one.
@@ -578,6 +807,11 @@ impl WorkspaceView {
     }
 
     fn on_close_tab(&mut self, _: &CloseTab, window: &mut Window, cx: &mut Context<Self>) {
+        // ⌘W on the Settings page closes the page, not the terminal hidden behind it.
+        if self.settings_open {
+            self.close_settings(window, cx);
+            return;
+        }
         let editor_focused = self.editor.read(cx).contains_focus(window, cx);
         if editor_focused && !self.editor.read(cx).is_empty() {
             self.editor.update(cx, |ed, cx| ed.close_active(window, cx));
@@ -627,8 +861,56 @@ impl WorkspaceView {
 
     /// Open a file from the `tern` command.
     pub fn open_path(&mut self, path: PathBuf, line: Option<u32>, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_settings(cx);
         let path = paths::resolve(std::path::Path::new("/"), &path.to_string_lossy(), &paths::home());
         self.editor.update(cx, |ed, cx| ed.open(path, line.map(|l| (l, 1)), true, window, cx));
+    }
+
+    // ---------- the Settings page ----------
+
+    /// Show the Settings page in place of the terminals (⌘, or the gear under the terminal list).
+    pub fn open_settings_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let page = match &self.settings_page {
+            Some(p) => p.clone(),
+            None => {
+                let page = cx.new(SettingsPage::new);
+                self._subs.push(cx.subscribe_in(&page, window, |this, _, e: &SettingsEvent, window, cx| match e {
+                    SettingsEvent::Close => this.close_settings(window, cx),
+                    SettingsEvent::OpenFile(path) => {
+                        let path = path.clone();
+                        this.close_settings(window, cx);
+                        this.editor.update(cx, |ed, cx| ed.open(path, None, true, window, cx));
+                    }
+                }));
+                self.settings_page = Some(page.clone());
+                page
+            }
+        };
+        let width = self.ws.layout.rail_width;
+        page.update(cx, |p, _| p.nav_width = width);
+        self.settings_open = true;
+        window.focus(&page.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    /// Back to the terminals.
+    fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.settings_open {
+            return;
+        }
+        self.settings_open = false;
+        if let Some(t) = self.active.and_then(|i| self.terminals.get(i)) {
+            window.focus(&t.focus_handle(cx), cx);
+        }
+        cx.notify();
+    }
+
+    /// Something else wants the screen (a new terminal, a panel, a file): leave the Settings page.
+    fn leave_settings(&mut self, cx: &mut Context<Self>) {
+        if self.settings_open {
+            self.settings_open = false;
+            cx.notify();
+        }
     }
 
     // ---------- test hooks (used by the control socket when TERN_TEST=1) ----------
@@ -640,10 +922,12 @@ impl WorkspaceView {
             .enumerate()
             .map(|(i, t)| {
                 let t = t.read(cx);
+                let (suggestions, suggested) = t.suggestions();
                 serde_json::json!({
-                    "id": t.state.id, "name": t.display_name(), "cwd": t.info.cwd, "branch": t.info.branch,
+                    "id": t.state.id, "name": t.display_name(), "cwd": t.info.cwd, "project": t.root(), "branch": t.info.branch,
                     "color": t.state.color, "group": t.state.group,
                     "process": t.info.process, "active": self.active == Some(i), "screen": t.screen_text(),
+                    "suggestions": suggestions, "suggested": suggested,
                 })
             })
             .collect();
@@ -651,11 +935,19 @@ impl WorkspaceView {
         serde_json::json!({
             "id": self.ws.id, "name": self.ws.name, "terminals": terminals,
             "groups": self.ws.groups.iter().map(|g| serde_json::json!({"id": g.id, "name": g.name, "color": g.color, "collapsed": g.collapsed})).collect::<Vec<_>>(),
+            "projects": self.projects(cx).iter().map(|p| serde_json::json!({
+                "group": p, "name": self.project_name(p, cx), "count": self.project_members(p, cx).len(),
+                "active": self.active.is_some() && self.active_group(cx) == *p,
+            })).collect::<Vec<_>>(),
+            "tabBar": if self.tabs_layout(cx) && self.active.is_some() {
+                self.project_members(&self.active_group(cx), cx).iter().map(|&i| self.terminals[i].read(cx).tab_name()).collect::<Vec<_>>()
+            } else { vec![] },
             "renaming": match &self.rename { Some(Rename::Terminal(..)) => "terminal", Some(Rename::Group(..)) => "group", Some(Rename::Workspace(..)) => "workspace", None => "" },
             "panel": self.ws.layout.panel, "gitCount": self.git_count,
             "files": self.explorer.read(cx).row_names(), "git": self.git.read(cx).file_names(),
-            "gitRows": self.git.read(cx).test_rows(), "branch": self.branch.read(cx).test_state(),
-            "tabs": ed.tab_names(), "activeText": ed.active_text(cx), "activeDirty": ed.active_dirty(),
+            "gitRows": self.git.read(cx).test_rows(), "gitInfo": self.git.read(cx).test_info(cx), "branch": self.branch.read(cx).test_state(),
+            "tabs": ed.tab_names(), "activeText": ed.active_text(cx), "activeDirty": ed.active_dirty(), "activePatch": ed.active_patch(),
+            "settingsPage": if self.settings_open { self.settings_page.as_ref().map(|p| p.read(cx).section().key()) } else { None },
         })
     }
 
@@ -693,6 +985,43 @@ impl WorkspaceView {
                 }
                 ok
             }
+            "project" => {
+                // Projects: "new" (a folder, as ⌘N adds one); by place in the list, "select", "rename",
+                // "color" (value) and "new_terminal", as the project's row and its menu do.
+                match req["op"].as_str().unwrap_or("") {
+                    "new" => match req["path"].as_str() {
+                        Some(p) => self.add_project(PathBuf::from(p), cx),
+                        None => return serde_json::json!({"error": "path missing"}),
+                    },
+                    op @ ("select" | "rename" | "color" | "new_terminal") => {
+                        // As the project's row and its menu do.
+                        let ix = req["index"].as_u64().unwrap_or(0) as usize;
+                        let Some(p) = self.projects(cx).get(ix).cloned() else { return serde_json::json!({"error": "no such project"}) };
+                        match op {
+                            "select" => self.select_project(p, window, cx),
+                            "rename" => self.rename_project(p, cx),
+                            "color" => self.color_project(p, req["value"].as_str().map(String::from), cx),
+                            _ => self.new_terminal_in_project(p, cx),
+                        }
+                    }
+                    _ => return serde_json::json!({"error": "unknown project op"}),
+                }
+                ok
+            }
+            "settings_page" => {
+                // The Settings page: "open", "close", or one of SettingsPage::test_op's.
+                let op = req["op"].as_str().unwrap_or("").to_string();
+                let arg = req["value"].clone();
+                match op.as_str() {
+                    "open" => self.open_settings_page(window, cx),
+                    "close" => self.close_settings(window, cx),
+                    _ => match self.settings_page.clone() {
+                        Some(p) => p.update(cx, |p, cx| p.test_op(&op, &arg, cx)),
+                        None => return serde_json::json!({"error": "the settings page is not open"}),
+                    },
+                }
+                ok
+            }
             "editor_set" => {
                 let text = req["text"].as_str().unwrap_or("").to_string();
                 self.editor.update(cx, |ed, cx| ed.set_active_text(text, window, cx));
@@ -700,10 +1029,14 @@ impl WorkspaceView {
             }
             "git_open" => {
                 let name = req["path"].as_str().unwrap_or("");
-                let staged = req["staged"].as_bool().unwrap_or(false);
+                let base = match req["staged"].as_bool() {
+                    Some(true) => DiffBase::Staged,
+                    Some(false) => DiffBase::Unstaged,
+                    None => DiffBase::All,
+                };
                 match self.git.read(cx).find(name) {
                     Some((root, file)) => {
-                        self.editor.update(cx, |ed, cx| ed.open_diff(root, file, staged, cx));
+                        self.editor.update(cx, |ed, cx| ed.open_diff(root, file, base, cx));
                         ok
                     }
                     None => serde_json::json!({"error": "no such changed file"}),
@@ -713,7 +1046,7 @@ impl WorkspaceView {
                 // The Git panel: see GitPanel::test_op.
                 let op = req["op"].as_str().unwrap_or("").to_string();
                 let arg = req["value"].clone();
-                self.git.update(cx, |g, cx| g.test_op(&op, &arg, cx));
+                self.git.update(cx, |g, cx| g.test_op(&op, &arg, window, cx));
                 ok
             }
             "branch" => {
@@ -757,10 +1090,18 @@ impl WorkspaceView {
                     "save" => self.on_save(&SaveFile, window, cx),
                     "close_tab" => self.on_close_tab(&CloseTab, window, cx),
                     "next_terminal" => self.cycle(1, window, cx),
+                    "prev_terminal" => self.cycle(-1, window, cx),
+                    "close_terminal" => {
+                        // As ⌘W in a terminal (the editor may have focus in a test window).
+                        if let Some(ix) = self.active {
+                            self.close_terminal(ix, window, cx);
+                        }
+                    }
                     "focus_terminal" => self.focus_terminal(&FocusTerminal, window, cx),
-                    _ => match name.strip_prefix("select_terminal:").and_then(|n| n.parse().ok()) {
-                        Some(ix) => self.activate(ix, window, cx),
-                        None => return serde_json::json!({"error": "unknown action"}),
+                    _ => match (name.strip_prefix("select_terminal:"), name.strip_prefix("select_nth:")) {
+                        (Some(n), _) if n.parse::<usize>().is_ok() => self.activate(n.parse().unwrap_or(0), window, cx),
+                        (_, Some(n)) if n.parse::<usize>().is_ok() => self.select_nth(n.parse().unwrap_or(0), window, cx),
+                        _ => return serde_json::json!({"error": "unknown action"}),
                     },
                 }
                 ok
@@ -776,6 +1117,7 @@ impl WorkspaceView {
     }
 
     fn toggle_panel(&mut self, panel: Panel, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_settings(cx);
         self.ws.layout.panel = if self.ws.layout.panel == Some(panel) { None } else { Some(panel) };
         let git_open = self.ws.layout.panel == Some(Panel::Git);
         self.git.update(cx, |g, cx| g.set_visible(git_open, cx));
@@ -793,17 +1135,20 @@ impl WorkspaceView {
     }
 
     fn focus_terminal(&mut self, _: &FocusTerminal, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_settings(cx);
         if let Some(t) = self.active.and_then(|i| self.terminals.get(i)) {
             window.focus(&t.focus_handle(cx), cx);
         }
     }
 
     fn cycle(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
-        let n = self.terminals.len() as isize;
-        if n < 2 {
+        self.leave_settings(cx);
+        let list = self.switchable(cx);
+        if list.len() < 2 {
             return;
         }
-        let ix = ((self.active.unwrap_or(0) as isize + step).rem_euclid(n)) as usize;
+        let pos = self.active.and_then(|a| list.iter().position(|&i| i == a)).unwrap_or(0);
+        let ix = list[(pos as isize + step).rem_euclid(list.len() as isize) as usize];
         self.activate(ix, window, cx);
     }
 
@@ -820,9 +1165,10 @@ impl WorkspaceView {
 
     fn start_rename_terminal(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(term) = self.terminals.get(ix) else { return };
+        let tabs = self.tabs_layout(cx);
         let (id, name) = {
             let t = term.read(cx);
-            (t.state.id.clone(), t.display_name())
+            (t.state.id.clone(), if tabs { t.tab_name() } else { t.display_name() })
         };
         let input = self.rename_input(name, window, cx);
         self.rename = Some(Rename::Terminal(id, input));
@@ -861,9 +1207,10 @@ impl WorkspaceView {
                 let name = input.read(cx).value().trim().to_string();
                 if let Some(term) = self.terminals.iter().find(|t| t.read(cx).state.id == id).cloned() {
                     term.update(cx, |t, _| {
-                        // Giving it its automatic name again goes back to following the folder.
-                        let auto = paths::file_name(&t.root());
-                        t.state.title = (!name.is_empty() && name != auto).then_some(name);
+                        // Giving it an automatic name again (its project's, or on a tab its folder's)
+                        // goes back to following the folder.
+                        let auto = [paths::file_name(&t.root()), paths::file_name(&t.info.cwd)];
+                        t.state.title = (!name.is_empty() && !auto.contains(&name)).then_some(name);
                     });
                 }
             }
@@ -882,7 +1229,7 @@ impl WorkspaceView {
             self.terminals.iter().map(|t| t.update(cx, |t, _| TerminalState { cwd: t.saved_cwd(), ..t.state.clone() })).collect();
         let ed = self.editor.read(cx);
         let mut ws = self.ws.clone();
-        ws.folder = terminals.first().map(|t| t.cwd.clone()).unwrap_or(ws.folder);
+        ws.folder = terminals.first().map(|t| t.project.clone()).unwrap_or(ws.folder);
         ws.active_terminal_id = self.active.and_then(|i| terminals.get(i)).map(|t| t.id.clone());
         ws.terminals = terminals;
         ws.open_files = ed.open_files();
@@ -998,7 +1345,69 @@ impl WorkspaceView {
     }
 
     fn render_rail(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        // Terminals in order; a group's header comes where its first terminal is, its members under it.
+        let tabs = self.tabs_layout(cx);
+        let rows: Vec<AnyElement> = if tabs {
+            let active = self.active.map(|_| self.active_group(cx));
+            self.projects(cx).into_iter().map(|p| self.project_item(&p, active.as_ref() == Some(&p), cx)).collect()
+        } else {
+            self.list_rows(cx)
+        };
+        let new_button = div()
+            .id(if tabs { "new-project" } else { "new-term" })
+            .flex_1()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .h(px(28.))
+            .px(px(9.))
+            .rounded(px(7.))
+            .border_1()
+            .border_color(c(theme::LINE))
+            .text_color(c(theme::MUTED))
+            .hover(|s| s.border_color(c(theme::LINE_STRONG)).bg(c(theme::HOVER)).text_color(c(theme::TEXT)))
+            .tooltip(ui::tooltip(if tabs { "Add a folder as a project (⌘N)" } else { "New terminal in the same folder (⌘T)" }))
+            .on_click(cx.listener(
+                move |this, _, window, cx| {
+                    if tabs { this.on_new_project(&NewProject, window, cx) } else { this.on_new_terminal(&NewTerminal, window, cx) }
+                },
+            ))
+            .child(ui::icon("icons/plus.svg", 16.))
+            .child(if tabs { "New project" } else { "New terminal" });
+        div()
+            .w(px(self.ws.layout.rail_width))
+            .h_full()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .bg(c(theme::RAIL))
+            .child(div().id("rail-list").flex_1().min_h_0().overflow_y_scroll().p(px(6.)).children(rows))
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(4.))
+                    .p(px(8.))
+                    .border_t_1()
+                    .border_color(c(theme::LINE))
+                    .child(new_button)
+                    .when(!tabs, |d| {
+                        d.child(
+                            ui::icon_button("add-project", "icons/folder-plus.svg", "Add a folder as a project (⌘N)")
+                                .on_click(cx.listener(|this, _, window, cx| this.on_new_project(&NewProject, window, cx))),
+                        )
+                    })
+                    .child(
+                        ui::icon_button("rail-settings", "icons/settings.svg", "Settings (⌘,)")
+                            .on_click(cx.listener(|this, _, window, cx| this.open_settings_page(window, cx))),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// The "list" layout's rows: terminals in order; a group's header comes where its first terminal
+    /// is, its members under it.
+    fn list_rows(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut seen = HashSet::new();
         let mut rows: Vec<AnyElement> = vec![];
         for ix in 0..self.terminals.len() {
@@ -1021,55 +1430,200 @@ impl WorkspaceView {
                 None => rows.push(self.term_item(ix, None, cx)),
             }
         }
-        div()
-            .w(px(self.ws.layout.rail_width))
-            .h_full()
-            .flex_none()
-            .flex()
-            .flex_col()
-            .bg(c(theme::RAIL))
-            .child(div().id("rail-list").flex_1().min_h_0().overflow_y_scroll().p(px(6.)).children(rows))
+        rows
+    }
+
+    /// A project in the "tabs" layout's list: its name, how many terminals it has, and the folder,
+    /// branch and running programs of the terminal it shows.
+    fn project_item(&self, project: &Option<String>, active: bool, cx: &mut Context<Self>) -> AnyElement {
+        let home = paths::home();
+        let list = cx.global::<Settings>().file.terminal_list.clone();
+        let members = self.project_members(project, cx);
+        let Some(shown) = self.project_tab(project, cx).map(|i| self.terminals[i].read(cx)) else { return div().into_any_element() };
+        let group = project.as_ref().and_then(|g| self.ws.groups.iter().find(|x| &x.id == g)).cloned();
+        let key = project.clone().unwrap_or_else(|| "none".into());
+        let name: AnyElement = match (&self.rename, &group) {
+            (Some(Rename::Group(rid, input)), Some(g)) if *rid == g.id => Input::new(input).small().into_any_element(),
+            _ => div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(if active { c(theme::TEXT) } else { c(theme::TEXT_SOFT) })
+                .child(self.project_name(project, cx))
+                .into_any_element(),
+        };
+        let folder = list.show_folder.then(|| paths::abbreviate(&shown.info.cwd, &home, 2));
+        let branch = shown.info.branch.clone().filter(|_| list.show_branch);
+        let running: Vec<String> =
+            if list.show_program { members.iter().filter_map(|&i| self.terminals[i].read(cx).info.process.clone()).collect() } else { vec![] };
+        let compact = folder.is_none() && branch.is_none() && running.is_empty();
+        let meta = (branch.is_some() || !running.is_empty()).then(|| {
+            div()
+                .flex()
+                .gap(px(10.))
+                .mt(px(3.))
+                .text_size(px(11.5))
+                .text_color(c(theme::FAINT))
+                .min_w_0()
+                .when_some(branch, |d, b| {
+                    d.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .min_w_0()
+                            .child(ui::icon("icons/git-branch.svg", 12.).text_color(c(theme::FAINT)))
+                            .child(div().truncate().child(b)),
+                    )
+                })
+                .when(!running.is_empty(), |d| d.child(div().flex_none().truncate().text_color(c(theme::AMBER)).child(running.join(", "))))
+        });
+        let (top, bar) = if compact { (5., 7.) } else { (7., 9.) };
+        let click_project = project.clone();
+        let click_gid = group.as_ref().map(|g| g.id.clone());
+        let item = div()
+            .id(SharedString::from(format!("project-{key}")))
+            .relative()
+            .px(px(13.))
+            .py(px(if compact { 6. } else { 8. }))
+            .pr(px(36.))
+            .mb(px(2.))
+            .rounded(px(7.))
+            .when(active, |d| {
+                d.bg(c(theme::RAISED)).child(div().absolute().left_0().top(px(bar)).bottom(px(bar)).w(px(3.)).rounded(px(2.)).bg(c(theme::AMBER)))
+            })
+            .when(!active, |d| d.hover(|s| s.bg(c(theme::HOVER))))
+            .tooltip(ui::tooltip(paths::tildify(&shown.info.cwd, &home)))
+            .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| match &click_gid {
+                Some(gid) if e.click_count() >= 2 => this.start_rename_group(gid, window, cx),
+                _ => this.select_project(click_project.clone(), window, cx),
+            }))
             .child(
                 div()
                     .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(swatch(group.as_ref().and_then(|g| g.color.as_deref())))
+                    .child(name)
+                    .child(div().flex_none().text_size(px(11.5)).text_color(c(theme::FAINT)).child(members.len().to_string())),
+            )
+            .children(folder.map(|f| div().mt(px(1.)).pl(px(18.)).truncate().text_size(px(12.)).text_color(c(theme::MUTED)).child(f)))
+            .children(meta.map(|m| m.pl(px(18.))));
+        let weak = cx.entity().downgrade();
+        let (more_weak, more_project) = (weak.clone(), project.clone());
+        let menu_project = project.clone();
+        item.child(
+            div().absolute().top(px(top - 1.)).right(px(5.)).child(
+                Button::new(SharedString::from(format!("project-more-{key}")))
+                    .icon(IconName::Ellipsis)
+                    .ghost()
+                    .xsmall()
+                    .tooltip("More")
+                    .dropdown_menu(move |m, w, cx| project_menu(more_weak.clone(), more_project.clone(), m, w, cx)),
+            ),
+        )
+        .context_menu(move |m, w, cx| project_menu(weak.clone(), menu_project.clone(), m, w, cx))
+        .into_any_element()
+    }
+
+    /// The "tabs" layout's row above the terminal: the active project's terminals, and a button for
+    /// another one.
+    fn render_tab_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let members = if self.active.is_some() { self.project_members(&self.active_group(cx), cx) } else { vec![] };
+        let tabs: Vec<AnyElement> = members.iter().enumerate().map(|(n, &ix)| self.tab_item(ix, n, cx)).collect();
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(4.))
+            .h(px(38.))
+            .px(px(6.))
+            .bg(c(theme::RAIL))
+            .border_b_1()
+            .border_color(c(theme::LINE))
+            .child(div().id("tab-strip").flex().items_center().gap(px(4.)).min_w_0().overflow_x_scroll().children(tabs))
+            .child(
+                ui::icon_button("tab-new", "icons/plus.svg", "New terminal in the same folder (⌘T)")
+                    .on_click(cx.listener(|this, _, window, cx| this.on_new_terminal(&NewTerminal, window, cx))),
+            )
+            .into_any_element()
+    }
+
+    /// One terminal's tab: `n` is its place in the project (⌘1…⌘9).
+    fn tab_item(&self, ix: usize, n: usize, cx: &mut Context<Self>) -> AnyElement {
+        let home = paths::home();
+        let weak = cx.entity().downgrade();
+        let list = cx.global::<Settings>().file.terminal_list.clone();
+        let t = self.terminals[ix].read(cx);
+        let id = t.state.id.clone();
+        let active = self.active == Some(ix);
+        let name: AnyElement = match &self.rename {
+            Some(Rename::Terminal(rid, input)) if *rid == t.state.id => div().w(px(140.)).child(Input::new(input).xsmall()).into_any_element(),
+            _ => div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(if active { c(theme::TEXT) } else { c(theme::MUTED) })
+                .child(t.tab_name())
+                .into_any_element(),
+        };
+        let process = t.info.process.clone().filter(|_| list.show_program);
+        let tip = format!("{}{}", paths::tildify(&t.info.cwd, &home), if n < 9 { format!("  (⌘{})", n + 1) } else { String::new() });
+        // A coloured terminal's tab is tinted, as its row is in the list.
+        let tint = t.state.color.as_deref().and_then(theme::tab_color);
+        let k = list.color_strength;
+        let (bg_idle, bg_hover, bg_active) = match tint {
+            Some(tk) => (Some(theme::ca(tk, k)), theme::ca(tk, (k * 1.45).min(1.)), theme::ca(tk, (k * 2.).min(1.))),
+            None => (None, c(theme::HOVER), c(theme::RAISED)),
+        };
+        let menu_id = id.clone();
+        div()
+            .id(SharedString::from(format!("tab-{id}")))
+            .group("tab-item")
+            .relative()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .h(px(28.))
+            .min_w(px(96.))
+            .max_w(px(220.))
+            .pl(px(11.))
+            .pr(px(5.))
+            .rounded(px(7.))
+            .when_some(bg_idle.filter(|_| !active), |d, bg| d.bg(bg))
+            .when(active, |d| d.bg(bg_active).child(div().absolute().left(px(10.)).right(px(10.)).bottom_0().h(px(2.)).rounded(px(1.)).bg(c(theme::AMBER))))
+            .when(!active, |d| d.hover(move |s| s.bg(bg_hover)))
+            .tooltip(ui::tooltip(tip))
+            .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
+                if e.click_count() >= 2 {
+                    this.start_rename_terminal(ix, window, cx);
+                } else {
+                    this.activate(ix, window, cx);
+                }
+            }))
+            .child(name)
+            .children(process.map(|p| div().flex_none().text_size(px(11.5)).text_color(c(theme::AMBER)).child(p)))
+            .child(
+                div()
+                    .id(SharedString::from(format!("tab-close-{id}")))
+                    .size(px(18.))
+                    .flex()
                     .flex_none()
                     .items_center()
-                    .gap(px(4.))
-                    .p(px(8.))
-                    .border_t_1()
-                    .border_color(c(theme::LINE))
-                    .child(
-                        div()
-                            .id("new-term")
-                            .flex_1()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .h(px(28.))
-                            .px(px(9.))
-                            .rounded(px(7.))
-                            .border_1()
-                            .border_color(c(theme::LINE))
-                            .text_color(c(theme::MUTED))
-                            .hover(|s| s.border_color(c(theme::LINE_STRONG)).bg(c(theme::HOVER)).text_color(c(theme::TEXT)))
-                            .tooltip(ui::tooltip("New terminal in the same folder (⌘T)"))
-                            .on_click(cx.listener(|this, _, window, cx| this.on_new_terminal(&NewTerminal, window, cx)))
-                            .child(ui::icon("icons/plus.svg", 16.))
-                            .child("New terminal"),
-                    )
-                    .child(
-                        ui::icon_button("term-in-folder", "icons/folder-plus.svg", "New terminal in another folder (⇧⌘T)")
-                            .on_click(cx.listener(|this, _, window, cx| this.on_new_terminal_in_folder(&NewTerminalInFolder, window, cx))),
-                    )
-                    .child(
-                        Button::new("rail-settings")
-                            .icon(Icon::new(IconName::Settings).with_size(px(16.)).text_color(c(theme::MUTED)))
-                            .ghost()
-                            .with_size(px(26.))
-                            .tooltip("Theme and terminal list")
-                            .dropdown_menu(settings_menu),
-                    ),
+                    .justify_center()
+                    .rounded(px(5.))
+                    .when(!active, |d| d.invisible().group_hover("tab-item", |s| s.visible()))
+                    .hover(|s| s.bg(c(theme::LINE_STRONG)))
+                    .tooltip(ui::tooltip("Close terminal (⌘W)"))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.close_terminal(ix, window, cx);
+                    }))
+                    .child(ui::icon("icons/close.svg", 13.)),
             )
+            .context_menu(move |m, w, cx| terminal_menu(weak.clone(), menu_id.clone(), m, w, cx))
             .into_any_element()
     }
 
@@ -1295,6 +1849,11 @@ impl Render for WorkspaceView {
                 })))
                 .into_any_element(),
         };
+        let terminal = if self.tabs_layout(cx) {
+            div().size_full().flex().flex_col().child(self.render_tab_bar(cx)).child(div().flex_1().min_h_0().child(terminal)).into_any_element()
+        } else {
+            terminal
+        };
         let has_editor = !self.editor.read(cx).is_empty();
         let titlebar = self.render_titlebar(cx);
         let rail = self.render_rail(cx);
@@ -1310,6 +1869,7 @@ impl Render for WorkspaceView {
             .text_size(px(13.))
             .on_action(cx.listener(Self::on_new_terminal))
             .on_action(cx.listener(Self::on_new_terminal_in_folder))
+            .on_action(cx.listener(Self::on_new_project))
             .on_action(cx.listener(Self::on_close_tab))
             .on_action(cx.listener(Self::on_close_window))
             .on_action(cx.listener(Self::on_save))
@@ -1318,7 +1878,7 @@ impl Render for WorkspaceView {
             .on_action(cx.listener(|this, _: &ToggleGit, window, cx| this.toggle_panel(Panel::Git, window, cx)))
             .on_action(cx.listener(|this, _: &NextTerminal, window, cx| this.cycle(1, window, cx)))
             .on_action(cx.listener(|this, _: &PrevTerminal, window, cx| this.cycle(-1, window, cx)))
-            .on_action(cx.listener(|this, a: &SelectTerminal, window, cx| this.activate(a.index, window, cx)))
+            .on_action(cx.listener(|this, a: &SelectTerminal, window, cx| this.select_nth(a.index, window, cx)))
             .on_action(cx.listener(|this, _: &ClearTerminal, _, cx| {
                 if let Some(t) = this.active.and_then(|i| this.terminals.get(i)).cloned() {
                     t.update(cx, |t, cx| t.clear(cx));
@@ -1349,30 +1909,36 @@ impl Render for WorkspaceView {
                 }),
             )
             .child(titlebar)
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_h_0()
-                    .child(rail)
-                    .child(ui::splitter("split-rail").on_mouse_down(MouseButton::Left, cx.listener(|this, e, window, _| this.start_drag("rail", e, window))))
-                    .when(layout.panel.is_some(), |d| {
-                        d.child(div().w(px(layout.panel_width)).h_full().flex_none().bg(c(theme::RAIL)).child(match layout.panel {
-                            Some(Panel::Git) => self.git.clone().into_any_element(),
-                            _ => self.explorer.clone().into_any_element(),
-                        }))
+            .when_some(self.settings_page.clone().filter(|_| self.settings_open), |d, page| d.child(div().flex_1().min_h_0().child(page)))
+            .when(!self.settings_open, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_1()
+                        .min_h_0()
+                        .child(rail)
                         .child(
-                            ui::splitter("split-panel").on_mouse_down(MouseButton::Left, cx.listener(|this, e, window, _| this.start_drag("panel", e, window))),
+                            ui::splitter("split-rail").on_mouse_down(MouseButton::Left, cx.listener(|this, e, window, _| this.start_drag("rail", e, window))),
                         )
-                    })
-                    .child(div().flex().flex_1().min_w_0().h_full().child(div().flex_1().min_w(px(200.)).h_full().child(terminal)).when(has_editor, |d| {
-                        d.child(
-                            ui::splitter("split-editor")
-                                .on_mouse_down(MouseButton::Left, cx.listener(|this, e, window, _| this.start_drag("editor", e, window))),
-                        )
-                        .child(div().w(relative(layout.editor_fraction)).min_w(px(240.)).h_full().flex_none().child(self.editor.clone()))
-                    })),
-            )
+                        .when(layout.panel.is_some(), |d| {
+                            d.child(div().w(px(layout.panel_width)).h_full().flex_none().bg(c(theme::RAIL)).child(match layout.panel {
+                                Some(Panel::Git) => self.git.clone().into_any_element(),
+                                _ => self.explorer.clone().into_any_element(),
+                            }))
+                            .child(
+                                ui::splitter("split-panel")
+                                    .on_mouse_down(MouseButton::Left, cx.listener(|this, e, window, _| this.start_drag("panel", e, window))),
+                            )
+                        })
+                        .child(div().flex().flex_1().min_w_0().h_full().child(div().flex_1().min_w(px(200.)).h_full().child(terminal)).when(has_editor, |d| {
+                            d.child(
+                                ui::splitter("split-editor")
+                                    .on_mouse_down(MouseButton::Left, cx.listener(|this, e, window, _| this.start_drag("editor", e, window))),
+                            )
+                            .child(div().w(relative(layout.editor_fraction)).min_w(px(240.)).h_full().flex_none().child(self.editor.clone()))
+                        })),
+                )
+            })
     }
 }
 
@@ -1418,34 +1984,12 @@ fn color_items(mut menu: PopupMenu, current: Option<String>, pick: Rc<dyn Fn(Opt
     menu
 }
 
-/// The terminal list's settings button: what each row shows, the theme, and the settings file.
-fn settings_menu(menu: PopupMenu, window: &mut Window, cx: &mut Context<PopupMenu>) -> PopupMenu {
-    let f = cx.global::<Settings>().file.clone();
-    let l = &f.terminal_list;
-    let detail =
-        |label: &'static str, key: &'static str, on: bool| PopupMenuItem::new(label).checked(on).on_click(move |_, _, cx| app::toggle_list_detail(key, cx));
-    let theme = f.theme;
-    menu.label("Terminal list shows")
-        .item(detail("Folder", "folder", l.show_folder))
-        .item(detail("Branch", "branch", l.show_branch))
-        .item(detail("Running program", "program", l.show_program))
-        .separator()
-        .submenu("Theme", window, cx, move |m, _, _| {
-            let pick = |label: &'static str, key: &'static str, choice: ThemeChoice| {
-                PopupMenuItem::new(label).checked(theme == choice).on_click(move |_, _, cx| app::set_theme(key, cx))
-            };
-            m.item(pick("Dark", "dark", ThemeChoice::Dark)).item(pick("Light", "light", ThemeChoice::Light)).item(pick(
-                "Match system",
-                "system",
-                ThemeChoice::System,
-            ))
-        })
-        .separator()
-        .menu("Open settings file", Box::new(OpenSettings))
-}
-
+/// The terminal list's settings button: list or tabs, what each row shows, the theme, and the
+/// settings file.
 fn terminal_menu(ws: WeakEntity<WorkspaceView>, id: String, menu: PopupMenu, window: &mut Window, cx: &mut Context<PopupMenu>) -> PopupMenu {
     let Some(view) = ws.upgrade() else { return menu };
+    // In the "tabs" layout a group is a project in the list on the left.
+    let tabs = cx.global::<Settings>().file.terminal_list.layout == ListLayout::Tabs;
     let (color, group, groups, project_grouped) = {
         let v = view.read(cx);
         let Some(ix) = v.term_ix(&id, cx) else { return menu };
@@ -1471,10 +2015,11 @@ fn terminal_menu(ws: WeakEntity<WorkspaceView>, id: String, menu: PopupMenu, win
 
     if !project_grouped {
         let i = id.clone();
-        menu = menu.item(PopupMenuItem::new("Group this project's terminals").on_click(on_ws(&ws, move |v, _, cx| v.group_project(&i, cx))));
+        let label = if tabs { "Make this folder's terminals a project" } else { "Group this project's terminals" };
+        menu = menu.item(PopupMenuItem::new(label).on_click(on_ws(&ws, move |v, _, cx| v.group_project(&i, cx))));
     }
     let (w, i, current) = (ws.clone(), id.clone(), group.clone());
-    menu = menu.submenu("Move to group", window, cx, move |mut m, _, _| {
+    menu = menu.submenu(if tabs { "Move to project" } else { "Move to group" }, window, cx, move |mut m, _, _| {
         for (gid, name, color) in groups.iter().filter(|(gid, ..)| Some(gid) != current.as_ref()) {
             let (gid, name, color) = (gid.clone(), name.clone(), color.clone());
             let i = i.clone();
@@ -1487,14 +2032,34 @@ fn terminal_menu(ws: WeakEntity<WorkspaceView>, id: String, menu: PopupMenu, win
             m = m.separator();
         }
         let i = i.clone();
-        m.item(PopupMenuItem::new("New group…").on_click(on_ws(&w, move |v, _, cx| v.move_to_new_group(&i, cx))))
+        m.item(PopupMenuItem::new(if tabs { "New project…" } else { "New group…" }).on_click(on_ws(&w, move |v, _, cx| v.move_to_new_group(&i, cx))))
     });
     if group.is_some() {
         let i = id.clone();
-        menu = menu.item(PopupMenuItem::new("Remove from group").on_click(on_ws(&ws, move |v, _, cx| v.move_to_group(&i, None, cx))));
+        let label = if tabs { "Remove from project" } else { "Remove from group" };
+        menu = menu.item(PopupMenuItem::new(label).on_click(on_ws(&ws, move |v, _, cx| v.move_to_group(&i, None, cx))));
     }
     let i = id.clone();
     menu.separator().item(PopupMenuItem::new("Close terminal").on_click(on_ws(&ws, move |v, _, cx| v.close_terminal_by_id(&i, cx))))
+}
+
+/// A project's menu in the "tabs" layout: a group's, or for the terminals in no group the same
+/// items (renaming or colouring them makes them a group).
+fn project_menu(ws: WeakEntity<WorkspaceView>, project: Option<String>, menu: PopupMenu, window: &mut Window, cx: &mut Context<PopupMenu>) -> PopupMenu {
+    if let Some(gid) = project {
+        return group_menu(ws, gid, menu, window, cx);
+    }
+    let Some(view) = ws.upgrade() else { return menu };
+    let count = view.read(cx).project_members(&None, cx).len();
+    let mut menu = menu.item(PopupMenuItem::new("Rename project…").on_click(on_ws(&ws, |v, _, cx| v.rename_project(None, cx))));
+    let w = ws.clone();
+    let pick: Rc<dyn Fn(Option<String>, &mut Window, &mut App)> = Rc::new(move |color, _, cx| {
+        let _ = w.update(cx, |v, cx| v.color_project(None, color, cx));
+    });
+    menu = menu.submenu("Colour", window, cx, move |m, _, _| color_items(m, None, pick.clone()));
+    menu = menu.item(PopupMenuItem::new("New terminal").on_click(on_ws(&ws, |v, _, cx| v.new_terminal_in_project(None, cx))));
+    let label = if count == 1 { "Close terminal".to_string() } else { format!("Close {count} terminals") };
+    menu.separator().item(PopupMenuItem::new(label).on_click(on_ws(&ws, |v, _, cx| v.later(cx, |v, window, cx| v.close_project(None, window, cx)))))
 }
 
 fn group_menu(ws: WeakEntity<WorkspaceView>, gid: String, menu: PopupMenu, window: &mut Window, cx: &mut Context<PopupMenu>) -> PopupMenu {
@@ -1505,8 +2070,9 @@ fn group_menu(ws: WeakEntity<WorkspaceView>, gid: String, menu: PopupMenu, windo
     }) else {
         return menu;
     };
+    let tabs = cx.global::<Settings>().file.terminal_list.layout == ListLayout::Tabs;
     let g = gid.clone();
-    let mut menu = menu.item(PopupMenuItem::new("Rename group…").on_click(on_ws(&ws, move |v, _, cx| {
+    let mut menu = menu.item(PopupMenuItem::new(if tabs { "Rename project…" } else { "Rename group…" }).on_click(on_ws(&ws, move |v, _, cx| {
         let g = g.clone();
         v.later(cx, move |v, window, cx| v.start_rename_group(&g, window, cx));
     })));
@@ -1516,12 +2082,17 @@ fn group_menu(ws: WeakEntity<WorkspaceView>, gid: String, menu: PopupMenu, windo
     });
     menu = menu.submenu("Colour", window, cx, move |m, _, _| color_items(m, color.clone(), pick.clone()));
     let g = gid.clone();
-    menu = menu.item(PopupMenuItem::new("New terminal in group").on_click(on_ws(&ws, move |v, _, cx| v.new_terminal_in_group(&g, cx))));
-    let g = gid.clone();
-    menu =
-        menu.item(PopupMenuItem::new(if collapsed { "Show terminals" } else { "Hide terminals" }).on_click(on_ws(&ws, move |v, _, cx| v.toggle_group(&g, cx))));
-    let g = gid.clone();
-    menu = menu.separator().item(PopupMenuItem::new("Ungroup").on_click(on_ws(&ws, move |v, _, cx| v.ungroup(&g, cx))));
+    let label = if tabs { "New terminal" } else { "New terminal in group" };
+    menu = menu.item(PopupMenuItem::new(label).on_click(on_ws(&ws, move |v, _, cx| v.new_terminal_in_group(&g, cx))));
+    if !tabs {
+        let g = gid.clone();
+        menu = menu
+            .item(PopupMenuItem::new(if collapsed { "Show terminals" } else { "Hide terminals" }).on_click(on_ws(&ws, move |v, _, cx| v.toggle_group(&g, cx))));
+        let g = gid.clone();
+        menu = menu.separator().item(PopupMenuItem::new("Ungroup").on_click(on_ws(&ws, move |v, _, cx| v.ungroup(&g, cx))));
+    } else {
+        menu = menu.separator();
+    }
     let g = gid.clone();
     let label = if count == 1 { "Close terminal".to_string() } else { format!("Close {count} terminals") };
     menu.item(PopupMenuItem::new(label).on_click(on_ws(&ws, move |v, _, cx| {

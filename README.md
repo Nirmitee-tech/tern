@@ -26,8 +26,8 @@ you probably keep an IDE open only to look at files, search the code and check g
 program on your machine.
 
 Tern gives you those parts and nothing else, built for the terminal first: every terminal has its own folder, the
-file browser and git follow whichever terminal you're in, and the whole app is one small native process drawn on the
-GPU. The IDE can stay closed.
+file browser and git show the project of whichever terminal you're in (and stay on it when you `cd` elsewhere), and
+the whole app is one small native process drawn on the GPU. The IDE can stay closed.
 
 With the same work open (three terminals, each running Claude Code), measured on an M4 Pro:
 
@@ -44,13 +44,22 @@ Details, and how to run the comparison yourself, are under [Memory and CPU](#mem
 ### Terminals
 
 - **Several terminals, each in its own folder.** The list on the left shows each one's project, folder, git branch
-  and running program, and follows `cd`. The settings button under the list hides the lines you don't need, down to
-  names only.
+  and running program. The folder and branch follow `cd`; the project stays the one the terminal was opened in.
+  **Settings** (⌘, or the gear under the list) hides the lines you don't need, down to names only.
+- **A list, or projects and tabs.** By default every terminal is in the list on the left. Choose **Tabs on top**
+  (**Settings → Terminal list**, or **View → Show terminals as**) and the list shows your projects instead,
+  with the selected project's terminals as tabs above the terminal. ⌘N adds a folder as a project, ⌘T adds a tab
+  to the project you're in, in the same folder, and ⌘1 … ⌘9 pick its tabs. Right-click a project (or its **⋯**) to
+  rename or colour it, add a terminal to it, or close its terminals.
 - **Groups and colours.** "Group this project's terminals" puts all terminals of a git project under one header.
   Every terminal has a menu (its **⋯** or a right-click) to rename it, copy its path, colour it (its whole row is
   tinted), move it to a group or close it.
 - **Workspaces that save themselves.** Terminals, folders, names, groups, open files and layout come back when you
   reopen Tern; older workspaces are a click away in **File → Open recent**.
+- **Tab completion and path suggestions.** Tab completes as your shell does. While you type an argument at the
+  prompt, a list under it shows the files and folders that match, read from that folder; after `cd`, `pushd` and
+  `rmdir` it lists only folders. ↑/↓ pick an entry, Tab types it (a folder's own entries are listed next), Escape
+  closes the list. Programs you run (vim, Claude Code, ssh) get every key untouched.
 - **Paths and links you can click.** ⌘-click `src/app.ts:12:5` in any output to open the file at that line, or a
   link to open it in the browser. `tern <file>` opens a file from the shell.
 
@@ -73,7 +82,13 @@ Details, and how to run the comparison yourself, are under [Memory and CPU](#mem
 
 ![The Git panel's history: a branch graph with tags and branch labels, one commit opened to show its changed file, its diff, and the branch list](docs/images/git-history.png)
 
-- **Changes** (⇧⌘G): staged, changed and new files as a list or a folder tree, with side-by-side diffs.
+- **Changes** (⇧⌘G): every changed file in one list or folder tree, with side-by-side diffs. Hover a file to
+  stage it (+), unstage it (−) or revert it (asks first). Write a message and click **Commit** (⌘↵) or **Commit &
+  Push**. When nothing is staged, the button reads **Commit all** and commits every change. When commits are
+  waiting and nothing is left to commit, a **Push** button sends them.
+- **Live**: changes an agent, a build or a git command in a terminal makes show up within a second in the list,
+  in open diffs and in the file browser, with no refresh. Paths .gitignore leaves out (such as `target/` or
+  `node_modules/`) are skipped, so a build costs nothing.
 - **History**: the commits of every branch with a graph, branch and tag labels, and their age. Click a commit for
   the files it changed, and a file for what that commit changed in it.
 - **Branch switcher** at the top right: find a branch and switch to it. A remote branch becomes a local branch that
@@ -91,7 +106,10 @@ Details, and how to run the comparison yourself, are under [Memory and CPU](#mem
 
 ### Themes and settings
 
-- **Dark, light, or matching macOS**, from the settings button under the terminal list or **View → Theme**.
+- **A Settings page** (⌘, or the gear under the terminal list) that takes the place of the terminals, with its
+  sections listed on the left: theme, terminal font and text size, how terminals are laid out and what the list
+  shows. Esc or **Back to terminals** returns.
+- **Dark, light, or matching macOS**, from **Settings → Appearance** or **View → Theme**.
 - **One settings file** for the theme, the terminal font, what the terminal list shows and any colour you want to
   change. See [Settings](#settings).
 
@@ -116,26 +134,29 @@ without warnings.
 
 | Shortcut | Action |
 | --- | --- |
-| ⌘T | New terminal (in the current terminal's group) |
+| ⌘T | New terminal, in the current terminal's folder and group (with tabs: a new tab in the project) |
 | ⇧⌘T | New terminal in a folder you choose |
-| ⌘1 … ⌘9, ⇧⌘[ / ⇧⌘] | Switch terminals |
+| ⌘N | Add a folder as a project (a new group; with tabs, a new project in the list) |
+| ⌘1 … ⌘9, ⇧⌘[ / ⇧⌘] | Switch terminals (with tabs: the project's tabs) |
 | ⌘J | Focus the terminal |
 | ⌘K | Clear the terminal |
+| Tab, ↑ ↓, Escape | In the path suggestion list: type the highlighted entry, move, close |
 | ⌘B | Files |
 | ⇧⌘G | Git |
 | ⌘O | Open a folder as a new workspace |
-| ⇧⌘N | New window |
+| ⇧⌘N | New Tern window |
 | ⌘S | Save the open file |
 | ⌘W / ⇧⌘W | Close the tab / the window |
 | ⌘= / ⌘- / ⌘0 | Text size bigger / smaller / reset |
-| ⌘, | Open the settings file |
+| ⌘, | Settings |
+| ⌘↵ | Commit (in the Git panel's message box) |
 
 ## Settings
 
-Settings live in one JSON file, `~/Library/Application Support/Tern/settings.json`. Open it with ⌘, (it opens in
-Tern's editor) or **Open settings file** under the terminal list. Changes apply when you save, with no restart.
-Changing a setting from a menu rewrites the file with every option at its current value, so the file always shows
-what you can set.
+Settings live in one JSON file, `~/Library/Application Support/Tern/settings.json`. Change them on the Settings
+page (⌘,), or open the file from the page's **Settings file** section to edit it in Tern's editor. Changes apply when
+you save, with no restart. Changing a setting on the page or from a menu rewrites the file with every option at its
+current value, so the file always shows what you can set.
 
 ```json
 {
@@ -143,6 +164,7 @@ what you can set.
   "fontFamily": "auto",
   "fontSize": 13,
   "terminalList": {
+    "layout": "list",
     "showFolder": true,
     "showBranch": true,
     "showProgram": true,
@@ -160,7 +182,7 @@ what you can set.
 | `theme` | `"dark"`, `"light"` or `"system"` (follows macOS) |
 | `fontFamily` | A font installed on your Mac, or `"auto"` (JetBrains Mono, else SF Mono, else Menlo) |
 | `fontSize` | The terminal's text size, 6–40. ⌘= and ⌘- change it until you quit; ⌘0 returns to this |
-| `terminalList` | Which lines each terminal shows under its name, and how strongly a terminal's colour tints its row (0–1) |
+| `terminalList` | `layout`: `"list"` (every terminal in the list on the left) or `"tabs"` (projects on the left, their terminals as tabs on top). Also which lines each row shows under its name, and how strongly a terminal's colour tints its row (0–1) |
 | `colors` | Colours to change in the dark or light theme, as `"name": "#rrggbb"` |
 
 Colour names: `background`, `sidebar`, `selected`, `hover`, `surface`, `border`, `borderStrong`, `borderHover`,
@@ -217,6 +239,8 @@ Tern started as an Electron app. With one window and three terminals (`node test
   their output but aren't drawn.
 - A terminal's folder and running program are read with macOS system calls (`proc_pidinfo`, `tcgetpgrp`) instead
   of polling `lsof`. The git branch is looked up only after a command finishes.
+- The Git panel watches the repository with FSEvents instead of polling. Changes in ignored folders are dropped on
+  the watcher's thread, and a burst of changes is read once, at most about once a second.
 - Cursors don't blink: a blinking editor cursor kept about 100 MB of graphics memory.
 - File search runs on the same parallel, gitignore-aware walker as ripgrep.
 

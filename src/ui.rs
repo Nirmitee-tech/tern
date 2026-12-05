@@ -88,6 +88,11 @@ pub fn small_button(id: impl Into<ElementId>, label: impl Into<SharedString>) ->
         .child(label.into())
 }
 
+/// A thin line between two areas.
+pub fn splitter_line() -> Div {
+    div().w(px(1.)).h_full().flex_none().bg(c(theme::LINE))
+}
+
 /// A draggable divider between panels.
 pub fn splitter(id: &'static str) -> Stateful<Div> {
     div()

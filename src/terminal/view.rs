@@ -18,6 +18,7 @@ use gpui_kit::component::input::{Copy, Paste, SelectAll};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use super::complete::{self, Entry, Word};
 use super::keys::{self, Mods};
 use super::mouse::{self, Wheel};
 use super::{GridSize, Session};
@@ -25,10 +26,12 @@ use crate::explorer::DraggedPath;
 use crate::settings::Settings;
 use crate::store::TerminalState;
 use crate::theme::{self, c, ca};
-use crate::{ClearTerminal, git, paths};
+use crate::{ClearTerminal, git, paths, ui};
 
 const PAD_X: f32 = 14.;
 const PAD_Y: f32 = 10.;
+/// Rows the suggestion list shows at once.
+const SUGGEST_ROWS: usize = 8;
 
 pub enum TerminalEvent {
     /// Folder, branch or running program changed.
@@ -47,8 +50,26 @@ pub enum TerminalEvent {
 pub struct TermInfo {
     pub cwd: PathBuf,
     pub process: Option<String>,
+    /// The repository the shell is in now, and its branch. The project the panels show is
+    /// `TerminalView::root`, which stays put.
     pub root: Option<PathBuf>,
     pub branch: Option<String>,
+}
+
+/// Where the command line being typed starts, and the folder it is typed in.
+struct Prompt {
+    /// Row (counted from the top of the scrollback) and column, as `complete::typed_line` takes it.
+    start: (i32, usize),
+    cwd: PathBuf,
+    /// The last folder read, kept while this command line is typed.
+    folder: Option<(PathBuf, Rc<Vec<Entry>>)>,
+}
+
+/// The entries that match the word being typed.
+struct Suggest {
+    word: Word,
+    items: Vec<Entry>,
+    selected: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -62,6 +83,10 @@ pub struct TerminalView {
     pub state: TerminalState,
     session: Option<Session>,
     pub info: TermInfo,
+    /// The project folder (`state.project`, or the folder the shell started in while that is
+    /// missing) and its repository's top folder once looked up.
+    project_dir: PathBuf,
+    project_root: Option<PathBuf>,
     focus: FocusHandle,
     /// Saved folder and the folder used instead, while the saved one is missing.
     missing: Option<(PathBuf, PathBuf)>,
@@ -80,6 +105,11 @@ pub struct TerminalView {
     scroll_px: f32,
     error: Option<String>,
     exited: bool,
+    /// The command line being typed at the shell prompt, followed for the suggestion list.
+    prompt: Option<Prompt>,
+    /// Typing shows the list; Escape and keys that move the cursor or recall history hide it.
+    armed: bool,
+    suggest: Option<Suggest>,
     _events: Option<Task<()>>,
     _check: Option<Task<()>>,
 }
@@ -93,10 +123,15 @@ impl Focusable for TerminalView {
 }
 
 impl TerminalView {
-    pub fn new(state: TerminalState, size: (u16, u16), cli_dir: Option<PathBuf>, cx: &mut Context<Self>) -> Self {
+    pub fn new(mut state: TerminalState, size: (u16, u16), cli_dir: Option<PathBuf>, cx: &mut Context<Self>) -> Self {
         let grid = GridSize { cols: size.0.max(2), rows: size.1.max(1), cell_w: 8., cell_h: 17. };
+        if state.project.as_os_str().is_empty() {
+            state.project = state.cwd.clone();
+        }
         let mut view = TerminalView {
             info: TermInfo { cwd: state.cwd.clone(), ..Default::default() },
+            project_dir: state.project.clone(),
+            project_root: None,
             state,
             session: None,
             focus: cx.focus_handle(),
@@ -113,6 +148,9 @@ impl TerminalView {
             scroll_px: 0.,
             error: None,
             exited: false,
+            prompt: None,
+            armed: false,
+            suggest: None,
             _events: None,
             _check: None,
         };
@@ -122,6 +160,9 @@ impl TerminalView {
                     view.missing = Some((missing, spawned.started_in.clone()));
                 } else {
                     view.state.cwd = spawned.started_in.clone();
+                }
+                if !view.project_dir.is_dir() {
+                    view.project_dir = spawned.started_in.clone();
                 }
                 view.info.cwd = spawned.started_in;
                 view.session = Some(spawned.session);
@@ -140,15 +181,21 @@ impl TerminalView {
                 view.schedule_check(cx);
                 // Show the project name and branch right away, without waiting for the first prompt.
                 let cwd = view.info.cwd.clone();
-                let lookup = cx.background_spawn(async move { git::head(&cwd) });
+                let project = view.project_dir.clone();
+                let lookup = cx.background_spawn(async move {
+                    let here = git::head(&cwd);
+                    let top = if project == cwd { here.0.clone() } else { git::head(&project).0 };
+                    (here, top)
+                });
                 cx.spawn(async move |this, cx| {
-                    let (root, branch) = lookup.await;
+                    let ((root, branch), top) = lookup.await;
                     let _ = this.update(cx, |this, cx| {
+                        this.project_root = top;
                         if this.info.root.is_none() && this.info.branch.is_none() {
                             this.info.root = root;
                             this.info.branch = branch;
-                            cx.emit(TerminalEvent::Info);
                         }
+                        cx.emit(TerminalEvent::Info);
                     });
                 })
                 .detach();
@@ -191,13 +238,20 @@ impl TerminalView {
         self.info.cwd.clone()
     }
 
-    /// The project folder: the git repository root, or the current folder.
+    /// The project folder the file browser and Git panel show: the repository the terminal was
+    /// opened in, or that folder outside one. It stays put when the shell changes folder.
     pub fn root(&self) -> PathBuf {
-        self.info.root.clone().unwrap_or_else(|| self.info.cwd.clone())
+        self.project_root.clone().unwrap_or_else(|| self.project_dir.clone())
     }
 
     pub fn display_name(&self) -> String {
         self.state.title.clone().unwrap_or_else(|| paths::file_name(&self.root()))
+    }
+
+    /// The name on its tab: the tabs of one project share its folder, so a tab is named after the
+    /// folder it is in rather than the project.
+    pub fn tab_name(&self) -> String {
+        self.state.title.clone().unwrap_or_else(|| paths::file_name(&self.info.cwd))
     }
 
     pub fn grid_size(&self) -> Option<(u16, u16)> {
@@ -213,7 +267,16 @@ impl TerminalView {
         }
     }
 
+    /// The suggestion list's entries and the highlighted one (for tests).
+    pub fn suggestions(&self) -> (Vec<String>, Option<usize>) {
+        match &self.suggest {
+            Some(s) => (s.items.iter().map(|e| e.name.clone()).collect(), Some(s.selected)),
+            None => (vec![], None),
+        }
+    }
+
     pub fn clear(&mut self, cx: &mut Context<Self>) {
+        self.forget_prompt(cx);
         if let Some(s) = &self.session {
             // Ctrl+L redraws the prompt at the top; the scrollback is cleared too.
             s.term.lock().grid_mut().clear_history();
@@ -267,6 +330,9 @@ impl TerminalView {
         }
         if woke {
             self.last_output = Instant::now();
+            if self.armed {
+                self.refresh_suggestions(cx);
+            }
             if self.visible {
                 cx.notify();
             }
@@ -360,19 +426,221 @@ impl TerminalView {
     // ---------- input ----------
 
     fn on_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(session) = &self.session else { return };
         let k = &event.keystroke;
         let m = Mods { ctrl: k.modifiers.control, alt: k.modifiers.alt, shift: k.modifiers.shift, cmd: k.modifiers.platform };
-        let app_cursor = session.term.lock().mode().contains(TermMode::APP_CURSOR);
-        if let Some(bytes) = keys::to_bytes(&k.key, k.key_char.as_deref(), m, app_cursor) {
-            {
-                let mut term = session.term.lock();
-                term.scroll_display(Scroll::Bottom);
-                term.selection = None;
-            }
-            self.write(bytes);
+        if self.suggest.is_some() && self.suggestion_key(&k.key, m, cx) {
             cx.stop_propagation();
+            return;
         }
+        let Some(session) = &self.session else { return };
+        let app_cursor = session.term.lock().mode().contains(TermMode::APP_CURSOR);
+        let Some(bytes) = keys::to_bytes(&k.key, k.key_char.as_deref(), m, app_cursor) else { return };
+        {
+            let mut term = session.term.lock();
+            term.scroll_display(Scroll::Bottom);
+            term.selection = None;
+        }
+        self.follow_typing(&k.key, k.key_char.as_deref(), m, cx);
+        self.write(bytes);
+        cx.stop_propagation();
+    }
+
+    // ---------- suggestions ----------
+
+    /// Follows the command line typed at the prompt, so the suggestion list can show what matches
+    /// the word being typed. Keys that move the cursor or recall history hide the list; Enter,
+    /// Ctrl+C and the like start a new command line.
+    fn follow_typing(&mut self, key: &str, text: Option<&str>, m: Mods, cx: &mut Context<Self>) {
+        let ends_line = key == "enter" || (m.ctrl && !m.cmd && matches!(key, "c" | "d" | "g" | "j" | "l" | "m" | "o"));
+        if ends_line {
+            self.forget_prompt(cx);
+            return;
+        }
+        let printable = text.is_some_and(|t| !t.is_empty() && !t.chars().any(char::is_control));
+        let editing = !m.cmd && if m.ctrl { matches!(key, "h" | "u" | "w") } else { printable || key == "backspace" };
+        if !editing {
+            self.armed = false;
+            self.hide_suggestions(cx);
+            return;
+        }
+        if self.prompt.is_none() {
+            self.prompt = self.prompt_at_cursor();
+        }
+        self.armed = self.prompt.is_some();
+    }
+
+    /// A command line starting at the cursor, when the shell is waiting at its prompt (no program
+    /// in the foreground, not a full-screen program).
+    fn prompt_at_cursor(&self) -> Option<Prompt> {
+        let s = self.session.as_ref()?;
+        let start = {
+            let term = s.term.lock();
+            if term.mode().contains(TermMode::ALT_SCREEN) {
+                return None;
+            }
+            complete::cursor_mark(&term)
+        };
+        if s.foreground().is_some() {
+            return None;
+        }
+        let cwd = s.cwd().unwrap_or_else(|| self.info.cwd.clone());
+        Some(Prompt { start, cwd, folder: None })
+    }
+
+    fn forget_prompt(&mut self, cx: &mut Context<Self>) {
+        self.prompt = None;
+        self.armed = false;
+        self.hide_suggestions(cx);
+    }
+
+    fn hide_suggestions(&mut self, cx: &mut Context<Self>) {
+        if self.suggest.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// Reads the command line from the screen and lists the entries that match the word being typed.
+    fn refresh_suggestions(&mut self, cx: &mut Context<Self>) {
+        let (Some(s), Some(prompt)) = (&self.session, self.prompt.as_mut()) else { return };
+        let Some(line) = complete::typed_line(&s.term.lock(), prompt.start) else {
+            // The command line is no longer where it started (the screen was cleared, or output
+            // came first): start again from the next key typed.
+            self.forget_prompt(cx);
+            return;
+        };
+        let found = complete::parse(&line).and_then(|word| {
+            let dir = if word.dir.is_empty() { prompt.cwd.clone() } else { paths::resolve(&prompt.cwd, &word.dir, &paths::home()) };
+            let entries = match &prompt.folder {
+                Some((d, entries)) if *d == dir => entries.clone(),
+                _ => {
+                    let entries = Rc::new(complete::read_folder(&dir)?);
+                    prompt.folder = Some((dir, entries.clone()));
+                    entries
+                }
+            };
+            let items = complete::matching(&entries, &word);
+            (!items.is_empty()).then_some((word, items))
+        });
+        // Keep the highlighted entry while it still matches.
+        let previous = self.suggest.take().map(|s| s.items[s.selected].name.clone());
+        self.suggest = found.map(|(word, items)| {
+            let selected = previous.and_then(|p| items.iter().position(|e| e.name == p)).unwrap_or(0);
+            Suggest { word, items, selected }
+        });
+    }
+
+    /// Tab, ↑, ↓ and Escape work the suggestion list while it is open. True when the key was used.
+    fn suggestion_key(&mut self, key: &str, m: Mods, cx: &mut Context<Self>) -> bool {
+        if m.cmd || m.ctrl || m.alt || m.shift {
+            return false;
+        }
+        match key {
+            "tab" => self.accept_suggestion(None, cx),
+            "down" => self.move_suggestion(1, cx),
+            "up" => self.move_suggestion(-1, cx),
+            "escape" => {
+                self.armed = false;
+                self.hide_suggestions(cx);
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn move_suggestion(&mut self, by: isize, cx: &mut Context<Self>) {
+        if let Some(s) = self.suggest.as_mut() {
+            s.selected = (s.selected as isize + by).rem_euclid(s.items.len() as isize) as usize;
+            cx.notify();
+        }
+    }
+
+    /// Types the rest of an entry's name (the highlighted one when `ix` is None). A folder ends in a
+    /// slash, so its own entries are suggested next.
+    fn accept_suggestion(&mut self, ix: Option<usize>, cx: &mut Context<Self>) {
+        let Some(s) = self.suggest.take() else { return };
+        let Some(entry) = s.items.get(ix.unwrap_or(s.selected)) else { return };
+        if let Some(session) = &self.session {
+            session.term.lock().scroll_display(Scroll::Bottom);
+        }
+        self.armed = true;
+        self.write(complete::completion(&s.word, entry));
+        cx.notify();
+    }
+
+    /// The list under the word being typed (above it near the bottom of the terminal).
+    fn render_suggestions(&self, family: SharedString, font_size: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let sug = self.suggest.as_ref()?;
+        let l = self.layout.get()?;
+        let session = self.session.as_ref()?;
+        let (row, col, rows, cols) = {
+            let term = session.term.lock();
+            if term.grid().display_offset() != 0 {
+                return None;
+            }
+            let p = term.grid().cursor.point;
+            (p.line.0, p.column.0, term.screen_lines() as i32, term.columns())
+        };
+        let (cell_w, line_h) = (f32::from(l.cell_w), f32::from(l.line_h));
+        let shown = sug.items.len().min(SUGGEST_ROWS);
+        let first = sug.selected.saturating_sub(SUGGEST_ROWS - 1);
+        let more = sug.items.len() - shown;
+        let item_h = line_h + 4.;
+        let height = (shown + (more > 0) as usize) as f32 * item_h + 10.;
+        let longest = sug.items[first..first + shown].iter().map(|e| e.name.chars().count() + e.dir as usize).max().unwrap_or(0);
+        let area_w = cols as f32 * cell_w;
+        let width = ((longest + 2) as f32 * cell_w + 44.).clamp(area_w.min(200.), area_w.min(520.));
+        let word_col = col.saturating_sub(sug.word.typed.chars().count());
+        let left = PAD_X + (word_col as f32 * cell_w).min(area_w - width).max(0.);
+        let below = PAD_Y + (row + 1) as f32 * line_h + 2.;
+        let above = PAD_Y + row as f32 * line_h - height - 2.;
+        let top = if below + height <= PAD_Y + rows as f32 * line_h || above < 0. { below } else { above };
+
+        let items = sug.items[first..first + shown].iter().enumerate().map(|(i, e)| {
+            let ix = first + i;
+            let selected = ix == sug.selected;
+            let label = if e.dir { format!("{}/", e.name) } else { e.name.clone() };
+            let color = if selected { theme::TEXT_STRONG } else { theme::TEXT_SOFT };
+            div()
+                .id(("suggestion", ix))
+                .h(px(item_h))
+                .mx(px(4.))
+                .px(px(8.))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .rounded(px(4.))
+                .when(selected, |d| d.bg(c(theme::RAISED)))
+                .when(!selected, |d| d.hover(|s| s.bg(c(theme::HOVER))))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.accept_suggestion(Some(ix), cx);
+                    }),
+                )
+                .child(ui::icon(if e.dir { "icons/folder.svg" } else { "icons/file.svg" }, 13.))
+                .child(div().flex_1().min_w_0().truncate().text_color(c(color)).child(label))
+        });
+        let list = div()
+            .id("suggestions")
+            .absolute()
+            .left(px(left))
+            .top(px(top))
+            .w(px(width))
+            .py(px(4.))
+            .bg(c(theme::SURFACE))
+            .border_1()
+            .border_color(c(theme::LINE_STRONG))
+            .rounded(px(6.))
+            .shadow_md()
+            .occlude()
+            .font_family(family)
+            .text_size(px(font_size))
+            .children(items)
+            .when(more > 0, |d| {
+                d.child(div().h(px(item_h)).px(px(12.)).flex().items_center().text_size(px(11.5)).text_color(c(theme::FAINT)).child(format!("{more} more")))
+            });
+        Some(list.into_any_element())
     }
 
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
@@ -792,6 +1060,7 @@ impl Render for TerminalView {
             (s.mono_family.clone(), s.font_size)
         };
         let focused = self.focus.is_focused(window);
+        let suggestions = if focused { self.render_suggestions(family.clone(), font_size, cx) } else { None };
         let body = if let Some(err) = &self.error {
             div().p_4().text_color(c(theme::RED)).child(err.clone()).into_any_element()
         } else if let Some(session) = &self.session {
@@ -802,8 +1071,14 @@ impl Render for TerminalView {
                 move |bounds, window, cx| {
                     let mut resize = |size: GridSize| {
                         let _ = weak.update(cx, |this, _| {
-                            if let Some(s) = this.session.as_mut() {
+                            if let Some(s) = this.session.as_mut()
+                                && s.size != size
+                            {
                                 s.resize(size);
+                                // Lines rewrap, so where the command line started is lost.
+                                this.prompt = None;
+                                this.armed = false;
+                                this.suggest = None;
                             }
                         });
                     };
@@ -830,6 +1105,7 @@ impl Render for TerminalView {
             .id(SharedString::from(format!("term-{}", self.state.id)))
             .key_context("Terminal")
             .track_focus(&self.focus)
+            .relative()
             .size_full()
             .bg(c(theme::BG))
             .cursor(CursorStyle::IBeam)
@@ -847,5 +1123,6 @@ impl Render for TerminalView {
             .on_drop(cx.listener(|this, p: &DraggedPath, window, cx| this.drop_paths(&[p.0.clone()], window, cx)))
             .on_drop(cx.listener(|this, p: &ExternalPaths, window, cx| this.drop_paths(p.paths(), window, cx)))
             .child(body)
+            .children(suggestions)
     }
 }

@@ -43,15 +43,18 @@ it to /Applications).
 | Path | What it does |
 | --- | --- |
 | `src/main.rs`, `src/app.rs`, `src/actions.rs` | Start-up, windows, menus and keyboard shortcuts |
-| `src/workspace.rs` | A window: the terminal list, groups, panels, editor area, saving |
+| `src/workspace.rs` | A window: the terminal list or projects and tabs, groups, panels, editor area, saving |
 | `src/terminal/mod.rs` | Starting a shell in a pseudo-terminal (alacritty_terminal) |
 | `src/terminal/view.rs` | Drawing a terminal, selection, scrolling, ⌘-click, dropped files |
 | `src/terminal/keys.rs`, `src/terminal/mouse.rs` | Keystrokes and mouse wheel to bytes for the program |
+| `src/terminal/complete.rs` | Path suggestions at the prompt: reading the typed command line, matching a folder's entries |
 | `src/explorer.rs`, `src/search.rs` | The file tree, search, new files and folders |
-| `src/gitpanel.rs`, `src/branches.rs`, `src/git.rs` | Git changes, history graph, branch switcher, and reading git |
+| `src/gitpanel.rs`, `src/branches.rs`, `src/git.rs` | Git changes (stage, revert, commit, push), history graph, branch switcher, and running git |
+| `src/watch.rs` | Watching a repository for changes (FSEvents), so git, diffs and files follow along |
 | `src/editor.rs` | Open files and diffs |
 | `src/store.rs` | Saved workspaces (`state.json`) |
 | `src/settings.rs`, `src/theme.rs` | `settings.json`, and the colours of the dark and light themes |
+| `src/settings_page.rs` | The Settings page shown in place of the terminals |
 | `src/control.rs` | The local socket used by the `tern` command and by the tests |
 | `src/procinfo.rs`, `src/paths.rs`, `src/ui.rs` | Helpers |
 | `bin/tern` | The `tern <file>` shell command |
@@ -70,8 +73,10 @@ node tests/smoke.mjs                         # terminals, files, editor and git 
 node tests/tabs.mjs                          # the terminal menu, colours and groups, with real clicks
 node tests/mouse.mjs                         # the mouse wheel in full-screen programs and the shell
 node tests/files.mjs                         # file search, new files and folders, dragging onto a terminal
-node tests/git.mjs                           # git list and tree, history, commit diffs, switching branches
-node tests/settings.mjs                      # tinted rows, what the list shows, the light theme, settings.json reloads
+node tests/git.mjs                           # git list and tree, history, branches, live updates, stage/revert/commit/push
+node tests/settings.mjs                      # tinted rows, what the list shows, the light theme, settings.json reloads, the Settings page
+node tests/complete.mjs                      # Tab reaching the shell, path suggestions after cd, cat, ls
+node tests/projects.mjs                      # the tabs layout: projects, tabs, ⌘T, ⌘1…⌘9, a new project, ⇧⌘N
 ```
 
 The end-to-end tests need Node 18 or later. Each starts its own Tern with a temporary data folder and drives it
@@ -79,7 +84,8 @@ through the control socket, so they don't touch your workspaces. A window appear
 to a folder to keep their screenshots, and `TERN_KEEP=1` to keep their temporary files.
 
 The control socket accepts test commands only when Tern was started with `TERN_TEST=1`: `state` (what's on screen),
-`type`, `key`, `mouse` (click, move, scroll, drag, file drop), `action`, `tab`, `explorer`, `git`, `branch`,
+`type`, `key` (with `mods` such as `"cmd-shift"`), `mouse` (click, move, scroll, drag, file drop), `action`, `tab`,
+`project`, `explorer`, `git`, `branch`,
 `settings`, `screenshot` and `quit`. They're implemented in `src/control.rs` and `test_command` in `src/workspace.rs`. A new
 feature should come with a test in this style, and new logic with unit tests.
 

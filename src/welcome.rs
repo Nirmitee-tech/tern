@@ -47,8 +47,8 @@ impl Render for WelcomeView {
             let is_open = open_ids.contains(&w.id);
             let mut folders: Vec<_> = vec![];
             for t in &w.terminals {
-                if !folders.contains(&t.cwd) {
-                    folders.push(t.cwd.clone());
+                if !folders.contains(&t.project) {
+                    folders.push(t.project.clone());
                 }
             }
             if folders.is_empty() && !w.folder.as_os_str().is_empty() {

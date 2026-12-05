@@ -41,6 +41,8 @@ libc = "0.2"
 ignore = "0.4"
 memchr = "2"
 futures = "0.3"
+# Watching repositories (FSEvents on macOS). gpui-component already builds it.
+notify = "9"
 schemars = "1"
 image = { version = "0.25", default-features = false, features = ["png"], optional = true }
 

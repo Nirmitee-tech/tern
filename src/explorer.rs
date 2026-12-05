@@ -261,13 +261,19 @@ impl Explorer {
     /// Re-read the root and every open folder in the background, keeping what is open. A search
     /// in progress runs again.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.refresh_tree(cx);
+        if !self.query.is_empty() {
+            self.run_search(cx);
+        }
+    }
+
+    /// Reads the open folders again (files changed on disk). A search is left as it is: running it
+    /// on every change an agent makes would cost far more than the folders.
+    pub fn refresh_tree(&mut self, cx: &mut Context<Self>) {
         let Some(root) = self.root.clone() else { return };
         let mut dirs = vec![root.clone()];
         dirs.extend(self.expanded.iter().filter(|p| p.starts_with(&root)).cloned());
         self.load(dirs, true, cx);
-        if !self.query.is_empty() {
-            self.run_search(cx);
-        }
     }
 
     fn load(&mut self, dirs: Vec<PathBuf>, replace: bool, cx: &mut Context<Self>) {

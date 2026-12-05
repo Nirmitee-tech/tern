@@ -13,17 +13,19 @@ mod paths;
 mod procinfo;
 mod search;
 mod settings;
+mod settings_page;
 mod store;
 mod terminal;
 mod theme;
 mod ui;
+mod watch;
 mod welcome;
 mod workspace;
 
 pub use app::ClearTerminal;
 use gpui_kit::*;
 
-gpui_kit::assets::icon_assets!(ExtraIcons, [GitBranch, FolderPlus, FilePlus, ChevronsDownUp, Terminal, List, ListTree]);
+gpui_kit::assets::icon_assets!(ExtraIcons, [GitBranch, FolderPlus, FilePlus, ChevronsDownUp, Terminal, List, ListTree, CloudUpload, Monitor, FolderGit2]);
 
 /// The component library's icons plus the few extra ones Tern uses.
 struct Assets;

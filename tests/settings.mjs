@@ -1,5 +1,6 @@
 // Checks settings.json through the control socket (TERN_TEST=1): tinted terminal rows, what the
-// terminal list shows, the light theme, and the file being re-read when it changes.
+// terminal list shows, the light theme, the file being re-read when it changes, and the Settings
+// page that shows in place of the terminals.
 // Build first: cargo build --features test-support   Usage: node tests/settings.mjs [binary]
 import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -96,11 +97,14 @@ try {
   const l = r.file.terminalList;
   check(!l.showFolder && !l.showBranch && !l.showProgram, 'the list can show names only');
   await shot(send, 'settings-3-names-only.png');
-  // The settings button at the bottom of the terminal list opens its menu.
+  // The settings button at the bottom of the terminal list opens the Settings page; Esc leaves it.
   await send({ cmd: 'mouse', x: 199, y: 857 });
-  await shot(send, 'settings-3b-menu.png');
+  s = await waitFor(send, (st) => st.workspaces[0].settingsPage === 'appearance', 3000);
+  check(s.workspaces[0].settingsPage === 'appearance', `the settings button opens the Settings page (${s.workspaces[0].settingsPage})`);
+  await shot(send, 'settings-3b-page.png');
   await send({ cmd: 'key', key: 'escape' });
-  await sleep(200);
+  s = await waitFor(send, (st) => st.workspaces[0].settingsPage === null, 3000);
+  check(s.workspaces[0].settingsPage === null, 'Esc goes back to the terminals');
 
   await send({ cmd: 'settings', op: 'detail', value: 'folder' });
   await send({ cmd: 'settings', op: 'detail', value: 'branch' });
@@ -118,10 +122,31 @@ try {
   check(s.settings.dark && s.settings.accent === '#ff5fa2', `an edited settings.json is applied within seconds (${s.settings.accent})`);
   await shot(send, 'settings-5-accent-override.png');
 
-  // Opening the file from the menu shows it in the editor.
+  // ⌘, (Settings… in the menu) opens the page; its sections are listed on the left.
   await send({ cmd: 'settings', op: 'open' });
-  s = await waitFor(send, (st) => st.workspaces[0].tabs.includes('settings.json'), 3000);
-  check(s.workspaces[0].tabs.includes('settings.json'), `Open settings file opens it in the editor (${s.workspaces[0].tabs})`);
+  s = await waitFor(send, (st) => st.workspaces[0].settingsPage === 'appearance', 3000);
+  check(s.workspaces[0].settingsPage === 'appearance', `Settings… shows the Settings page (${s.workspaces[0].settingsPage})`);
+  await shot(send, 'settings-6-page-appearance.png');
+  await send({ cmd: 'settings_page', op: 'section', value: 'list' });
+  s = await waitFor(send, (st) => st.workspaces[0].settingsPage === 'list', 2000);
+  check(s.workspaces[0].settingsPage === 'list', 'a section in the list on the left shows its settings');
+  const branchBefore = s.settings.file.terminalList.showBranch;
+  await send({ cmd: 'settings_page', op: 'toggle', value: 'branch' });
+  check(readFile().terminalList.showBranch === !branchBefore, 'a switch on the page writes settings.json at once');
+  await send({ cmd: 'settings_page', op: 'toggle', value: 'branch' });
+  await shot(send, 'settings-7-page-list.png');
+  await send({ cmd: 'settings_page', op: 'section', value: 'terminal' });
+  await send({ cmd: 'settings_page', op: 'font_size', value: 15 });
+  s = await send({ cmd: 'state' });
+  check(readFile().fontSize === 15 && s.settings.fontSize === 15, `the text size is saved and applies at once (${readFile().fontSize}, ${s.settings.fontSize})`);
+  await shot(send, 'settings-8-page-terminal.png');
+  await send({ cmd: 'settings_page', op: 'font_size', value: 13 });
+  // "Open in editor" leaves the page and shows the file.
+  await send({ cmd: 'settings_page', op: 'section', value: 'file' });
+  await shot(send, 'settings-9-page-file.png');
+  await send({ cmd: 'settings_page', op: 'open_file' });
+  s = await waitFor(send, (st) => st.workspaces[0].tabs.includes('settings.json') && st.workspaces[0].settingsPage === null, 3000);
+  check(s.workspaces[0].tabs.includes('settings.json') && s.workspaces[0].settingsPage === null, `Open in editor shows settings.json in the editor (${s.workspaces[0].tabs})`);
 
   // A broken file leaves the settings in use alone.
   fs.writeFileSync(settingsFile, '{ "theme": "light", ');

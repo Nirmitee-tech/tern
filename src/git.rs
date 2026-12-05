@@ -147,37 +147,6 @@ pub fn parse_porcelain_v2(output: &str, root: &Path) -> Status {
     s
 }
 
-#[derive(Debug, Default, PartialEq)]
-pub struct Groups {
-    pub conflicts: Vec<FileStatus>,
-    pub staged: Vec<FileStatus>,
-    pub changes: Vec<FileStatus>,
-    pub untracked: Vec<FileStatus>,
-}
-
-/// Split files into the git panel's sections. A file can be both staged and changed.
-pub fn group(files: &[FileStatus]) -> Groups {
-    let mut g = Groups::default();
-    for f in files {
-        match f.kind {
-            Kind::Conflict => g.conflicts.push(f.clone()),
-            Kind::Untracked => g.untracked.push(f.clone()),
-            Kind::Tracked => {
-                if f.index != Code::Unchanged {
-                    g.staged.push(f.clone());
-                }
-                if f.worktree != Code::Unchanged {
-                    g.changes.push(f.clone());
-                }
-            }
-        }
-    }
-    for list in [&mut g.conflicts, &mut g.staged, &mut g.changes, &mut g.untracked] {
-        list.sort_by(|a, b| a.path.cmp(&b.path));
-    }
-    g
-}
-
 fn git(dir: &Path) -> Command {
     let mut c = Command::new("git");
     c.arg("-C").arg(dir).env("GIT_OPTIONAL_LOCKS", "0").env("LC_ALL", "C");
@@ -211,21 +180,142 @@ pub fn status(root: &Path) -> Option<Status> {
     out.status.success().then(|| parse_porcelain_v2(&String::from_utf8_lossy(&out.stdout), root))
 }
 
-/// Unified diff for one file: staged changes (index vs last commit) or unstaged ones
-/// (working tree vs index).
-pub fn diff(root: &Path, file: &FileStatus, staged: bool) -> Option<String> {
-    let mut c = git(root);
-    c.args(["diff", "--no-color", "--no-ext-diff", "-M"]);
-    if staged {
-        c.arg("--cached");
+/// Which two versions of a file a diff compares.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiffBase {
+    /// The working tree against the index: changes not staged yet.
+    Unstaged,
+    /// The index against the last commit: staged changes.
+    Staged,
+    /// The working tree against the last commit: staged and unstaged changes together.
+    All,
+}
+
+/// Unified diff for one file.
+pub fn diff(root: &Path, file: &FileStatus, base: DiffBase) -> Option<String> {
+    let run = |base: DiffBase| {
+        let mut c = git(root);
+        c.args(["diff", "--no-color", "--no-ext-diff", "-M"]);
+        match base {
+            DiffBase::Unstaged => {}
+            DiffBase::Staged => {
+                c.arg("--cached");
+            }
+            DiffBase::All => {
+                c.arg("HEAD");
+            }
+        }
+        c.arg("--");
+        if let Some(orig) = &file.orig_path {
+            c.arg(orig);
+        }
+        c.arg(&file.path);
+        let out = c.output().ok()?;
+        out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+    };
+    // A repository without commits has no HEAD: everything in it is staged.
+    run(base).or_else(|| (base == DiffBase::All).then(|| run(DiffBase::Staged)).flatten())
+}
+
+// ---------- changing the repository ----------
+
+/// Commands that change a repository run one at a time, so two quick clicks never race for git's
+/// index lock.
+static CHANGING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// A git command that changes the repository. It never asks for input (a push that needs a
+/// password fails instead of waiting for one). On failure, git's message.
+fn run(root: &Path, args: &[&str], paths: &[&str]) -> Result<String, String> {
+    let _one_at_a_time = CHANGING.lock().unwrap_or_else(|e| e.into_inner());
+    let mut c = Command::new("git");
+    c.arg("-C").arg(root).env("LC_ALL", "C").env("GIT_TERMINAL_PROMPT", "0").args(args);
+    if !paths.is_empty() {
+        c.arg("--").args(paths);
     }
-    c.arg("--");
-    if let Some(orig) = &file.orig_path {
-        c.arg(orig);
+    let out = c.output().map_err(|e| format!("Couldn't run git: {e}"))?;
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    if out.status.success() {
+        return Ok(stdout);
     }
-    c.arg(&file.path);
-    let out = c.output().ok()?;
-    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    // Hooks and "nothing to commit" write to stdout.
+    let lines: Vec<&str> = stderr.lines().chain(stdout.lines()).map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("hint:")).collect();
+    Err(if lines.is_empty() { format!("git {} failed.", args.first().unwrap_or(&"")) } else { lines.join("\n") })
+}
+
+/// Every path a change touches: a rename also touches the old name.
+fn paths_of(files: &[FileStatus]) -> Vec<&str> {
+    let mut out = vec![];
+    for f in files {
+        out.extend(f.orig_path.as_deref());
+        out.push(f.path.as_str());
+    }
+    out
+}
+
+/// Stage files: new, changed and deleted ones alike (`git add -A`).
+pub fn stage(root: &Path, files: &[FileStatus]) -> Result<(), String> {
+    run(root, &["add", "-A"], &paths_of(files)).map(drop)
+}
+
+pub fn stage_all(root: &Path) -> Result<(), String> {
+    run(root, &["add", "-A"], &[]).map(drop)
+}
+
+/// Take files out of the next commit; their changes stay in the working tree.
+pub fn unstage(root: &Path, files: &[FileStatus]) -> Result<(), String> {
+    run(root, &["reset", "-q"], &paths_of(files)).map(drop)
+}
+
+pub fn unstage_all(root: &Path) -> Result<(), String> {
+    run(root, &["reset", "-q"], &[]).map(drop)
+}
+
+/// Throw away a file's changes, staged and not, so it matches the last commit again. A file the
+/// last commit does not have (new, or added) is deleted.
+pub fn discard(root: &Path, file: &FileStatus, has_commits: bool) -> Result<(), String> {
+    let delete = || match std::fs::remove_file(root.join(&file.path)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("Couldn't delete {}: {e}", file.path)),
+        _ => Ok(()),
+    };
+    if file.kind == Kind::Untracked {
+        return delete();
+    }
+    if !has_commits {
+        run(root, &["rm", "-q", "--cached", "-f"], &[file.path.as_str()])?;
+        return delete();
+    }
+    // Without --overlay, a path the last commit lacks is removed from the index and the disk.
+    run(root, &["restore", "--source=HEAD", "--staged", "--worktree"], &paths_of(std::slice::from_ref(file))).map(drop)
+}
+
+/// Commit what is staged; with `all`, stage every change first. Returns git's one-line summary.
+pub fn commit(root: &Path, message: &str, all: bool) -> Result<String, String> {
+    if all {
+        stage_all(root)?;
+    }
+    let out = run(root, &["commit", "-m", message], &[])?;
+    Ok(out.lines().next().unwrap_or("").trim().to_string())
+}
+
+/// Push the checked-out branch. A branch without an upstream is pushed to `origin` (or the only
+/// remote) and set to track it. Returns where it went, such as `origin/main`.
+pub fn push(root: &Path) -> Result<String, String> {
+    let upstream = run(root, &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"], &[]).ok().map(|s| s.trim().to_string());
+    if let Some(up) = upstream.filter(|u| !u.is_empty()) {
+        run(root, &["push", "-q"], &[])?;
+        return Ok(up);
+    }
+    let branch = run(root, &["symbolic-ref", "-q", "--short", "HEAD"], &[]).map_err(|_| "Check out a branch to push.".to_string())?;
+    let branch = branch.trim();
+    let remotes = run(root, &["remote"], &[])?;
+    let remotes: Vec<&str> = remotes.lines().map(str::trim).filter(|r| !r.is_empty()).collect();
+    let remote = match remotes.iter().find(|r| **r == "origin").or(remotes.first()) {
+        Some(r) => *r,
+        None => return Err("This repository has no remote to push to. Add one with: git remote add origin <url>".into()),
+    };
+    run(root, &["push", "-q", "-u", remote, branch], &[])?;
+    Ok(format!("{remote}/{branch}"))
 }
 
 // ---------- history ----------
@@ -567,29 +657,6 @@ mod tests {
     }
 
     #[test]
-    fn groups_files() {
-        let s = parse_porcelain_v2(
-            &[
-                "1 MM N... 100644 100644 100644 a b both.ts",
-                "1 .D N... 100644 100644 000000 a b gone.ts",
-                "1 A. N... 000000 100644 100644 0 b added.ts",
-                "? zz.txt",
-                "? aa.txt",
-                "u AA N... 1 1 1 1 a b c c.ts",
-                "",
-            ]
-            .join(NUL),
-            Path::new("/r"),
-        );
-        let g = group(&s.files);
-        let names = |l: &Vec<FileStatus>| l.iter().map(|f| f.path.clone()).collect::<Vec<_>>();
-        assert_eq!(names(&g.staged), vec!["added.ts", "both.ts"]);
-        assert_eq!(names(&g.changes), vec!["both.ts", "gone.ts"]);
-        assert_eq!(names(&g.untracked), vec!["aa.txt", "zz.txt"]);
-        assert_eq!(names(&g.conflicts), vec!["c.ts"]);
-    }
-
-    #[test]
     fn parses_log_records_and_labels() {
         let out = "a1\x1fb1 c1\x1frefs/remotes/origin/main, refs/remotes/origin/dev, HEAD -> refs/heads/main, refs/heads/feature/login, refs/remotes/origin/HEAD, tag: refs/tags/v1\x1fAda\x1f1700000000\x1fMerge feature\x1e\nb1\x1f\x1f\x1fBo\x1f1690000000\x1fFirst\x1e\n";
         let log = parse_log(out);
@@ -667,6 +734,57 @@ mod tests {
             f.iter().map(|f| (f.index, f.path.as_str(), f.orig_path.as_deref())).collect::<Vec<_>>(),
             vec![(Code::Modified, "src/a.rs", None), (Code::Renamed, "new.rs", Some("old.rs")), (Code::Added, "b c.txt", None),]
         );
+    }
+
+    /// Stage, unstage, discard and commit in a scratch repository.
+    #[test]
+    fn changes_a_repository() {
+        let dir = std::env::temp_dir().join(format!("tern-git-ops-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let sh = |args: &[&str]| assert!(Command::new("git").arg("-C").arg(&dir).args(args).output().unwrap().status.success(), "git {args:?}");
+        let write = |name: &str, text: &str| std::fs::write(dir.join(name), text).unwrap();
+        sh(&["init", "-q", "-b", "main"]);
+        sh(&["config", "user.email", "t@t"]);
+        sh(&["config", "user.name", "T"]);
+        write("a.txt", "one\n");
+        write("old.txt", "keep\n");
+        sh(&["add", "."]);
+        sh(&["commit", "-q", "-m", "first"]);
+        // A change, a new file, a rename and a staged new file.
+        write("a.txt", "two\n");
+        write("new.txt", "n\n");
+        sh(&["mv", "old.txt", "moved.txt"]);
+        write("added.txt", "x\n");
+        sh(&["add", "added.txt"]);
+        let file = |p: &str| status(&dir).unwrap().files.into_iter().find(|f| f.path == p).unwrap_or_else(|| panic!("{p} not changed"));
+
+        stage(&dir, &[file("a.txt")]).unwrap();
+        assert_eq!(file("a.txt").index, Code::Modified);
+        unstage(&dir, &[file("a.txt")]).unwrap();
+        assert_eq!((file("a.txt").index, file("a.txt").worktree), (Code::Unchanged, Code::Modified));
+        assert!(diff(&dir, &file("a.txt"), DiffBase::All).unwrap().contains("+two"));
+
+        discard(&dir, &file("a.txt"), true).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "one\n");
+        discard(&dir, &file("moved.txt"), true).unwrap();
+        assert!(dir.join("old.txt").exists() && !dir.join("moved.txt").exists(), "a discarded rename goes back to the old name");
+        discard(&dir, &file("added.txt"), true).unwrap();
+        assert!(!dir.join("added.txt").exists(), "a discarded added file is deleted");
+        discard(&dir, &file("new.txt"), true).unwrap();
+        assert!(!dir.join("new.txt").exists(), "a discarded new file is deleted");
+        assert!(status(&dir).unwrap().files.is_empty());
+
+        write("b.txt", "b\n");
+        write("c.txt", "c\n");
+        stage(&dir, &[file("b.txt")]).unwrap();
+        super::commit(&dir, "only b", false).unwrap();
+        assert_eq!(status(&dir).unwrap().files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), vec!["c.txt"], "only the staged file is committed");
+        super::commit(&dir, "the rest", true).unwrap();
+        assert!(status(&dir).unwrap().files.is_empty(), "committing all includes new files");
+        assert!(super::commit(&dir, "nothing", true).is_err());
+        assert!(push(&dir).unwrap_err().contains("no remote"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Lane use on a real repository: TERN_GIT_DIR=… cargo test --release git::tests::lanes -- --ignored --nocapture

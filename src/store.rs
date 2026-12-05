@@ -14,6 +14,10 @@ pub const TAB_COLORS: [&str; 9] = ["red", "orange", "yellow", "green", "cyan", "
 pub struct TerminalState {
     pub id: String,
     pub cwd: PathBuf,
+    /// The folder the terminal was opened in. The file browser and Git panel stay on its project
+    /// while the shell moves around with `cd`. Older files have none: it is set to `cwd` on load.
+    #[serde(default)]
+    pub project: PathBuf,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -25,7 +29,7 @@ pub struct TerminalState {
 
 impl TerminalState {
     pub fn new(cwd: PathBuf) -> Self {
-        TerminalState { id: new_id(), cwd, ..Default::default() }
+        TerminalState { id: new_id(), project: cwd.clone(), cwd, ..Default::default() }
     }
 }
 
@@ -160,6 +164,9 @@ impl Workspace {
                 t.title = None;
             }
             valid_color(&mut t.color);
+            if !t.project.is_absolute() {
+                t.project = t.cwd.clone();
+            }
             if t.group.as_ref().is_some_and(|g| !self.groups.iter().any(|x| &x.id == g)) {
                 t.group = None;
             }
@@ -329,6 +336,7 @@ mod tests {
         assert_eq!(w.folder, PathBuf::from("/x/proj"));
         assert_eq!(w.terminals.len(), 2);
         assert_eq!(w.terminals[1].title, None);
+        assert_eq!(w.terminals[0].project, PathBuf::from("/x/proj"), "an older file's terminal keeps its folder as its project");
         assert_eq!(w.active_terminal_id.as_deref(), Some("t1"));
         assert_eq!(w.active_file, Some(PathBuf::from("/x/proj/a.ts")));
         assert_eq!(w.layout.panel, Some(Panel::Git));
@@ -355,7 +363,7 @@ mod tests {
             r#"{"workspaces":[{"id":"w","name":"x","terminals":[
                 {"id":"a","cwd":"/p","color":"blue","group":"g1"},
                 {"id":"b","cwd":"/p","color":"plaid","group":"missing"},
-                {"id":"c","cwd":"/q"}],
+                {"id":"c","cwd":"/q/sub","project":"/q"}],
               "groups":[{"id":"g1","name":"proj","color":"green"},{"id":"g2","name":"empty"},{"id":"g1","name":"dup"}]}]}"#,
         );
         let w = &s.workspaces[0];
@@ -365,6 +373,7 @@ mod tests {
         assert_eq!(w.terminals[1].group, None, "unknown group dropped");
         assert_eq!(w.groups.len(), 1, "empty and duplicate groups dropped");
         assert_eq!(w.groups[0].color.as_deref(), Some("green"));
+        assert_eq!(w.terminals[2].project, PathBuf::from("/q"), "the project stays where the terminal was opened");
     }
 
     #[test]

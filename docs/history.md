@@ -45,6 +45,36 @@ Scope rule: few features. A new feature has to serve one of the four above.
     after on the same machine (three runs of `tests/measure.mjs` each): idle 80–83 MB and 0% CPU both; a hidden
     terminal printing 0.4% both; a burst 15–16% both; files open settled at 64–111 MB before and 84–111 MB after
     (that scenario swings by about 25 MB from run to run in both); binary 165 KB larger.
+13. **Tab fixed, and path suggestions at the prompt** (2026-12-04). Tab did nothing in a terminal (details under
+    Problems fixed). While typing an argument, a list now shows the matching entries of the folder being typed
+    into, only folders after `cd`; Tab types the highlighted one. Measured before and after (three runs of
+    `tests/measure.mjs` each): idle 83 MB and 0–0.1% CPU both; a hidden terminal printing 0.3–0.4% both; a burst
+    15.3–15.9% both; files open 85–110 MB both; release binary 27.9 MB both.
+14. **Projects and tabs** (2026-12-04). A setting shows terminals as tabs on top instead of in the list: the list
+    on the left then shows projects, and the selected project's terminals are its tabs. ⌘N adds a folder as a
+    project, ⌘T adds a tab to the project, ⌘1…⌘9 pick its tabs, and ⇧⌘N opens a new Tern window. Measured before and
+    after (three runs of `tests/measure.mjs` each, and three more of the new build with tabs): idle 86 MB in all;
+    a hidden terminal printing 0.3–0.4% before, 0.3–0.4% after (list) and 0.4–1.0% (tabs); a burst 14.3–19.4%
+    before, 15.5–16.0% and 15.6–20.6% after; files open settled at 79–90 MB before, 88–109 MB and 88–89 MB after (the
+    usual swing of that scenario). Idle CPU read 0.7–0.8% in two of the six runs after; ten alternating idle-only runs
+    (five each) then read 0–0.1% for both builds, so that was other load on the machine. Release binary 76 KB larger.
+15. **Commit from the Git panel, live git, and a Settings page** (2026-12-04). Changes is now one list (or tree)
+    without Staged / Changes / New groups; hovering a file shows revert, stage (+) and unstage (−), and staged files
+    keep a check. A message box on top commits with **Commit** (⌘↵; **Commit all** when nothing is staged) or
+    **Commit & Push**, and offers **Push** when commits are waiting. The panel, open diffs and the file browser now
+    follow changes as they happen (a file watcher), where before they waited for a command to finish or the refresh
+    button. Settings moved from a menu to a page shown in place of the terminals, its sections listed on the left.
+    Measured against the last commit (three alternating runs of `tests/measure.mjs` each; that baseline also lacks
+    items 13 and 14, which were not committed yet): idle 83 MB and 0.1–0.2% CPU both; a hidden terminal printing
+    0.2–0.4% before, 0.3–0.4% after; a burst 14.3–17.1% before, 12.3–17.6% after; files open settled at 85–104 MB
+    before and 85–109 MB after (its usual swing). With the Git panel open on a 300-file repository: idle 0.1%; an
+    agent saving a file every 100 ms 0.4% in Tern, plus about 10 ms of `git status` per refresh (at most one a
+    second); a build writing 20 ignored files every 100 ms 0.3%, with no refreshes. Release binary 606 KB larger
+    than that baseline.
+16. **The panels stay on the project** (2026-12-05). `cd ..` or `cd` into another repository used to move the file
+    browser and Git panel along with the shell. Each terminal now keeps the project folder it was opened in, and the
+    panels and branch button stay on it. Measured before and after (three runs of `tests/measure.mjs` each): idle
+    83–84 MB both; a hidden terminal printing 0.4–0.5% both; a burst and files open swing as usual in both.
 
 ## Decisions and why
 
@@ -80,6 +110,25 @@ Scope rule: few features. A new feature has to serve one of the four above.
 | A settings file that isn't valid JSON is ignored (previous settings stay); other mistakes are repaired and reported | A half-typed edit never breaks the app, and the message says what to fix. |
 | "Match system" follows macOS through GPUI's appearance observer; Dark and Light also set the native appearance | No polling; alerts and the file picker match the chosen theme. |
 | Dim terminal text is blended a third of the way to the background (was: two-thirds brightness) | Works on a light background too. |
+| Tab is bound to nothing (`NoAction`) in the `Terminal` key context | gpui-component's root binds Tab to "focus the next control", and GPUI runs key bindings before a view's key handler. A binding in the deeper `Terminal` context outranks it, so Tab reaches the shell. |
+| Path suggestions read the command line from the screen, from where typing began to the cursor | Tern can't see the shell's line editor. Recording keystrokes would go wrong with history recall, Ctrl+W and the shell's own completion; the screen is always right. The start is taken at the first key typed after Enter, only when no program is in the foreground and the screen is not a full-screen program's. |
+| Suggestions list only folders after `cd`, `pushd` and `rmdir`; other commands get files and folders, once a character is typed | `cd ` alone lists every folder, but a bare space after other commands (`git commit `) would pop a list every time. Flags, variables, globs and open quotes get no list. |
+| The list takes Tab, ↑/↓ and Escape only while it is open; Enter always runs the command | When the list is closed, Tab is the shell's completion and ↑ its history. Recalling history doesn't open the list, so ↑ keeps walking history. |
+| A folder is read once per command line, and only when a word names it | No watcher and no timer: work happens only on a keystroke at the prompt, so idle and output-heavy terminals cost the same as before. |
+| Terminals as a list or as tabs is a setting (`terminalList.layout`), the list by default | Both ways of working stay available, and nothing changes for anyone who doesn't switch. Asked whether "side by side" meant split panes or tabs, the user chose tabs on top. |
+| A project is a group; the terminals in no group form one more project, named after the folder of the terminal it shows | No new saved data: the tabs layout reuses the groups already in `state.json`, so switching layouts changes only the setting, and a project made in one layout is a group in the other. That project has the same right-click menu as the others; renaming or colouring it first makes its terminals a group, since only a group keeps a name and colour. (It first shipped without a menu, and right-clicking it did nothing.) |
+| ⌘N asks for a folder and adds it as a project (a group with one terminal there) at the end of the list | The left side is the list of projects, so a new one goes there. On the welcome screen, where there is no list, ⌘N opens the folder in a new window. The folder button under the list now adds a project too; a terminal in another folder is still ⇧⌘T and **File → New terminal in folder…**. |
+| With tabs, ⌘1…⌘9 and ⇧⌘[ / ⇧⌘] move through the project's tabs, not the whole list | As in a browser: the numbers match the tabs on screen. |
+| A project remembers the tab last shown in it; closing a tab shows the nearest tab of the same project | Switching projects returns to where you were, and closing a tab never jumps to another project. |
+| A tab is named after its own folder (or the name you gave it), not after its git project | In the list, a terminal is named after its project; on tabs that gave every tab of a project the same name. |
+| Git Changes is one list (or tree): staged files carry a check, and hovering a file shows revert, stage (+) and unstage (−) | Asked for: no Staged / Changes / New groups. A partly staged file shows both + and −. Clicking a file shows all its changes since the last commit, staged or not, since the list no longer says which part was clicked. |
+| With nothing staged, the button reads "Commit all" and commits every change, new files too | One click for the usual case, and the label says what will happen instead of a dialog asking. |
+| Commit & Push pushes to the upstream, or to `origin` (and sets it as the upstream) when there is none; git never waits for input | A push that needs a password fails with git's message instead of hanging the panel (`GIT_TERMINAL_PROMPT=0`). If the commit works and the push fails, the message box is cleared and the push error shown. |
+| Revert asks first; reverting a new or added file deletes it | It can't be undone. `git restore --source=HEAD --staged --worktree` (no overlay) also removes an added file and puts a rename back. |
+| A file watcher (FSEvents through `notify`, which gpui-component already builds) drives git refreshes, not only finished commands | Agents edit files while their command is still running, so "after a command finishes" never came and the panel needed the refresh button. Ignored paths are dropped on the watcher's thread (the root .gitignore, .git/info/exclude and the global excludes); inside .git only the index, HEAD and refs count. A burst is read once after 200 ms, then at most once per 800 ms more. |
+| Open diffs are read again on each change and redrawn only when the diff changed | Remaking the diff view loses its scroll position, so an unchanged diff is left alone. A diff with nothing left says so. |
+| The file browser, Git panel and branch button stay on the project a terminal was opened in; `cd` moves only the shell | Asked for (2026-12-05): they used to follow the shell, so `cd ..` or `cd` into another repository swapped both panels. Each terminal now saves its `project` folder in `state.json` (older files use its folder). The panels show that folder's repository, looked up once when the terminal starts. A terminal opened from a project (⌘T, a project's "New terminal", the file browser's terminal button) starts in the current folder but stays in that project. **Open terminal in folder…** and a new project start a new one. A terminal's name in the list follows its project; a tab's name and branch label still follow its shell. Memory and CPU measured the same before and after. |
+| Settings is a page in place of the terminals, with its sections listed on the left, not a menu | Asked for. Built from Tern's colour tokens rather than gpui-component's Settings component, so it looks like the rest of the app. The View menu keeps its theme and layout items. |
 | Release build: thin LTO, stripped, abort on panic | Smaller, faster binary. |
 | Keep macOS-only code in `procinfo.rs`, `control.rs` (Unix socket) and `scripts/bundle.sh` | Keeps the Windows port contained. |
 
@@ -102,6 +151,10 @@ Measure memory and CPU (`node tests/measure.mjs`) before and after changes: seve
 - The drag test failed about one run in four: a test window behind other windows had not drawn its latest
   state, and GPUI hit-tests the pointer against the last drawn frame. The test socket now draws the window before
   sending pointer or key input and before screenshots.
+
+- Tab did nothing in a terminal, so the shell's completion never ran: gpui-component's root binds Tab to moving
+  focus, and GPUI dispatches key bindings before the terminal's key handler. Tab and Shift+Tab are now bound to
+  `NoAction` in the `Terminal` context (`src/app.rs`), checked by `tests/complete.mjs`.
 
 ## Left out on purpose
 

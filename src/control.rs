@@ -106,11 +106,13 @@ fn handle(req: &Value, testing: bool, cx: &mut App) -> Value {
         }
         "settings" => {
             // Settings as the menus change them: "theme" (dark/light/system), "detail"
-            // (folder/branch/program, toggled), "check" (read settings.json now), "open" (in the editor).
+            // (folder/branch/program, toggled), "layout" (list/tabs), "check" (read settings.json now),
+            // "open" (in the editor).
             let value = req["value"].as_str().unwrap_or("");
             match req["op"].as_str().unwrap_or("") {
                 "theme" => app::set_theme(value, cx),
                 "detail" => app::toggle_list_detail(value, cx),
+                "layout" => app::set_list_layout(value, cx),
                 "check" => crate::settings::check_file_now(cx),
                 "open" => app::open_settings(cx),
                 _ => return json!({"error": "unknown settings op"}),
@@ -135,7 +137,7 @@ fn handle(req: &Value, testing: bool, cx: &mut App) -> Value {
             let req = req.clone();
             handle.update(cx, |_, window, cx| send_input(&req, window, cx)).unwrap_or(json!({"error": "window closed"}))
         }
-        "type" | "action" | "editor_set" | "git_open" | "screenshot" | "tab" | "explorer" | "git" | "branch" => {
+        "type" | "action" | "editor_set" | "git_open" | "screenshot" | "tab" | "project" | "explorer" | "git" | "branch" | "settings_page" => {
             let Some((handle, view)) = target else { return json!({"error": "no workspace window"}) };
             let req = req.clone();
             handle
@@ -159,13 +161,22 @@ fn handle(req: &Value, testing: bool, cx: &mut App) -> Value {
 }
 
 /// A real click (`mouse`: x, y, button "left"/"right", kind "click"/"move"/"scroll" with `lines`/"drag" to `to_x`, `to_y`/"file_drop" of `paths`) or key press
-/// (`key`: "down", "enter", "escape"…), in logical window pixels.
+/// (`key`: "down", "enter", "escape"…, with `char` for the text a key types and `mods` such as
+/// "cmd-shift"), in logical window pixels.
 fn send_input(req: &Value, window: &mut Window, cx: &mut App) -> Value {
     draw_now(window, cx);
-    let modifiers = Modifiers::default();
+    let mods = req["mods"].as_str().unwrap_or("");
+    let modifiers = Modifiers {
+        platform: mods.contains("cmd"),
+        shift: mods.contains("shift"),
+        control: mods.contains("ctrl"),
+        alt: mods.contains("alt"),
+        ..Default::default()
+    };
     if req["cmd"] == "key" {
         let key = req["key"].as_str().unwrap_or("").to_string();
-        let keystroke = Keystroke { modifiers, key, key_char: None };
+        let key_char = req["char"].as_str().map(String::from);
+        let keystroke = Keystroke { modifiers, key, key_char };
         window.dispatch_event(PlatformInput::KeyDown(KeyDownEvent { keystroke, is_held: false, prefer_character_input: false }), cx);
         return json!({"ok": true});
     }

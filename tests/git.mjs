@@ -1,6 +1,7 @@
 // Checks the Git panel and the branch button through the control socket (TERN_TEST=1): changed files
-// as a list and a tree, the commit history with its graph, a commit's files and diff, and switching
-// branches (refused when local changes are in the way, then done, also from a remote branch).
+// as a list and a tree, the commit history with its graph, a commit's files and diff, switching
+// branches (refused when local changes are in the way, then done, also from a remote branch), the
+// panel following changes made outside Tern, and staging, reverting, committing and pushing.
 // Build first: cargo build --features test-support   Usage: node tests/git.mjs [binary]
 import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -101,20 +102,20 @@ try {
   const shot = (name) => send({ cmd: 'screenshot', path: path.join(shots, name) });
   const rows = (s) => JSON.stringify(s.gitRows);
 
-  // Changed files as a list, then as a tree.
-  let s = await waitFor((w) => w.gitRows.includes('# New files'));
-  check(rows(s) === JSON.stringify(['# Staged', 'src/feature.ts', '# Changes', 'README.md', 'src/util/helpers.ts', '# New files', 'docs/notes/a.md']), `changed files as a list (${rows(s)})`);
+  // Changed files in one list, staged ones marked, then as a tree.
+  let s = await waitFor((w) => w.gitRows.length === 4);
+  check(rows(s) === JSON.stringify(['README.md', 'docs/notes/a.md', 'src/feature.ts (staged)', 'src/util/helpers.ts']), `changed files as one list (${rows(s)})`);
   check(s.branch.label === 'main', `the branch button shows the branch (${JSON.stringify(s.branch)})`);
   await send({ cmd: 'git', op: 'tree', value: true });
   s = await state();
   check(
-    rows(s) === JSON.stringify(['# Staged', 'src/', '  feature.ts', '# Changes', 'src/util/', '  helpers.ts', 'README.md', '# New files', 'docs/notes/', '  a.md']),
+    rows(s) === JSON.stringify(['docs/notes/', '  a.md', 'src/', '  util/', '    helpers.ts', '  feature.ts (staged)', 'README.md']),
     `changed files as a tree, single-folder chains joined (${rows(s)})`,
   );
   await shot('git-1-tree.png');
-  await send({ cmd: 'git', op: 'dir', value: { section: 'Changes', path: 'src/util' } });
+  await send({ cmd: 'git', op: 'dir', value: 'src/util' });
   s = await state();
-  check(rows(s).includes('"src/util/","README.md"'), 'closing a folder hides its files');
+  check(rows(s).includes('"  util/","  feature.ts (staged)"'), `closing a folder hides its files (${rows(s)})`);
 
   // History: every branch, with the graph.
   await send({ cmd: 'git', op: 'tab', value: 'history' });
@@ -161,11 +162,83 @@ try {
   const upstream = execFileSync('git', ['-C', repo, 'rev-parse', '--abbrev-ref', 'remote-only@{upstream}'], { encoding: 'utf8' }).trim();
   check(s.branch.label === 'remote-only' && upstream === 'origin/remote-only', `a remote branch is checked out as a local branch that tracks it (${s.branch.label}, ${upstream})`);
 
+  // Changes made outside Tern show up on their own, with no refresh.
+  await send({ cmd: 'git', op: 'tree', value: false });
+  await send({ cmd: 'git', op: 'tab', value: 'changes' });
+  execFileSync('git', ['-C', repo, 'reset', '-q', '--hard']);
+  execFileSync('git', ['-C', repo, 'clean', '-qfd']);
+  s = await waitFor((w) => w.gitRows.length === 0, 4000);
+  check(s.gitRows.length === 0, `a reset in a terminal empties the list without a refresh (${rows(s)})`);
+  write('live.txt', 'live\n');
+  s = await waitFor((w) => rows(w) === '["live.txt"]', 4000);
+  check(rows(s) === '["live.txt"]', `a file another program creates shows up by itself (${rows(s)})`);
+
+  // Stage, unstage and revert one file.
+  await send({ cmd: 'git', op: 'stage', value: 'live.txt' });
+  s = await waitFor((w) => rows(w) === '["live.txt (staged)"]');
+  check(rows(s) === '["live.txt (staged)"]', `the + button stages a file (${rows(s)})`);
+  await shot('git-6-staged.png');
+  await send({ cmd: 'git', op: 'unstage', value: 'live.txt' });
+  s = await waitFor((w) => rows(w) === '["live.txt"]');
+  check(rows(s) === '["live.txt"]', `the − button unstages it (${rows(s)})`);
+  await send({ cmd: 'git', op: 'discard', value: 'live.txt' });
+  s = await waitFor((w) => w.gitRows.length === 0);
+  check(s.gitRows.length === 0 && !fs.existsSync(path.join(repo, 'live.txt')), 'reverting a new file deletes it');
+
+  // An open diff follows the file as it changes, and reverting brings the file back.
+  write('remote.txt', 'r2\n');
+  s = await waitFor((w) => rows(w) === '["remote.txt"]', 4000);
+  await send({ cmd: 'git_open', path: 'remote.txt' });
+  s = await waitFor((w) => (w.activePatch ?? '').includes('+r2'));
+  check((s.activePatch ?? '').includes('+r2'), 'clicking a changed file opens its changes since the last commit');
+  write('remote.txt', 'r3\n');
+  s = await waitFor((w) => (w.activePatch ?? '').includes('+r3'), 4000);
+  check((s.activePatch ?? '').includes('+r3'), `the open diff updates when the file changes again (${JSON.stringify(s.activePatch)})`);
+  await shot('git-7-live-diff.png');
+  await send({ cmd: 'git', op: 'discard', value: 'remote.txt' });
+  s = await waitFor((w) => w.gitRows.length === 0 && w.activePatch === '');
+  check(fs.readFileSync(path.join(repo, 'remote.txt'), 'utf8') === 'r\n' && s.activePatch === '', 'reverting a changed file restores the committed version, and its diff empties');
+
+  // Commit only what is staged; commit everything when nothing is; commit and push.
+  write('a.txt', 'a\n');
+  write('b.txt', 'b\n');
+  await waitFor((w) => w.gitRows.length === 2, 4000);
+  await send({ cmd: 'git', op: 'stage', value: 'a.txt' });
+  await waitFor((w) => w.gitRows.includes('a.txt (staged)'));
+  await send({ cmd: 'git', op: 'commit_changes', value: false });
+  s = await waitFor((w) => w.gitInfo.error);
+  check(s.gitInfo.error === 'Write a commit message first.', `a commit needs a message (${s.gitInfo.error})`);
+  await send({ cmd: 'git', op: 'message', value: 'Add a' });
+  await shot('git-8-commit-box.png');
+  await send({ cmd: 'git', op: 'commit_changes', value: false });
+  s = await waitFor((w) => w.gitInfo.done && rows(w) === '["b.txt"]');
+  check(/^Committed [0-9a-f]+: Add a$/.test(s.gitInfo.done ?? '') && rows(s) === '["b.txt"]' && s.gitInfo.message === '', `Commit commits only the staged file and clears the message (${s.gitInfo.done}, ${rows(s)})`);
+  await send({ cmd: 'git', op: 'message', value: 'Add b' });
+  await send({ cmd: 'git', op: 'commit_changes', value: true });
+  s = await waitFor((w) => w.gitInfo.done || w.gitInfo.error, 10000);
+  const pushed = execFileSync('git', ['--git-dir', path.join(work, 'origin.git'), 'log', '-1', '--format=%s', 'remote-only'], { encoding: 'utf8' }).trim();
+  check(s.gitInfo.done === 'Committed and pushed to origin/remote-only.' && pushed === 'Add b', `Commit & Push commits everything when nothing is staged, then pushes (${s.gitInfo.done ?? s.gitInfo.error}; remote has "${pushed}")`);
+  s = await waitFor((w) => w.gitRows.length === 0);
+  check(s.gitRows.length === 0, 'nothing is left to commit');
+
+  // A commit made in a terminal: the history shows it by itself, and Push sends it.
+  await send({ cmd: 'git', op: 'tab', value: 'history' });
+  await waitFor((w) => w.gitRows.some((r) => r.includes('Add b')));
+  git('commit', '-q', '--allow-empty', '-m', 'Made in a terminal');
+  s = await waitFor((w) => w.gitRows.some((r) => r.includes('Made in a terminal')), 4000);
+  check(s.gitRows.some((r) => r.includes('Made in a terminal')), 'a commit made outside Tern shows up in the history by itself');
+  await send({ cmd: 'git', op: 'tab', value: 'changes' });
+  await shot('git-9-push.png');
+  await send({ cmd: 'git', op: 'push' });
+  s = await waitFor((w) => w.gitInfo.done || w.gitInfo.error, 10000);
+  const pushed2 = execFileSync('git', ['--git-dir', path.join(work, 'origin.git'), 'log', '-1', '--format=%s', 'remote-only'], { encoding: 'utf8' }).trim();
+  check(s.gitInfo.done === 'Pushed to origin/remote-only.' && pushed2 === 'Made in a terminal', `Push sends commits waiting to be pushed (${s.gitInfo.done ?? s.gitInfo.error})`);
+
   await send({ cmd: 'quit' });
   close();
   await new Promise((r) => child.once('exit', r));
   const saved = JSON.parse(fs.readFileSync(path.join(ud, 'state.json'), 'utf8')).workspaces[0];
-  check(saved.layout.gitTree === true, 'the tree view choice is saved with the workspace');
+  check(saved.layout.gitTree === false, 'the list/tree choice is saved with the workspace (list, picked last)');
 } catch (e) {
   console.error(e);
   failures.push(String(e));

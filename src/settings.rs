@@ -26,10 +26,22 @@ pub enum ThemeChoice {
     System,
 }
 
-/// What each terminal row in the list shows under its name.
+/// How a window shows its terminals.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ListLayout {
+    /// Every terminal in the list on the left, under its project's header.
+    #[default]
+    List,
+    /// Projects in the list on the left; the selected project's terminals as tabs on top.
+    Tabs,
+}
+
+/// How terminals are laid out, and what each row in the list shows under its name.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct TerminalList {
+    pub layout: ListLayout,
     pub show_folder: bool,
     pub show_branch: bool,
     pub show_program: bool,
@@ -39,7 +51,7 @@ pub struct TerminalList {
 
 impl Default for TerminalList {
     fn default() -> Self {
-        TerminalList { show_folder: true, show_branch: true, show_program: true, color_strength: 0.16 }
+        TerminalList { layout: ListLayout::List, show_folder: true, show_branch: true, show_program: true, color_strength: 0.16 }
     }
 }
 
@@ -267,14 +279,24 @@ fn report(detail: &str, cx: &mut App) {
     });
 }
 
-/// Change settings from the app (a menu), write the file and apply.
+/// Change settings from the app (a menu or the Settings page), write the file and apply.
 pub fn update(cx: &mut App, f: impl FnOnce(&mut SettingsFile)) {
     let s = cx.global_mut::<Settings>();
+    let (family, size) = (s.file.font_family.clone(), s.file.font_size);
     f(&mut s.file);
     if let Err(e) = write(&s.path, &s.file) {
         eprintln!("tern: could not save settings: {e}");
     }
     s.modified = modified(&s.path);
+    // A new default text size or font applies at once, as a re-read file would.
+    if s.file.font_size != size {
+        s.font_size = s.file.font_size;
+    }
+    if s.file.font_family != family {
+        let wanted = s.file.font_family.clone();
+        let mono = font_family(&wanted, cx);
+        cx.global_mut::<Settings>().mono_family = mono;
+    }
     apply(cx);
 }
 
@@ -320,6 +342,16 @@ mod tests {
     fn syntax_errors_reject_the_file() {
         assert!(parse(r#"{"theme": "light",}"#).is_err());
         assert!(parse(r#"{"theme": "sepia"}"#).is_err());
+        assert!(parse(r#"{"terminalList": {"layout": "grid"}}"#).is_err());
+    }
+
+    #[test]
+    fn terminals_as_a_list_or_tabs() {
+        assert_eq!(parse("{}").unwrap().0.terminal_list.layout, ListLayout::List);
+        let (f, problems) = parse(r#"{"terminalList": {"layout": "tabs"}}"#).unwrap();
+        assert!(problems.is_empty());
+        assert_eq!(f.terminal_list.layout, ListLayout::Tabs);
+        assert!(f.terminal_list.show_branch, "the other list settings keep their defaults");
     }
 
     #[test]

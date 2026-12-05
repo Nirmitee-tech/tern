@@ -8,7 +8,7 @@ use gpui_kit::component::input::{Editor, EditorState, InputEvent, Position};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use crate::git::FileStatus;
+use crate::git::{DiffBase, FileStatus};
 use crate::paths;
 use crate::theme::{self, c};
 use crate::ui;
@@ -38,13 +38,15 @@ enum Body {
     },
     Image,
     Message(String),
-    /// Changes to a file: staged or not, or (`commit`: short hash and subject) made by a commit.
+    /// Changes to a file (`base` says which), or (`commit`: short hash and subject) made by a
+    /// commit. `patch` is the diff on display, to tell when it changes.
     Diff {
         state: Entity<DiffState>,
-        staged: bool,
+        base: DiffBase,
         root: PathBuf,
         file: FileStatus,
         commit: Option<(String, String)>,
+        patch: String,
     },
 }
 
@@ -62,7 +64,7 @@ impl Tab {
     fn key(&self) -> String {
         match &self.body {
             Body::Diff { commit: Some((hash, _)), .. } => format!("diff:{}:{}", hash, self.path.display()),
-            Body::Diff { staged, .. } => format!("diff:{}:{}", staged, self.path.display()),
+            Body::Diff { base, .. } => format!("diff:{:?}:{}", base, self.path.display()),
             _ => self.path.display().to_string(),
         }
     }
@@ -187,6 +189,14 @@ impl EditorArea {
         }
     }
 
+    /// The diff on display, when the active tab is a diff (tests).
+    pub fn active_patch(&self) -> Option<String> {
+        match self.active.and_then(|i| self.tabs.get(i)).map(|t| &t.body) {
+            Some(Body::Diff { patch, .. }) => Some(patch.clone()),
+            _ => None,
+        }
+    }
+
     pub fn active_dirty(&self) -> bool {
         self.active.and_then(|i| self.tabs.get(i)).is_some_and(|t| t.is_dirty())
     }
@@ -277,34 +287,74 @@ impl EditorArea {
         Body::Text { state, saved: text, dirty: false, is_new, _sub: sub }
     }
 
-    pub fn open_diff(&mut self, root: PathBuf, file: FileStatus, staged: bool, cx: &mut Context<Self>) {
-        let patch = crate::git::diff(&root, &file, staged).unwrap_or_default();
-        self.show_diff(root, file, staged, None, &patch, cx);
+    pub fn open_diff(&mut self, root: PathBuf, file: FileStatus, base: DiffBase, cx: &mut Context<Self>) {
+        let patch = crate::git::diff(&root, &file, base).unwrap_or_default();
+        self.show_diff(root, file, base, None, patch, cx);
+    }
+
+    /// Read the open diffs of changed files again, and show the ones that changed. A diff whose
+    /// file has no changes left stays open, empty, until closed.
+    pub fn refresh_diffs(&mut self, cx: &mut Context<Self>) {
+        let jobs: Vec<(String, PathBuf, FileStatus, DiffBase)> = self
+            .tabs
+            .iter()
+            .filter_map(|t| match &t.body {
+                Body::Diff { commit: None, root, file, base, .. } => Some((t.key(), root.clone(), file.clone(), *base)),
+                _ => None,
+            })
+            .collect();
+        if jobs.is_empty() {
+            return;
+        }
+        let task = cx.background_spawn(async move {
+            jobs.into_iter().map(|(key, root, file, base)| (key, crate::git::diff(&root, &file, base).unwrap_or_default())).collect::<Vec<_>>()
+        });
+        cx.spawn(async move |this, cx| {
+            let patches = task.await;
+            let _ = this.update(cx, |this, cx| {
+                let mut changed = false;
+                for (key, new) in patches {
+                    let Some(tab) = this.tabs.iter_mut().find(|t| t.key() == key) else { continue };
+                    if let Body::Diff { state, patch, .. } = &mut tab.body {
+                        if *patch != new {
+                            let files = DiffFile::parse(&new).unwrap_or_default();
+                            *state = cx.new(|cx| DiffState::new(files, cx).with_mode(DiffMode::Split));
+                            *patch = new;
+                            changed = true;
+                        }
+                    }
+                }
+                if changed {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     /// What `commit` changed in `file`, compared with the commit's first parent.
     pub fn open_commit_diff(&mut self, root: PathBuf, commit: &crate::git::Commit, file: FileStatus, cx: &mut Context<Self>) {
         let patch = crate::git::commit_diff(&root, &commit.hash, commit.parents.first().map(String::as_str), &file).unwrap_or_default();
         let info = (commit.hash[..commit.hash.len().min(7)].to_string(), commit.subject.clone());
-        self.show_diff(root, file, false, Some(info), &patch, cx);
+        self.show_diff(root, file, DiffBase::Unstaged, Some(info), patch, cx);
     }
 
-    fn show_diff(&mut self, root: PathBuf, file: FileStatus, staged: bool, commit: Option<(String, String)>, patch: &str, cx: &mut Context<Self>) {
+    fn show_diff(&mut self, root: PathBuf, file: FileStatus, base: DiffBase, commit: Option<(String, String)>, patch: String, cx: &mut Context<Self>) {
         let path = root.join(&file.path);
         let key = match &commit {
             Some((hash, _)) => format!("diff:{}:{}", hash, path.display()),
-            None => format!("diff:{}:{}", staged, path.display()),
+            None => format!("diff:{:?}:{}", base, path.display()),
         };
-        let files = DiffFile::parse(patch).unwrap_or_default();
+        let files = DiffFile::parse(&patch).unwrap_or_default();
         let state = cx.new(|cx| DiffState::new(files, cx).with_mode(DiffMode::Split));
         let ix = match self.tabs.iter().position(|t| t.key() == key) {
             Some(ix) => {
                 // Opening it again shows the latest changes.
-                self.tabs[ix].body = Body::Diff { state, staged, root, file, commit };
+                self.tabs[ix].body = Body::Diff { state, base, root, file, commit, patch };
                 ix
             }
             None => {
-                let tab = Tab { path, body: Body::Diff { state, staged, root, file, commit }, mtime: None, notice: None, dismissed: None, error: None };
+                let tab = Tab { path, body: Body::Diff { state, base, root, file, commit, patch }, mtime: None, notice: None, dismissed: None, error: None };
                 let at = self.active.map(|a| a + 1).unwrap_or(self.tabs.len()).min(self.tabs.len());
                 self.tabs.insert(at, tab);
                 at
@@ -523,7 +573,8 @@ impl EditorArea {
                 let dup = names.iter().filter(|n| **n == name).count() > 1;
                 let kind = match &tab.body {
                     Body::Diff { commit: Some((short, _)), .. } => Some(short.clone()),
-                    Body::Diff { staged, .. } => Some(if *staged { "staged".to_string() } else { "changes".to_string() }),
+                    Body::Diff { base: DiffBase::Staged, .. } => Some("staged".to_string()),
+                    Body::Diff { .. } => Some("changes".to_string()),
                     _ if dup => tab.path.parent().map(paths::file_name),
                     _ => None,
                 };
@@ -583,8 +634,13 @@ impl EditorArea {
         let notice: Option<(String, bool)> = match (&tab.body, tab.notice, &tab.error) {
             (_, _, Some(e)) => Some((e.clone(), true)),
             (Body::Diff { commit: Some((short, subject)), .. }, _, _) => Some((format!("Commit {short}: {subject}"), false)),
-            (Body::Diff { staged, .. }, _, _) => Some((
-                if *staged { "Staged changes, compared with the last commit" } else { "Unstaged changes, compared with the staged version" }.into(),
+            (Body::Diff { base, .. }, _, _) => Some((
+                match base {
+                    DiffBase::Staged => "Staged changes, compared with the last commit",
+                    DiffBase::Unstaged => "Unstaged changes, compared with the staged version",
+                    DiffBase::All => "Changes since the last commit, staged or not",
+                }
+                .into(),
                 false,
             )),
             (_, Some(Notice::ChangedOnDisk), _) => {
@@ -632,6 +688,10 @@ impl EditorArea {
         let tab = &self.tabs[ix];
         match &tab.body {
             Body::Text { state, .. } => Editor::new(state).bordered(false).h_full().into_any_element(),
+            // Committed, staged away or reverted while the diff was open.
+            Body::Diff { patch, commit: None, .. } if patch.trim().is_empty() => {
+                div().size_full().flex().items_center().justify_center().text_color(c(theme::MUTED)).child("No changes left to show here.").into_any_element()
+            }
             Body::Diff { state, .. } => Diff::new(state).into_any_element(),
             Body::Image => div()
                 .size_full()

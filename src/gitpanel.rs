@@ -1,15 +1,17 @@
-//! The Git panel for the active terminal's repository. Changes: changed files as a list or a folder
-//! tree; click one to see its changes. History: commits of every branch with a graph; click a commit
-//! for its files, and a file for what the commit changed in it.
+//! The Git panel for the active terminal's repository. Changes: a commit message box with Commit and
+//! Commit & Push, then every changed file in one list or folder tree. Click a file to see its changes.
+//! Hover a file to stage, unstage or revert it. History: commits of every branch with a graph; click a
+//! commit for its files, and a file for what the commit changed in it.
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use crate::git::{self, Code, Commit, FileStatus, GraphRow, RefLabel, Status};
+use crate::git::{self, Code, Commit, DiffBase, FileStatus, GraphRow, Kind, RefLabel, Status};
 use crate::theme::{self, c, ca};
 use crate::ui::{self, icon_button};
 
@@ -25,7 +27,7 @@ pub enum GitPanelEvent {
     OpenDiff {
         root: PathBuf,
         file: FileStatus,
-        staged: bool,
+        base: DiffBase,
     },
     OpenFile(PathBuf),
     /// What a commit changed in one file.
@@ -40,14 +42,6 @@ pub enum GitPanelEvent {
     Head(Option<String>),
     /// The list/tree choice changed (to save with the workspace).
     TreeView(bool),
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum Section {
-    Conflicts,
-    Staged,
-    Changes,
-    New,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -152,13 +146,21 @@ pub struct GitPanel {
     tree: bool,
     /// The panel is on screen (history is read only then).
     visible: bool,
-    closed_dirs: HashSet<(Section, String)>,
+    closed_dirs: HashSet<String>,
+    message: Entity<TextareaState>,
+    /// What is running: "Committing…", "Pushing…".
+    busy: Option<&'static str>,
+    /// The last commit, push or stage that failed, with git's reason.
+    error: Option<String>,
+    /// The last commit or push that worked.
+    done: Option<String>,
     history: Option<History>,
     history_seq: u64,
     history_limit: usize,
     history_loading: bool,
     /// The commit whose files are shown, and its files once read.
     open_commit: Option<(String, Option<Vec<FileStatus>>)>,
+    _subs: Vec<Subscription>,
 }
 
 impl EventEmitter<GitPanelEvent> for GitPanel {}
@@ -181,8 +183,40 @@ fn split_path(path: &str) -> (String, String) {
     }
 }
 
+/// The letter a changed file shows: what happened to it, the way the last commit would see it.
+fn file_code(f: &FileStatus) -> Code {
+    match f.kind {
+        Kind::Conflict => Code::Conflict,
+        Kind::Untracked => Code::Untracked,
+        // A new, renamed or deleted file stays that, however it was edited after staging.
+        Kind::Tracked if matches!(f.index, Code::Added | Code::Renamed | Code::Copied | Code::Deleted) => f.index,
+        Kind::Tracked if f.worktree != Code::Unchanged => f.worktree,
+        Kind::Tracked => f.index,
+    }
+}
+
+/// Some of the file's changes are staged.
+fn is_staged(f: &FileStatus) -> bool {
+    f.kind == Kind::Tracked && f.index != Code::Unchanged
+}
+
+/// Some of the file's changes are not staged (a conflict counts: staging marks it resolved).
+fn has_unstaged(f: &FileStatus) -> bool {
+    f.kind != Kind::Tracked || f.worktree != Code::Unchanged
+}
+
 impl GitPanel {
-    pub fn new(tree: bool) -> Self {
+    pub fn new(tree: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let message = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 8).placeholder("Message (⌘↵ to commit)"));
+        let subs = vec![cx.subscribe_in(&message, window, |this, _, e: &InputEvent, window, cx| match e {
+            InputEvent::PressEnter { secondary: true, .. } => this.commit(false, window, cx),
+            InputEvent::Change if this.error.is_some() || this.done.is_some() => {
+                this.error = None;
+                this.done = None;
+                cx.notify();
+            }
+            _ => {}
+        })];
         GitPanel {
             root: None,
             status: None,
@@ -192,11 +226,16 @@ impl GitPanel {
             tree,
             visible: false,
             closed_dirs: HashSet::new(),
+            message,
+            busy: None,
+            error: None,
+            done: None,
             history: None,
             history_seq: 0,
             history_limit: HISTORY_PAGE,
             history_loading: false,
             open_commit: None,
+            _subs: subs,
         }
     }
 
@@ -230,6 +269,12 @@ impl GitPanel {
 
     /// Reads the status again, and the history too when it is on screen.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.refresh_with(true, cx);
+    }
+
+    /// Reads the status again; the history too when it is on screen and `history` (a file edit
+    /// cannot change the history, a commit or a fetch can).
+    pub fn refresh_with(&mut self, history: bool, cx: &mut Context<Self>) {
         let Some(root) = self.root.clone() else { return };
         self.seq += 1;
         let seq = self.seq;
@@ -248,7 +293,7 @@ impl GitPanel {
             });
         })
         .detach();
-        if self.visible && self.tab == Tab::History {
+        if history && self.visible && self.tab == Tab::History {
             self.load_history(cx);
         }
     }
@@ -267,12 +312,131 @@ impl GitPanel {
         cx.notify();
     }
 
-    fn toggle_dir(&mut self, section: Section, path: String, cx: &mut Context<Self>) {
-        let key = (section, path);
-        if !self.closed_dirs.remove(&key) {
-            self.closed_dirs.insert(key);
+    fn toggle_dir(&mut self, path: String, cx: &mut Context<Self>) {
+        if !self.closed_dirs.remove(&path) {
+            self.closed_dirs.insert(path);
         }
         cx.notify();
+    }
+
+    // ---------- staging, reverting, committing ----------
+
+    /// Runs a git command that changes the repository, off the main thread, then reads the status
+    /// again. `then` gets git's result.
+    fn change(
+        &mut self,
+        busy: Option<&'static str>,
+        op: impl FnOnce(&Path) -> Result<Option<String>, String> + Send + 'static,
+        then: impl FnOnce(&mut Self, &Result<Option<String>, String>, &mut Window, &mut Context<Self>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(root) = self.status.as_ref().map(|s| s.root.clone()) else { return };
+        if self.busy.is_some() {
+            return;
+        }
+        self.busy = busy;
+        self.error = None;
+        self.done = None;
+        cx.notify();
+        let task = cx.background_spawn(async move { op(&root) });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.busy = None;
+                match &result {
+                    Ok(done) => this.done = done.clone(),
+                    Err(e) => this.error = Some(e.clone()),
+                }
+                then(this, &result, window, cx);
+                this.refresh(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn stage(&mut self, files: Vec<FileStatus>, window: &mut Window, cx: &mut Context<Self>) {
+        self.change(None, move |root| git::stage(root, &files).map(|_| None), |_, _, _, _| {}, window, cx);
+    }
+
+    fn unstage(&mut self, files: Vec<FileStatus>, window: &mut Window, cx: &mut Context<Self>) {
+        self.change(None, move |root| git::unstage(root, &files).map(|_| None), |_, _, _, _| {}, window, cx);
+    }
+
+    fn stage_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.change(None, |root| git::stage_all(root).map(|_| None), |_, _, _, _| {}, window, cx);
+    }
+
+    fn unstage_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.change(None, |root| git::unstage_all(root).map(|_| None), |_, _, _, _| {}, window, cx);
+    }
+
+    /// Asks, then throws the file's changes away.
+    fn confirm_discard(&mut self, file: FileStatus, window: &mut Window, cx: &mut Context<Self>) {
+        let name = split_path(&file.path).1;
+        let new = file.kind == Kind::Untracked || file.index == Code::Added;
+        let (message, detail, button) = if new {
+            (format!("Delete {name}?"), "This new file is in no commit, so it can't be brought back.", "Delete file")
+        } else {
+            (format!("Revert {name}?"), "Its changes, staged or not, will be lost and it will match the last commit again.", "Revert")
+        };
+        let answer = window.prompt(PromptLevel::Warning, &message, Some(detail), &[button, "Cancel"], cx);
+        cx.spawn_in(window, async move |this, cx| {
+            if answer.await == Ok(0) {
+                let _ = this.update_in(cx, |this, window, cx| this.discard(file, window, cx));
+            }
+        })
+        .detach();
+    }
+
+    fn discard(&mut self, file: FileStatus, window: &mut Window, cx: &mut Context<Self>) {
+        let has_commits = self.status.as_ref().is_some_and(|s| s.commit.is_some());
+        self.change(None, move |root| git::discard(root, &file, has_commits).map(|_| None), |_, _, _, _| {}, window, cx);
+    }
+
+    /// Commits the staged changes, or every change when none are staged; then pushes, with `push`.
+    fn commit(&mut self, push: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(s) = &self.status else { return };
+        if s.files.is_empty() {
+            return;
+        }
+        let message = self.message.read(cx).value().trim().to_string();
+        if message.is_empty() {
+            self.error = Some("Write a commit message first.".into());
+            self.message.update(cx, |m, cx| m.focus(window, cx));
+            cx.notify();
+            return;
+        }
+        let all = !s.files.iter().any(is_staged);
+        self.change(
+            Some(if push { "Committing and pushing…" } else { "Committing…" }),
+            move |root| {
+                let summary = git::commit(root, &message, all)?;
+                if !push {
+                    return Ok(Some(commit_note(&summary)));
+                }
+                match git::push(root) {
+                    Ok(to) => Ok(Some(format!("Committed and pushed to {to}."))),
+                    Err(e) => Err(format!("Committed, but the push failed:\n{e}")),
+                }
+            },
+            |this, result, window, cx| {
+                // The commit is made even when only the push failed.
+                if result.is_ok() || result.as_ref().is_err_and(|e| e.starts_with("Committed")) {
+                    this.message.update(cx, |m, cx| m.set_value("", window, cx));
+                    if let Err(e) = result {
+                        this.error = Some(e.clone());
+                    }
+                }
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn push(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.change(Some("Pushing…"), |root| git::push(root).map(|to| Some(format!("Pushed to {to}."))), |_, _, _, _| {}, window, cx);
     }
 
     // ---------- history ----------
@@ -470,36 +634,85 @@ impl GitPanel {
 
     // ---------- changes ----------
 
-    fn row(&self, ix: usize, f: &FileStatus, section: Section, root: &Path, depth: Option<usize>, cx: &mut Context<Self>) -> AnyElement {
-        let code = match section {
-            Section::Staged => f.index,
-            Section::Changes => f.worktree,
-            Section::Conflicts => Code::Conflict,
-            Section::New => Code::Untracked,
-        };
+    fn row(&self, ix: usize, f: &FileStatus, root: &Path, depth: Option<usize>, cx: &mut Context<Self>) -> AnyElement {
+        let code = file_code(f);
+        let (staged, unstaged) = (is_staged(f), has_unstaged(f));
         let (dir, name) = split_path(&f.path);
-        let tip = match &f.orig_path {
+        let mut tip = match &f.orig_path {
             Some(orig) => format!("{}: {} → {}", code.describe(), orig, f.path),
             None => format!("{}: {}", code.describe(), f.path),
         };
+        match (staged, unstaged) {
+            (true, false) => tip.push_str("\nStaged for the next commit"),
+            (true, true) => tip.push_str("\nPartly staged: some changes are not staged yet"),
+            _ => {}
+        }
+        let group: SharedString = format!("git-row-{ix}").into();
         let file = f.clone();
         let root = root.to_path_buf();
+        let open = {
+            let file = file.clone();
+            move |_: &mut Self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>| match file.kind {
+                Kind::Tracked => cx.emit(GitPanelEvent::OpenDiff { root: root.clone(), file: file.clone(), base: DiffBase::All }),
+                _ => cx.emit(GitPanelEvent::OpenFile(root.join(&file.path))),
+            }
+        };
+        let action = |id: &'static str, icon: &'static str, label: &'static str| {
+            div()
+                .id((id, ix))
+                .size(px(22.))
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .rounded(px(5.))
+                .text_color(c(theme::MUTED))
+                .hover(|s| s.bg(c(theme::LINE_STRONG)).text_color(c(theme::TEXT)))
+                .child(svg().path(icon).size(px(14.)).text_color(c(theme::MUTED)))
+                .tooltip(ui::tooltip(label))
+        };
+        let revert_label = if file.kind == Kind::Untracked || file.index == Code::Added { "Delete this new file" } else { "Revert changes" };
+        let actions = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(1.))
+            .invisible()
+            .group_hover(group.clone(), |s| s.visible())
+            .child(action("git-revert", "icons/undo-2.svg", revert_label).on_click(cx.listener({
+                let file = file.clone();
+                move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.confirm_discard(file.clone(), window, cx);
+                }
+            })))
+            .when(staged, |d| {
+                let file = file.clone();
+                d.child(action("git-unstage", "icons/minus.svg", "Unstage").on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.unstage(vec![file.clone()], window, cx);
+                })))
+            })
+            .when(unstaged, |d| {
+                let file = file.clone();
+                let label = if file.kind == Kind::Conflict { "Stage (mark as resolved)" } else { "Stage" };
+                d.child(action("git-stage", "icons/plus.svg", label).on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.stage(vec![file.clone()], window, cx);
+                })))
+            });
         div()
             .id(("git-row", ix))
+            .group(group.clone())
             .h(px(26.))
             .flex()
             .items_center()
             .gap(px(9.))
             .pl(px(13. + depth.map_or(0., |d| 14. * d as f32 + 18.)))
-            .pr(px(13.))
+            .pr(px(6.))
             .hover(|s| s.bg(c(theme::HOVER)))
             .tooltip(ui::tooltip(tip))
-            .on_click(cx.listener(move |_, _, _, cx| match section {
-                Section::Staged | Section::Changes => {
-                    cx.emit(GitPanelEvent::OpenDiff { root: root.clone(), file: file.clone(), staged: section == Section::Staged })
-                }
-                _ => cx.emit(GitPanelEvent::OpenFile(root.join(&file.path))),
-            }))
+            .on_click(cx.listener(open))
             .child(
                 div()
                     .w(px(12.))
@@ -511,22 +724,46 @@ impl GitPanel {
                     .child(code.letter()),
             )
             .child(div().flex_none().max_w(relative(0.7)).truncate().when(code == Code::Deleted, |d| d.line_through().text_color(c(theme::MUTED))).child(name))
-            .when(depth.is_none(), |d| d.child(div().flex_1().min_w_0().truncate().text_size(px(12.)).text_color(c(theme::FAINT)).child(dir)))
+            .child(div().flex_1().min_w_0().truncate().text_size(px(12.)).text_color(c(theme::FAINT)).when(depth.is_none(), |d| d.child(dir)))
+            .child(
+                div()
+                    .relative()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .min_w(px(22.))
+                    .child(actions)
+                    // Staged files keep a check; hovering swaps it for the buttons.
+                    .when(staged, |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .right(px(4.))
+                                .group_hover(group.clone(), |s| s.invisible())
+                                .text_color(if unstaged { c(theme::FAINT) } else { c(theme::GREEN) })
+                                .child(svg().path("icons/check.svg").size(px(13.)).text_color(if unstaged { c(theme::FAINT) } else { c(theme::GREEN) })),
+                        )
+                    }),
+            )
             .into_any_element()
     }
 
-    fn dir_row(&self, ix: usize, section: Section, path: &str, label: &str, depth: usize, open: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn dir_row(&self, ix: usize, path: &str, label: &str, depth: usize, open: bool, files: Vec<FileStatus>, cx: &mut Context<Self>) -> AnyElement {
         let path = path.to_string();
+        let group: SharedString = format!("git-dir-{ix}").into();
+        let unstaged = files.iter().any(has_unstaged);
         div()
             .id(("git-dir", ix))
+            .group(group.clone())
             .h(px(26.))
             .flex()
             .items_center()
             .gap(px(4.))
             .pl(px(13. + 14. * depth as f32))
-            .pr(px(13.))
+            .pr(px(6.))
             .hover(|s| s.bg(c(theme::HOVER)))
-            .on_click(cx.listener(move |this, _, _, cx| this.toggle_dir(section, path.clone(), cx)))
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle_dir(path.clone(), cx)))
             .child(
                 div()
                     .w(px(16.))
@@ -534,45 +771,125 @@ impl GitPanel {
                     .text_color(c(theme::FAINT))
                     .child(ui::icon(if open { "icons/chevron-down.svg" } else { "icons/chevron-right.svg" }, 12.)),
             )
-            .child(div().min_w_0().truncate().text_color(c(theme::TEXT_SOFT)).child(label.to_string()))
+            .child(div().flex_1().min_w_0().truncate().text_color(c(theme::TEXT_SOFT)).child(label.to_string()))
+            .child(
+                div()
+                    .id(("git-dir-stage", ix))
+                    .size(px(22.))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(5.))
+                    .invisible()
+                    .group_hover(group, |s| s.visible())
+                    .hover(|s| s.bg(c(theme::LINE_STRONG)))
+                    .child(svg().path(if unstaged { "icons/plus.svg" } else { "icons/minus.svg" }).size(px(14.)).text_color(c(theme::MUTED)))
+                    .tooltip(ui::tooltip(if unstaged { "Stage everything in this folder" } else { "Unstage everything in this folder" }))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        if unstaged { this.stage(files.clone(), window, cx) } else { this.unstage(files.clone(), window, cx) }
+                    })),
+            )
             .into_any_element()
     }
 
-    fn section(&self, label: &'static str, files: &[FileStatus], section: Section, root: &Path, start: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if files.is_empty() {
+    /// The changed files, as a list or a tree.
+    fn file_rows(&self, files: &[FileStatus], root: &Path, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        if !self.tree {
+            return files.iter().enumerate().map(|(i, f)| self.row(i, f, root, None, cx)).collect();
+        }
+        let closed = |p: &str| self.closed_dirs.contains(p);
+        file_tree(files, &closed)
+            .into_iter()
+            .enumerate()
+            .map(|(n, item)| match item {
+                TreeItem::Dir { path, label, depth, open } => {
+                    let prefix = format!("{path}/");
+                    let inside = files.iter().filter(|f| f.path.starts_with(&prefix)).cloned().collect();
+                    self.dir_row(n, &path, &label, depth, open, inside, cx)
+                }
+                TreeItem::File { ix, depth } => self.row(n, &files[ix], root, Some(depth), cx),
+            })
+            .collect()
+    }
+
+    /// The message box and the Commit, Commit & Push (or Push) buttons.
+    fn commit_box(&self, s: &Status, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let changes = !s.files.is_empty();
+        if !changes && s.ahead == 0 && self.error.is_none() && self.done.is_none() {
             return None;
         }
-        let rows: Vec<AnyElement> = if self.tree {
-            let closed = |p: &str| self.closed_dirs.contains(&(section, p.to_string()));
-            file_tree(files, &closed)
-                .into_iter()
-                .enumerate()
-                .map(|(n, item)| match item {
-                    TreeItem::Dir { path, label, depth, open } => self.dir_row(start + n, section, &path, &label, depth, open, cx),
-                    TreeItem::File { ix, depth } => self.row(start + n, &files[ix], section, root, Some(depth), cx),
+        let staged = s.files.iter().filter(|f| is_staged(f)).count();
+        let busy = self.busy;
+        let button = |id: &'static str, icon: &'static str, label: String, primary: bool, tip: String| {
+            div()
+                .id(id)
+                .flex_1()
+                .min_w_0()
+                .h(px(28.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap(px(6.))
+                .px(px(8.))
+                .rounded(px(6.))
+                .text_size(px(12.5))
+                .font_weight(FontWeight::MEDIUM)
+                .when(primary, |d| d.bg(c(theme::AMBER)).text_color(c(theme::ON_AMBER)).hover(|s| s.bg(c(theme::AMBER_HOVER))))
+                .when(!primary, |d| {
+                    d.border_1()
+                        .border_color(c(theme::LINE_STRONG))
+                        .bg(c(theme::RAISED))
+                        .text_color(c(theme::TEXT))
+                        .hover(|s| s.border_color(c(theme::BORDER_HOVER)))
                 })
-                .collect()
+                .when(busy.is_some(), |d| d.opacity(0.55).cursor_default())
+                .tooltip(ui::tooltip(tip))
+                .child(svg().path(icon).size(px(14.)).text_color(if primary { c(theme::ON_AMBER) } else { c(theme::MUTED) }))
+                .child(div().truncate().child(label))
+        };
+        let buttons = if changes {
+            let (label, tip) = if staged > 0 {
+                ("Commit".to_string(), format!("Commit the {staged} staged file{} (⌘↵)", if staged == 1 { "" } else { "s" }))
+            } else {
+                ("Commit all".to_string(), "Nothing is staged: stage every change and commit it (⌘↵)".to_string())
+            };
+            div()
+                .flex()
+                .gap(px(6.))
+                .child(button("git-commit", "icons/check.svg", label, true, tip).on_click(cx.listener(|this, _, window, cx| this.commit(false, window, cx))))
+                .child(
+                    button("git-commit-push", "icons/cloud-upload.svg", "Commit & Push".into(), false, "Commit, then push the branch".into())
+                        .on_click(cx.listener(|this, _, window, cx| this.commit(true, window, cx))),
+                )
+                .into_any_element()
+        } else if s.ahead > 0 {
+            let n = s.ahead;
+            button("git-push", "icons/cloud-upload.svg", format!("Push {n} commit{}", if n == 1 { "" } else { "s" }), true, "Push the branch".into())
+                .on_click(cx.listener(|this, _, window, cx| this.push(window, cx)))
+                .into_any_element()
         } else {
-            files.iter().enumerate().map(|(i, f)| self.row(start + i, f, section, root, None, cx)).collect()
+            div().into_any_element()
+        };
+        let status_line = match (busy, &self.error, &self.done) {
+            (Some(b), _, _) => Some((b.to_string(), theme::MUTED)),
+            (_, Some(e), _) => Some((e.clone(), theme::RED)),
+            (_, _, Some(d)) => Some((d.clone(), theme::GREEN)),
+            _ => None,
         };
         Some(
             div()
                 .flex()
                 .flex_col()
-                .child(
-                    div()
-                        .flex()
-                        .justify_between()
-                        .mx(px(13.))
-                        .mt(px(12.))
-                        .mb(px(4.))
-                        .text_size(px(12.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(c(theme::MUTED))
-                        .child(label)
-                        .child(div().font_weight(FontWeight::NORMAL).text_color(c(theme::FAINT)).child(files.len().to_string())),
-                )
-                .children(rows)
+                .flex_none()
+                .gap(px(8.))
+                .p(px(10.))
+                .border_b_1()
+                .border_color(c(theme::LINE))
+                .when(changes, |d| d.child(Textarea::new(&self.message).text_size(px(12.5))))
+                .child(buttons)
+                .when_some(status_line, |d, (text, color)| d.child(div().text_size(px(12.)).text_color(c(color)).child(text)))
                 .into_any_element(),
         )
     }
@@ -616,48 +933,51 @@ impl GitPanel {
                 .collect();
         }
         let Some(s) = &self.status else { return vec![] };
-        let g = git::group(&s.files);
-        let mut out = vec![];
-        for (label, files, section) in [
-            ("Merge conflicts", &g.conflicts, Section::Conflicts),
-            ("Staged", &g.staged, Section::Staged),
-            ("Changes", &g.changes, Section::Changes),
-            ("New files", &g.untracked, Section::New),
-        ] {
-            if files.is_empty() {
-                continue;
-            }
-            out.push(format!("# {label}"));
-            if self.tree {
-                let closed = |p: &str| self.closed_dirs.contains(&(section, p.to_string()));
-                for item in file_tree(files, &closed) {
-                    out.push(match item {
-                        TreeItem::Dir { label, depth, .. } => format!("{}{label}/", "  ".repeat(depth)),
-                        TreeItem::File { ix, depth } => format!("{}{}", "  ".repeat(depth), split_path(&files[ix].path).1),
-                    });
-                }
-            } else {
-                out.extend(files.iter().map(|f| f.path.clone()));
-            }
+        let files = sorted_files(s);
+        let mark = |f: &FileStatus| match (is_staged(f), has_unstaged(f)) {
+            (true, false) => " (staged)",
+            (true, true) => " (partly staged)",
+            _ => "",
+        };
+        if !self.tree {
+            return files.iter().map(|f| format!("{}{}", f.path, mark(f))).collect();
         }
-        out
+        let closed = |p: &str| self.closed_dirs.contains(p);
+        file_tree(&files, &closed)
+            .into_iter()
+            .map(|item| match item {
+                TreeItem::Dir { label, depth, .. } => format!("{}{label}/", "  ".repeat(depth)),
+                TreeItem::File { ix, depth } => format!("{}{}{}", "  ".repeat(depth), split_path(&files[ix].path).1, mark(&files[ix])),
+            })
+            .collect()
     }
 
-    /// Test hooks: "tab" ("changes"/"history"), "tree" (true/false), "dir" (section label, path),
-    /// "commit" (row index of a commit), "commit_file" (file index of the open commit), "more".
-    pub fn test_op(&mut self, op: &str, arg: &serde_json::Value, cx: &mut Context<Self>) {
+    /// The commit box's state (for tests).
+    pub fn test_info(&self, cx: &App) -> serde_json::Value {
+        serde_json::json!({ "message": self.message.read(cx).value().to_string(), "busy": self.busy, "error": self.error, "done": self.done })
+    }
+
+    /// Test hooks: "tab" ("changes"/"history"), "tree" (true/false), "dir" (folder path), "commit"
+    /// (row index of a commit), "commit_file" (file index of the open commit), "more"; changes:
+    /// "stage", "unstage", "discard" (a path; discarding does not ask), "stage_all", "unstage_all",
+    /// "message" (text), "commit_changes" (true to push too), "push".
+    pub fn test_op(&mut self, op: &str, arg: &serde_json::Value, window: &mut Window, cx: &mut Context<Self>) {
+        let file = || self.status.as_ref().and_then(|s| s.files.iter().find(|f| Some(f.path.as_str()) == arg.as_str()).cloned());
         match op {
             "tab" => self.set_tab(if arg == "history" { Tab::History } else { Tab::Changes }, cx),
             "tree" => self.set_tree(arg.as_bool().unwrap_or(true), cx),
-            "dir" => {
-                let section = match arg["section"].as_str().unwrap_or("") {
-                    "Staged" => Section::Staged,
-                    "New files" => Section::New,
-                    "Merge conflicts" => Section::Conflicts,
-                    _ => Section::Changes,
-                };
-                self.toggle_dir(section, arg["path"].as_str().unwrap_or("").to_string(), cx);
+            "dir" => self.toggle_dir(arg.as_str().unwrap_or("").to_string(), cx),
+            "stage" => file().into_iter().for_each(|f| self.stage(vec![f], window, cx)),
+            "unstage" => file().into_iter().for_each(|f| self.unstage(vec![f], window, cx)),
+            "discard" => file().into_iter().for_each(|f| self.discard(f, window, cx)),
+            "stage_all" => self.stage_all(window, cx),
+            "unstage_all" => self.unstage_all(window, cx),
+            "message" => {
+                let text = arg.as_str().unwrap_or("").to_string();
+                self.message.update(cx, |m, cx| m.set_value(text, window, cx));
             }
+            "commit_changes" => self.commit(arg.as_bool().unwrap_or(false), window, cx),
+            "push" => self.push(window, cx),
             "commit" => self.toggle_commit(arg.as_u64().unwrap_or(0) as usize, cx),
             "commit_file" => {
                 let (Some(h), Some((hash, Some(files)))) = (&self.history, &self.open_commit) else { return };
@@ -669,6 +989,21 @@ impl GitPanel {
             "more" => self.show_more(cx),
             _ => {}
         }
+    }
+}
+
+/// Changed files in path order.
+fn sorted_files(s: &Status) -> Vec<FileStatus> {
+    let mut files = s.files.clone();
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    files
+}
+
+/// git's "[main 1a2b3c4] Fix typo" as "Committed 1a2b3c4: Fix typo."
+fn commit_note(summary: &str) -> String {
+    match summary.strip_prefix('[').and_then(|r| r.split_once("] ")) {
+        Some((head, subject)) => format!("Committed {}: {subject}", head.rsplit(' ').next().unwrap_or(head)),
+        None => "Committed.".into(),
     }
 }
 
@@ -835,25 +1170,58 @@ impl Render for GitPanel {
                 }
             },
             (Some(s), Tab::Changes) => {
-                let s = s.clone();
-                let g = git::group(&s.files);
-                let mut sections = vec![];
-                let mut n = 0;
-                for (label, files, kind) in [
-                    ("Merge conflicts", &g.conflicts, Section::Conflicts),
-                    ("Staged", &g.staged, Section::Staged),
-                    ("Changes", &g.changes, Section::Changes),
-                    ("New files", &g.untracked, Section::New),
-                ] {
-                    if let Some(el) = self.section(label, files, kind, &s.root, n, cx) {
-                        sections.push(el);
-                    }
-                    n += files.len() * 2; // room for folder rows in tree view
-                }
-                if sections.is_empty() {
-                    sections.push(note(&["No changes.", "Your files match the last commit."]));
-                }
-                div().id("git-body").flex_1().min_h_0().overflow_y_scroll().pb(px(16.)).children(sections).into_any_element()
+                let files = sorted_files(s);
+                let root = s.root.clone();
+                let rows = self.file_rows(&files, &root, cx);
+                let staged = files.iter().filter(|f| is_staged(f)).count();
+                let unstaged = files.iter().any(has_unstaged);
+                let list_header = (!files.is_empty()).then(|| {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .h(px(30.))
+                        .pl(px(13.))
+                        .pr(px(6.))
+                        .text_size(px(12.))
+                        .text_color(c(theme::MUTED))
+                        .child(div().font_weight(FontWeight::SEMIBOLD).child("Changes"))
+                        .child(div().flex_1().text_color(c(theme::FAINT)).child(if staged > 0 {
+                            format!("{} · {staged} staged", files.len())
+                        } else {
+                            files.len().to_string()
+                        }))
+                        .when(staged > 0, |d| {
+                            d.child(
+                                icon_button("git-unstage-all", "icons/minus.svg", "Unstage all")
+                                    .on_click(cx.listener(|this, _, window, cx| this.unstage_all(window, cx))),
+                            )
+                        })
+                        .when(unstaged, |d| {
+                            d.child(
+                                icon_button("git-stage-all", "icons/plus.svg", "Stage all")
+                                    .on_click(cx.listener(|this, _, window, cx| this.stage_all(window, cx))),
+                            )
+                        })
+                });
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .children(self.commit_box(s, cx))
+                    .child(
+                        div()
+                            .id("git-body")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .pb(px(16.))
+                            .children(list_header)
+                            .children(rows)
+                            .when(files.is_empty(), |d| d.child(note(&["No changes.", "Your files match the last commit."]))),
+                    )
+                    .into_any_element()
             }
         };
         let count = self.status.as_ref().map(|s| s.files.len()).filter(|n| *n > 0);

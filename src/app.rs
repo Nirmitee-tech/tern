@@ -7,7 +7,7 @@ use gpui_kit::component::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use crate::settings::{self, Settings, ThemeChoice};
+use crate::settings::{self, ListLayout, Settings, ThemeChoice};
 use crate::store::{Store, Workspace, now_ms};
 use crate::welcome::WelcomeView;
 use crate::workspace::WorkspaceView;
@@ -195,6 +195,7 @@ pub fn bind_keys(cx: &mut App) {
     let mut keys = vec![
         KeyBinding::new("cmd-t", NewTerminal, None),
         KeyBinding::new("cmd-shift-t", NewTerminalInFolder, None),
+        KeyBinding::new("cmd-n", NewProject, None),
         KeyBinding::new("cmd-shift-n", NewWindow, None),
         KeyBinding::new("cmd-o", OpenFolder, None),
         KeyBinding::new("cmd-s", SaveFile, None),
@@ -210,6 +211,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd--", FontSmaller, None),
         KeyBinding::new("cmd-0", FontReset, None),
         KeyBinding::new("cmd-,", OpenSettings, None),
+        KeyBinding::new("escape", CloseSettings, Some("Settings")),
         KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new("cmd-h", Hide, None),
         KeyBinding::new("cmd-alt-h", HideOthers, None),
@@ -219,6 +221,9 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-v", Paste, Some("Terminal")),
         KeyBinding::new("cmd-a", SelectAll, Some("Terminal")),
         KeyBinding::new("cmd-k", ClearTerminal, Some("Terminal")),
+        // The UI kit's root moves focus on Tab; in a terminal, Tab belongs to the shell (completion).
+        KeyBinding::new("tab", NoAction, Some("Terminal")),
+        KeyBinding::new("shift-tab", NoAction, Some("Terminal")),
     ];
     for (i, key) in ["cmd-1", "cmd-2", "cmd-3", "cmd-4", "cmd-5", "cmd-6", "cmd-7", "cmd-8", "cmd-9"].into_iter().enumerate() {
         keys.push(KeyBinding::new(key, SelectTerminal { index: i }, None));
@@ -245,6 +250,9 @@ pub fn set_menus(cx: &mut App) {
         detail_item("Branch", "branch", list.show_branch),
         detail_item("Running program", "program", list.show_program),
     ];
+    let layout_item =
+        |name: &str, value: &str, layout: ListLayout| MenuItem::action(name.to_string(), SetListLayout { layout: value.into() }).checked(list.layout == layout);
+    let layouts = vec![layout_item("List on the left", "list", ListLayout::List), layout_item("Tabs on top", "tabs", ListLayout::Tabs)];
     let view = vec![
         MenuItem::action("Files", ToggleFiles),
         MenuItem::action("Git status", ToggleGit),
@@ -259,6 +267,7 @@ pub fn set_menus(cx: &mut App) {
         MenuItem::action("Default text size", FontReset),
         MenuItem::separator(),
         MenuItem::submenu(Menu::new("Theme").items(themes)),
+        MenuItem::submenu(Menu::new("Show terminals as").items(layouts)),
         MenuItem::submenu(Menu::new("Terminal list shows").items(details)),
     ];
     cx.set_menus([
@@ -276,6 +285,7 @@ pub fn set_menus(cx: &mut App) {
         Menu::new("File").items([
             MenuItem::action("New terminal", NewTerminal),
             MenuItem::action("New terminal in folder…", NewTerminalInFolder),
+            MenuItem::action("New project…", NewProject),
             MenuItem::separator(),
             MenuItem::action("New window", NewWindow),
             MenuItem::action("Open folder…", OpenFolder),
@@ -308,16 +318,18 @@ pub fn register_global_actions(cx: &mut App) {
     cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
     cx.on_action(|_: &NewWindow, cx| open_welcome(cx));
     cx.on_action(|_: &OpenFolder, cx| open_folder(None, cx));
+    // A workspace window adds the project to itself; anywhere else it opens in a new window.
+    cx.on_action(|_: &NewProject, cx| open_folder(None, cx));
     cx.on_action(|a: &OpenRecent, cx| open_workspace(&a.id, None, cx));
     cx.on_action(|_: &OpenSettings, cx| open_settings(cx));
     cx.on_action(|a: &SetTheme, cx| set_theme(&a.theme, cx));
     cx.on_action(|a: &ToggleListDetail, cx| toggle_list_detail(&a.detail, cx));
+    cx.on_action(|a: &SetListLayout, cx| set_list_layout(&a.layout, cx));
 }
 
-/// Open settings.json in the frontmost workspace's editor (any workspace's if a welcome window
-/// is in front), or in the system's app for it when no workspace is open.
+/// Show the Settings page in the frontmost workspace (any workspace's if a welcome window is in
+/// front), or open settings.json in the system's app for it when no workspace is open.
 pub fn open_settings(cx: &mut App) {
-    let path = settings::ensure_file(cx);
     let views = cx.global::<AppState>().views.clone();
     let active = cx.active_window();
     let target = views.iter().find(|(h, _)| Some(*h) == active).or(views.first()).and_then(|(h, v)| v.upgrade().map(|v| (*h, v)));
@@ -326,10 +338,13 @@ pub fn open_settings(cx: &mut App) {
         Some((handle, view)) => cx.defer(move |cx| {
             let _ = handle.update(cx, |_, window, cx| {
                 window.activate_window();
-                view.update(cx, |v, cx| v.open_path(path, None, window, cx));
+                view.update(cx, |v, cx| v.open_settings_page(window, cx));
             });
         }),
-        None => cx.open_with_system(&path),
+        None => {
+            let path = settings::ensure_file(cx);
+            cx.open_with_system(&path)
+        }
     }
 }
 
@@ -352,4 +367,9 @@ pub fn toggle_list_detail(detail: &str, cx: &mut App) {
             _ => {}
         }
     });
+}
+
+pub fn set_list_layout(name: &str, cx: &mut App) {
+    let layout = if name == "tabs" { ListLayout::Tabs } else { ListLayout::List };
+    settings::update(cx, |f| f.terminal_list.layout = layout);
 }
