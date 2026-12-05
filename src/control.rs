@@ -160,7 +160,8 @@ fn handle(req: &Value, testing: bool, cx: &mut App) -> Value {
     }
 }
 
-/// A real click (`mouse`: x, y, button "left"/"right", kind "click"/"move"/"scroll" with `lines`/"drag" to `to_x`, `to_y`/"file_drop" of `paths`) or key press
+/// A real click (`mouse`: x, y, button "left"/"right", kind "click"/"move"/"scroll" with `lines`/"drag" to `to_x`, `to_y`
+/// (with `hold`, not let go until a "release" at x, y)/"file_drop" of `paths`) or key press
 /// (`key`: "down", "enter", "escape"…, with `char` for the text a key types and `mods` such as
 /// "cmd-shift"), in logical window pixels.
 fn send_input(req: &Value, window: &mut Window, cx: &mut App) -> Value {
@@ -191,7 +192,14 @@ fn send_input(req: &Value, window: &mut Window, cx: &mut App) -> Value {
             let p = position + (to - position) * (i as f32 / 8.);
             window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position: p, pressed_button: Some(button), modifiers }), cx);
         }
-        window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent { button, position: to, modifiers, click_count: 1 }), cx);
+        // With `hold`, the button stays down (a screenshot then shows the drag) until a "release".
+        if req["hold"] != true {
+            window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent { button, position: to, modifiers, click_count: 1 }), cx);
+        }
+        return json!({"ok": true});
+    }
+    if req["kind"] == "release" {
+        window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent { button, position, modifiers, click_count: 1 }), cx);
         return json!({"ok": true});
     }
     if req["kind"] == "file_drop" {

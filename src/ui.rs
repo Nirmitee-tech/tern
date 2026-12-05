@@ -106,3 +106,35 @@ pub fn splitter(id: &'static str) -> Stateful<Div> {
         .group(id)
         .child(div().w(px(1.)).h_full().bg(c(theme::LINE)).group_hover(id, |s| s.bg(theme::ca(theme::AMBER, 0.5))))
 }
+
+/// What follows the pointer while a row is dragged: a label just below and to the right of the
+/// pointer, so it does not cover the mark showing where the row would go.
+pub struct DragLabel {
+    text: String,
+    /// Where the pointer is in the view (GPUI draws it where the row was grabbed).
+    at: Point<Pixels>,
+}
+
+impl DragLabel {
+    /// `at`: where the row was grabbed, as `on_drag` passes it.
+    pub fn new(text: String, at: Point<Pixels>) -> Self {
+        DragLabel { text, at }
+    }
+}
+
+impl Render for DragLabel {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().pl(self.at.x + px(14.)).pt(self.at.y + px(10.)).child(
+            div()
+                .px(px(8.))
+                .py(px(3.))
+                .rounded(px(5.))
+                .bg(c(theme::RAISED))
+                .border_1()
+                .border_color(c(theme::LINE_STRONG))
+                .text_size(px(12.))
+                .text_color(c(theme::TEXT))
+                .child(self.text.clone()),
+        )
+    }
+}

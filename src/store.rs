@@ -43,6 +43,19 @@ pub struct Group {
     pub color: Option<String>,
     #[serde(default)]
     pub collapsed: bool,
+    /// Id of the section the group is filed under in the "tabs" layout's project list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub section: Option<String>,
+}
+
+/// A named heading in the "tabs" layout's project list that holds several projects (groups).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Section {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub collapsed: bool,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -88,6 +101,8 @@ pub struct Workspace {
     pub terminals: Vec<TerminalState>,
     #[serde(default)]
     pub groups: Vec<Group>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sections: Vec<Section>,
     #[serde(default)]
     pub active_terminal_id: Option<String>,
     #[serde(default)]
@@ -126,6 +141,7 @@ impl Workspace {
             active_terminal_id: Some(t.id.clone()),
             terminals: vec![t],
             groups: vec![],
+            sections: vec![],
             open_files: vec![],
             active_file: None,
             layout: Layout::default(),
@@ -171,9 +187,23 @@ impl Workspace {
                 t.group = None;
             }
         }
-        // A group with no terminals left is gone.
+        // A group with no terminals left is gone, and so is a section with no groups left.
         let used: std::collections::HashSet<String> = self.terminals.iter().filter_map(|t| t.group.clone()).collect();
         self.groups.retain(|g| used.contains(&g.id));
+        let mut seen = std::collections::HashSet::new();
+        self.sections.retain(|s| !s.id.is_empty() && seen.insert(s.id.clone()));
+        for g in &mut self.groups {
+            if g.section.as_ref().is_some_and(|s| !self.sections.iter().any(|x| &x.id == s)) {
+                g.section = None;
+            }
+        }
+        let filed: std::collections::HashSet<String> = self.groups.iter().filter_map(|g| g.section.clone()).collect();
+        self.sections.retain(|s| filed.contains(&s.id));
+        for s in &mut self.sections {
+            if s.name.trim().is_empty() {
+                s.name = "Section".into();
+            }
+        }
         if !self.active_terminal_id.as_ref().is_some_and(|id| self.terminals.iter().any(|t| &t.id == id)) {
             self.active_terminal_id = self.terminals.first().map(|t| t.id.clone());
         }
@@ -374,6 +404,23 @@ mod tests {
         assert_eq!(w.groups.len(), 1, "empty and duplicate groups dropped");
         assert_eq!(w.groups[0].color.as_deref(), Some("green"));
         assert_eq!(w.terminals[2].project, PathBuf::from("/q"), "the project stays where the terminal was opened");
+    }
+
+    #[test]
+    fn keeps_sections_and_drops_broken_ones() {
+        let s = parse_state(
+            r#"{"workspaces":[{"id":"w","name":"x","terminals":[
+                {"id":"a","cwd":"/p","group":"g1"},{"id":"b","cwd":"/q","group":"g2"},{"id":"c","cwd":"/r","group":"g3"}],
+              "groups":[{"id":"g1","name":"api","section":"s1"},{"id":"g2","name":"web","section":"gone"},{"id":"g3","name":"blog"}],
+              "sections":[{"id":"s1","name":"Client work","collapsed":true},{"id":"s2","name":"empty"},{"id":"s1","name":"dup"},{"id":"s3","name":" "}]}]}"#,
+        );
+        let w = &s.workspaces[0];
+        assert_eq!(w.groups[0].section.as_deref(), Some("s1"));
+        assert_eq!(w.groups[1].section, None, "unknown section dropped");
+        assert_eq!(w.sections.len(), 1, "empty and duplicate sections dropped");
+        assert_eq!((w.sections[0].name.as_str(), w.sections[0].collapsed), ("Client work", true));
+        let old = parse_state(r#"{"workspaces":[{"id":"w","name":"x","terminals":[{"id":"a","cwd":"/p"}]}]}"#);
+        assert!(old.workspaces[0].sections.is_empty(), "an older file has no sections");
     }
 
     #[test]

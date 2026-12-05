@@ -3,6 +3,7 @@
 
 mod actions;
 mod app;
+mod arrange;
 mod branches;
 mod control;
 mod editor;

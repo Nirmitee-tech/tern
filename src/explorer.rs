@@ -35,24 +35,6 @@ pub enum ExplorerEvent {
 /// A file or folder dragged out of the tree. Dropped on a terminal, it types the path.
 pub struct DraggedPath(pub PathBuf);
 
-/// What follows the pointer while a row is dragged.
-struct DragLabel(String);
-
-impl Render for DragLabel {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .px(px(8.))
-            .py(px(3.))
-            .rounded(px(5.))
-            .bg(c(theme::RAISED))
-            .border_1()
-            .border_color(c(theme::LINE_STRONG))
-            .text_size(px(12.))
-            .text_color(c(theme::TEXT))
-            .child(self.0.clone())
-    }
-}
-
 #[derive(Clone)]
 struct Entry {
     name: String,
@@ -576,7 +558,7 @@ impl Explorer {
                             .when(active, |d| d.bg(c(theme::RAISED)))
                             .when(!active, |d| d.hover(|s| s.bg(c(theme::HOVER))))
                             .on_click(cx.listener(move |this, _, _, cx| this.click(ix, cx)))
-                            .on_drag(DraggedPath(entry.path.clone()), move |_, _, _, cx| cx.new(|_| DragLabel(name.clone())))
+                            .on_drag(DraggedPath(entry.path.clone()), move |_, at, _, cx| cx.new(|_| ui::DragLabel::new(name.clone(), at)))
                             .context_menu(move |menu, _, _| {
                                 let (me2, target2) = (me.clone(), target.clone());
                                 let (me, target) = (me.clone(), target.clone());
@@ -641,7 +623,7 @@ impl Explorer {
                             .px(px(12.))
                             .hover(|s| s.bg(c(theme::HOVER)))
                             .on_click(cx.listener(move |_, _, _, cx| cx.emit(ExplorerEvent::OpenFile(open.clone(), None))))
-                            .on_drag(DraggedPath(drag), move |_, _, _, cx| cx.new(|_| DragLabel(label.clone())))
+                            .on_drag(DraggedPath(drag), move |_, at, _, cx| cx.new(|_| ui::DragLabel::new(label.clone(), at)))
                             .child(div().flex_none().text_color(c(theme::FAINT)).child(ui::icon("icons/file.svg", 13.)))
                             .child(div().flex_none().text_color(c(theme::TEXT)).child(name.clone()))
                             .child(div().flex_1().min_w_0().truncate().text_size(px(11.5)).text_color(c(theme::FAINT)).child(dir.clone()))

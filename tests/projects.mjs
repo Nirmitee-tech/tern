@@ -2,7 +2,7 @@
 // selected project's terminals as tabs on top, ⌘T adding a tab to the project, ⌘1…⌘9 and ⇧⌘[ / ⇧⌘] moving
 // through the project's tabs, a new project (what ⌘N adds after its folder picker), closing a tab, switching
 // back to the list layout, and ⇧⌘N opening a new window. Also that the file browser and Git panel stay on the
-// project a terminal was opened in while its shell moves around with cd.
+// project a terminal was opened in while its shell moves around with cd, and so does the branch its row shows.
 // Build first: cargo build --features test-support   Usage: node tests/projects.mjs [binary]
 // Screenshots go to $TERN_SHOTS (default /tmp).
 import { execFileSync, spawn } from 'node:child_process';
@@ -21,9 +21,11 @@ const app = path.join(work, 'demo-app');
 const blog = path.join(work, 'blog');
 const ud = path.join(work, 'ud');
 for (const d of [path.join(app, 'src'), blog, ud]) fs.mkdirSync(d, { recursive: true });
-for (const repo of [app, blog]) {
+// Two repositories on different branches, each with an empty first commit so it has one.
+for (const [repo, branch] of [[app, 'main'], [blog, 'drafts']]) {
   fs.writeFileSync(path.join(repo, 'README.md'), '# demo\n');
-  execFileSync('git', ['-C', repo, 'init', '-q', '-b', 'main']);
+  execFileSync('git', ['-C', repo, 'init', '-q', '-b', branch]);
+  execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '--allow-empty', '-m', 'start']);
 }
 fs.writeFileSync(path.join(blog, 'post.md'), '# post\n'); // so the Git panel tells the two repositories apart
 const layout = { panel: null, panelWidth: 280, railWidth: 220, editorFraction: 0.5 };
@@ -154,6 +156,7 @@ try {
   await sleep(1500); // the panels refresh once the command has finished
   s = await state();
   check(active(s).cwd === blog && active(s).project === app, `cd into another repository moves the shell, not the project (${active(s).cwd}, ${active(s).project})`);
+  check(active(s).branch === 'main', `the project's row keeps the project's branch, not the folder's (${active(s).branch})`);
   check(JSON.stringify(s.git) === '["README.md"]', `the Git panel stays on the project (${JSON.stringify(s.git)})`);
   await shot('projects-2c-cd-git.png');
   await send({ cmd: 'action', name: 'toggle_files' });

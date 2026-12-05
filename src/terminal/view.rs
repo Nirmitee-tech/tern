@@ -50,9 +50,7 @@ pub enum TerminalEvent {
 pub struct TermInfo {
     pub cwd: PathBuf,
     pub process: Option<String>,
-    /// The repository the shell is in now, and its branch. The project the panels show is
-    /// `TerminalView::root`, which stays put.
-    pub root: Option<PathBuf>,
+    /// The branch of the terminal's project (`TerminalView::root`), which `cd` does not change.
     pub branch: Option<String>,
 }
 
@@ -180,25 +178,7 @@ impl TerminalView {
                 }));
                 view.schedule_check(cx);
                 // Show the project name and branch right away, without waiting for the first prompt.
-                let cwd = view.info.cwd.clone();
-                let project = view.project_dir.clone();
-                let lookup = cx.background_spawn(async move {
-                    let here = git::head(&cwd);
-                    let top = if project == cwd { here.0.clone() } else { git::head(&project).0 };
-                    (here, top)
-                });
-                cx.spawn(async move |this, cx| {
-                    let ((root, branch), top) = lookup.await;
-                    let _ = this.update(cx, |this, cx| {
-                        this.project_root = top;
-                        if this.info.root.is_none() && this.info.branch.is_none() {
-                            this.info.root = root;
-                            this.info.branch = branch;
-                        }
-                        cx.emit(TerminalEvent::Info);
-                    });
-                })
-                .detach();
+                view.lookup_git(view.info.cwd.clone(), false, cx);
             }
             Err(e) => view.error = Some(format!("Could not start a shell: {e}")),
         }
@@ -392,20 +372,22 @@ impl TerminalView {
         false
     }
 
-    /// Reads the repository and branch for `cwd` in the background and updates the terminal's info.
+    /// Reads the project's repository and branch in the background, and updates the terminal's
+    /// info with them and `cwd`. A command may have switched the branch or made the repository.
     fn lookup_git(&mut self, cwd: PathBuf, command_done: bool, cx: &mut Context<Self>) {
         self.checking = true;
         let lookup = cx.background_spawn({
-            let cwd = cwd.clone();
-            async move { git::head(&cwd) }
+            let project = self.project_dir.clone();
+            async move { git::head(&project) }
         });
         cx.spawn(async move |this, cx| {
             let (root, branch) = lookup.await;
             let _ = this.update(cx, |this, cx| {
                 this.checking = false;
-                let info = TermInfo { cwd, process: this.info.process.clone(), root, branch };
-                if info != this.info {
+                let info = TermInfo { cwd, process: this.info.process.clone(), branch };
+                if info != this.info || root != this.project_root {
                     this.info = info;
+                    this.project_root = root;
                     cx.emit(TerminalEvent::Info);
                 }
                 if command_done {

@@ -44,17 +44,23 @@ Details, and how to run the comparison yourself, are under [Memory and CPU](#mem
 ### Terminals
 
 - **Several terminals, each in its own folder.** The list on the left shows each one's project, folder, git branch
-  and running program. The folder and branch follow `cd`; the project stays the one the terminal was opened in.
+  and running program. The folder follows `cd`; the project, and the branch shown, stay the ones the terminal was
+  opened in.
   **Settings** (⌘, or the gear under the list) hides the lines you don't need, down to names only.
 - **A list, or projects and tabs.** By default every terminal is in the list on the left. Choose **Tabs on top**
   (**Settings → Terminal list**, or **View → Show terminals as**) and the list shows your projects instead,
   with the selected project's terminals as tabs above the terminal. ⌘N adds a folder as a project, ⌘T adds a tab
   to the project you're in, in the same folder, and ⌘1 … ⌘9 pick its tabs. Right-click a project (or its **⋯**) to
-  rename or colour it, add a terminal to it, or close its terminals.
+  rename or colour it, add a terminal to it, file it under a section, or close its terminals.
+- **Drag to sort and group.** Drag projects up and down the list, and tabs along the tab bar. Sections are named
+  headings that hold projects ("Move to section → New section…" in a project's menu): drop a project on a section to
+  file it there, next to a project to put it in that project's section, and drag a section to move it with its
+  projects. A tab dropped on another project moves the terminal there, and past the end of the list it becomes a
+  project of its own. With the list layout, drag terminals and groups the same way.
 - **Groups and colours.** "Group this project's terminals" puts all terminals of a git project under one header.
   Every terminal has a menu (its **⋯** or a right-click) to rename it, copy its path, colour it (its whole row is
   tinted), move it to a group or close it.
-- **Workspaces that save themselves.** Terminals, folders, names, groups, open files and layout come back when you
+- **Workspaces that save themselves.** Terminals, folders, names, groups, sections, their order, open files and layout come back when you
   reopen Tern; older workspaces are a click away in **File → Open recent**.
 - **Tab completion and path suggestions.** Tab completes as your shell does. While you type an argument at the
   prompt, a list under it shows the files and folders that match, read from that folder; after `cd`, `pushd` and

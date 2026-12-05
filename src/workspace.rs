@@ -16,6 +16,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::app::{self, *};
+use crate::arrange::{self, Slot};
 use crate::branches::{BranchEvent, BranchPicker};
 use crate::editor::{DISK_CHECK, EditorArea, EditorEvent};
 use crate::explorer::{Explorer, ExplorerEvent};
@@ -24,7 +25,7 @@ use crate::gitpanel::{GitPanel, GitPanelEvent};
 use crate::paths;
 use crate::settings::{self, ListLayout, Settings};
 use crate::settings_page::{SettingsEvent, SettingsPage};
-use crate::store::{Group, Panel, TAB_COLORS, TerminalState, Workspace, new_id};
+use crate::store::{Group, Panel, Section, TAB_COLORS, TerminalState, Workspace, new_id};
 use crate::terminal::view::{TerminalEvent, TerminalView};
 use crate::theme::{self, c};
 use crate::ui;
@@ -41,7 +42,39 @@ enum Rename {
     Workspace(Entity<InputState>),
     Terminal(String, Entity<InputState>),
     Group(String, Entity<InputState>),
+    Section(String, Entity<InputState>),
 }
+
+/// Something dragged in the terminal list or the tab bar.
+#[derive(Clone, Debug, PartialEq)]
+enum Dragged {
+    /// A project (by group id; None: the terminals in no group), or a group's header in the
+    /// "list" layout.
+    Project(Option<String>),
+    Section(String),
+    /// A tab, or a terminal's row in the "list" layout (by terminal id).
+    Term(String),
+}
+
+/// What a dragged item is over: a row of the list on the left, a tab, or the space after the list.
+#[derive(Clone, Debug, PartialEq)]
+enum Target {
+    Project(Option<String>),
+    Section(String),
+    Group(String),
+    Term(String),
+    End,
+}
+
+/// Where a dragged item goes: just before or after what it is over, or into it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Side {
+    Before,
+    After,
+    Into,
+}
+
+type DropAt = Option<(Target, Side)>;
 
 pub struct WorkspaceView {
     ws: Workspace,
@@ -57,6 +90,14 @@ pub struct WorkspaceView {
     git_count: Option<usize>,
     drag: Option<Drag>,
     rename: Option<Rename>,
+    /// The rows of the list on the left as last drawn, and where a dragged item would go there.
+    rail_rows: Vec<Target>,
+    rail_scroll: ScrollHandle,
+    rail_drop: DropAt,
+    /// The same for the tab bar's tabs.
+    tab_rows: Vec<Target>,
+    tab_scroll: ScrollHandle,
+    tab_drop: DropAt,
     started: bool,
     window_active: bool,
     handle: AnyWindowHandle,
@@ -183,6 +224,12 @@ impl WorkspaceView {
             git_count: None,
             drag: None,
             rename: None,
+            rail_rows: vec![],
+            rail_scroll: ScrollHandle::new(),
+            rail_drop: None,
+            tab_rows: vec![],
+            tab_scroll: ScrollHandle::new(),
+            tab_drop: None,
             started: false,
             window_active: true,
             handle: window.window_handle(),
@@ -534,7 +581,7 @@ impl WorkspaceView {
 
     fn create_group(&mut self, name: String) -> String {
         let used: Vec<Option<String>> = self.ws.groups.iter().map(|g| g.color.clone()).collect();
-        let group = Group { id: new_id(), name, color: Some(theme::next_group_color(&used)), collapsed: false };
+        let group = Group { id: new_id(), name, color: Some(theme::next_group_color(&used)), collapsed: false, section: None };
         let id = group.id.clone();
         self.ws.groups.push(group);
         id
@@ -578,28 +625,34 @@ impl WorkspaceView {
         cx.notify();
     }
 
-    /// Keep each group's terminals together, in their order, where the group first appears.
+    /// Keep each section's projects together, and each project's terminals, where each first
+    /// appears (see `arrange::tidy`).
     fn reorder(&mut self, cx: &App) {
+        let slots: Vec<Slot> = self
+            .terminals
+            .iter()
+            .map(|t| {
+                let group = t.read(cx).state.group.clone();
+                Slot { section: self.section_of(&group), group }
+            })
+            .collect();
+        let order = arrange::tidy(&slots, self.tabs_layout(cx));
+        self.apply_order(order);
+    }
+
+    /// Put the terminals in `order` (their current positions); the active one stays active.
+    fn apply_order(&mut self, order: Vec<usize>) {
         let active = self.active.and_then(|i| self.terminals.get(i).cloned());
-        let groups: Vec<Option<String>> = self.terminals.iter().map(|t| t.read(cx).state.group.clone()).collect();
-        let mut seen = HashSet::new();
-        let mut order = Vec::with_capacity(self.terminals.len());
-        for (i, g) in groups.iter().enumerate() {
-            match g {
-                Some(g) if seen.insert(g.clone()) => {
-                    order.extend((0..groups.len()).filter(|&j| groups[j].as_ref() == Some(g)));
-                }
-                Some(_) => {}
-                None => order.push(i),
-            }
-        }
         self.terminals = order.into_iter().map(|i| self.terminals[i].clone()).collect();
         self.active = active.and_then(|a| self.terminals.iter().position(|t| *t == a));
     }
 
+    /// Drop groups with no terminals left, then sections with no groups left.
     fn prune_groups(&mut self, cx: &App) {
         let used: HashSet<String> = self.terminals.iter().filter_map(|t| t.read(cx).state.group.clone()).collect();
         self.ws.groups.retain(|g| used.contains(&g.id));
+        let filed: HashSet<String> = self.ws.groups.iter().filter_map(|g| g.section.clone()).collect();
+        self.ws.sections.retain(|s| filed.contains(&s.id));
     }
 
     fn group_members(&self, gid: &str, cx: &App) -> Vec<Entity<TerminalView>> {
@@ -773,6 +826,220 @@ impl WorkspaceView {
         }
     }
 
+    // ---------- sections: headings that hold projects in the "tabs" layout's list ----------
+
+    /// The section a project is filed under.
+    fn section_of(&self, project: &Option<String>) -> Option<String> {
+        let group = project.as_ref().and_then(|g| self.ws.groups.iter().find(|x| &x.id == g));
+        group.and_then(|g| g.section.clone())
+    }
+
+    /// Sections in list order.
+    fn sections(&self, cx: &App) -> Vec<Section> {
+        let mut ids: Vec<String> = vec![];
+        for p in self.projects(cx) {
+            if let Some(s) = self.section_of(&p).filter(|s| !ids.contains(s)) {
+                ids.push(s);
+            }
+        }
+        ids.iter().filter_map(|id| self.ws.sections.iter().find(|s| &s.id == id).cloned()).collect()
+    }
+
+    /// Positions of the terminals of every project in a section.
+    fn section_members(&self, sid: &str, cx: &App) -> Vec<usize> {
+        (0..self.terminals.len()).filter(|&i| self.section_of(&self.terminals[i].read(cx).state.group).as_deref() == Some(sid)).collect()
+    }
+
+    /// A section holds groups: the terminals in no group become one first. Returns the group.
+    fn as_group(&mut self, project: Option<String>, cx: &mut Context<Self>) -> String {
+        project.unwrap_or_else(|| self.adopt_loose(cx))
+    }
+
+    /// File a project under a section, or under none. Returns the project as it is now.
+    fn file_project(&mut self, project: Option<String>, sid: Option<String>, cx: &mut Context<Self>) -> Option<String> {
+        if sid.is_none() && project.is_none() {
+            return None;
+        }
+        let gid = self.as_group(project, cx);
+        if let Some(g) = self.ws.groups.iter_mut().find(|g| g.id == gid) {
+            g.section = sid;
+        }
+        Some(gid)
+    }
+
+    /// Start a section with this project in it, and let you name it.
+    fn move_to_new_section(&mut self, project: Option<String>, cx: &mut Context<Self>) {
+        let gid = self.as_group(project, cx);
+        let sid = new_id();
+        self.ws.sections.push(Section { id: sid.clone(), name: "New section".into(), collapsed: false });
+        self.file_project(Some(gid), Some(sid.clone()), cx);
+        self.after_group_change(cx);
+        self.later(cx, move |this, window, cx| this.start_rename_section(&sid, window, cx));
+    }
+
+    /// File a project under a section, at its end; or under none, just after the section it leaves.
+    fn move_to_section(&mut self, project: Option<String>, sid: Option<String>, cx: &mut Context<Self>) {
+        let old = self.section_of(&project);
+        let project = self.file_project(project, sid.clone(), cx);
+        let moving = self.project_members(&project, cx);
+        let anchor = sid.or(old).and_then(|s| self.section_members(&s, cx).into_iter().filter(|i| !moving.contains(i)).last());
+        if let Some(a) = anchor {
+            self.apply_order(arrange::move_to(self.terminals.len(), &moving, Some((a, true))));
+        }
+        self.after_group_change(cx);
+    }
+
+    /// Remove the section; its projects stay where they are.
+    fn remove_section(&mut self, sid: &str, cx: &mut Context<Self>) {
+        for g in self.ws.groups.iter_mut().filter(|g| g.section.as_deref() == Some(sid)) {
+            g.section = None;
+        }
+        self.after_group_change(cx);
+    }
+
+    fn toggle_section(&mut self, sid: &str, cx: &mut Context<Self>) {
+        if let Some(s) = self.ws.sections.iter_mut().find(|s| s.id == sid) {
+            s.collapsed = !s.collapsed;
+        }
+        self.save(cx);
+        cx.notify();
+    }
+
+    fn start_rename_section(&mut self, sid: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(name) = self.ws.sections.iter().find(|s| s.id == sid).map(|s| s.name.clone()) else { return };
+        let input = self.rename_input(name, window, cx);
+        self.rename = Some(Rename::Section(sid.to_string(), input));
+        cx.notify();
+    }
+
+    // ---------- dragging in the terminal list and the tab bar ----------
+
+    /// Whether `dragged` can be dropped on `target`, and where: `frac` is how far down the row
+    /// (or across the tab) the pointer is.
+    fn drop_side(&self, dragged: &Dragged, target: &Target, frac: f32, cx: &App) -> Option<Side> {
+        let half = if frac < 0.5 { Side::Before } else { Side::After };
+        let group_of = |id: &str| self.term_ix(id, cx).and_then(|i| self.terminals[i].read(cx).state.group.clone());
+        match (dragged, target) {
+            (_, Target::End) => Some(Side::After),
+            // A project next to another (joining its section) or into a section.
+            (Dragged::Project(p), Target::Project(q)) => (p != q).then_some(half),
+            (Dragged::Project(_), Target::Section(_)) => Some(Side::Into),
+            // In the "list" layout: a group next to another group, or between terminals in no group.
+            (Dragged::Project(p), Target::Group(h)) => (p.as_ref() != Some(h)).then_some(half),
+            (Dragged::Project(_), Target::Term(t)) => group_of(t).is_none().then_some(half),
+            // A section next to another, or next to a project in no section.
+            (Dragged::Section(s), Target::Section(t)) => (s != t).then_some(half),
+            (Dragged::Section(_), Target::Project(q)) => self.section_of(q).is_none().then_some(half),
+            // A terminal next to another (joining its group), or into a project or group.
+            (Dragged::Term(id), Target::Term(t)) => (id != t).then_some(half),
+            (Dragged::Term(id), Target::Project(q)) => (group_of(id) != *q).then_some(Side::Into),
+            (Dragged::Term(id), Target::Group(h)) => (group_of(id).as_ref() != Some(h)).then_some(Side::Into),
+            _ => None,
+        }
+    }
+
+    /// Where the dragged item would go in the list on the left (`rail`) or among the tabs, with
+    /// the pointer where `e` says. Past the list's last row is `Target::End`; on the gap between
+    /// two rows the last answer stays.
+    fn drop_at(&self, rail: bool, e: &DragMoveEvent<Dragged>, cx: &App) -> DropAt {
+        let (rows, scroll, kept, across) =
+            if rail { (&self.rail_rows, &self.rail_scroll, &self.rail_drop, false) } else { (&self.tab_rows, &self.tab_scroll, &self.tab_drop, true) };
+        let (dragged, pos) = (e.drag(cx), e.event.position);
+        if !e.bounds.contains(&pos) {
+            return None;
+        }
+        let off = scroll.offset();
+        let along = |p: Point<Pixels>| f32::from(if across { p.x } else { p.y });
+        let mut last_end = f32::MIN;
+        for (i, target) in rows.iter().enumerate() {
+            let Some(b) = scroll.bounds_for_item(i) else { continue };
+            let (start, size) = (along(b.origin + off), f32::from(if across { b.size.width } else { b.size.height }));
+            let at = along(pos);
+            if at >= start && at < start + size {
+                return self.drop_side(dragged, target, (at - start) / size.max(1.), cx).map(|side| (target.clone(), side));
+            }
+            last_end = last_end.max(start + size);
+        }
+        if rail && along(pos) >= last_end {
+            return self.drop_side(dragged, &Target::End, 1., cx).map(|side| (Target::End, side));
+        }
+        kept.clone()
+    }
+
+    /// The pointer moved while dragging: update the mark in the list on the left or the tab bar.
+    fn drag_over(&mut self, rail: bool, e: &DragMoveEvent<Dragged>, cx: &mut Context<Self>) {
+        let at = self.drop_at(rail, e, cx);
+        let shown = if rail { &mut self.rail_drop } else { &mut self.tab_drop };
+        if at != *shown {
+            *shown = at;
+            cx.notify();
+        }
+    }
+
+    /// Drop a dragged project, section or terminal where `at` says.
+    fn drop_dragged(&mut self, dragged: Dragged, at: DropAt, cx: &mut Context<Self>) {
+        let Some((target, side)) = at else { return };
+        self.reorder(cx); // the positions below assume a tidy list
+        let tabs = self.tabs_layout(cx);
+        let moving: Vec<usize> = match dragged {
+            Dragged::Project(p) => {
+                // A project joins the section of what it is put next to.
+                let sid = match &target {
+                    Target::Project(q) => self.section_of(q),
+                    Target::Section(s) => Some(s.clone()),
+                    Target::Group(h) => self.section_of(&Some(h.clone())),
+                    Target::Term(_) | Target::End => None,
+                };
+                let p = if self.section_of(&p) == sid { p } else { self.file_project(p, sid, cx) };
+                self.project_members(&p, cx)
+            }
+            Dragged::Section(sid) => self.section_members(&sid, cx),
+            Dragged::Term(id) => {
+                let Some(ix) = self.term_ix(&id, cx) else { return };
+                let current = self.terminals[ix].read(cx).state.group.clone();
+                let group = match &target {
+                    Target::Term(t) => self.term_ix(t, cx).and_then(|i| self.terminals[i].read(cx).state.group.clone()),
+                    Target::Project(q) => q.clone(),
+                    Target::Group(h) => Some(h.clone()),
+                    Target::Section(_) => current.clone(),
+                    // Past the end of the "tabs" layout's list it becomes a project of its own.
+                    Target::End if tabs => {
+                        if current.is_some() && self.project_members(&current, cx).len() == 1 {
+                            self.file_project(current.clone(), None, cx)
+                        } else {
+                            Some(self.create_group(paths::file_name(&self.terminals[ix].read(cx).root())))
+                        }
+                    }
+                    Target::End => None,
+                };
+                if group != current {
+                    self.terminals[ix].update(cx, |t, _| t.state.group = group.clone());
+                    if self.active == Some(ix) {
+                        self.recent_tab.insert(group, id);
+                    }
+                }
+                vec![ix]
+            }
+        };
+        // Next to what the target shows: its first terminal, or its last.
+        let span: Vec<usize> = match &target {
+            Target::Project(q) => self.project_members(q, cx),
+            Target::Section(s) => self.section_members(s, cx),
+            Target::Group(h) => self.project_members(&Some(h.clone()), cx),
+            Target::Term(t) => self.term_ix(t, cx).into_iter().collect(),
+            Target::End => vec![],
+        };
+        let span: Vec<usize> = span.into_iter().filter(|i| !moving.contains(i)).collect();
+        let to = match side {
+            Side::Before => span.first().map(|&i| (i, false)),
+            Side::After | Side::Into => span.last().map(|&i| (i, true)),
+        };
+        if to.is_some() || target == Target::End {
+            self.apply_order(arrange::move_to(self.terminals.len(), &moving, to));
+        }
+        self.after_group_change(cx);
+    }
+
     // ---------- actions ----------
 
     fn on_new_project(&mut self, _: &NewProject, _: &mut Window, cx: &mut Context<Self>) {
@@ -938,17 +1205,50 @@ impl WorkspaceView {
             "projects": self.projects(cx).iter().map(|p| serde_json::json!({
                 "group": p, "name": self.project_name(p, cx), "count": self.project_members(p, cx).len(),
                 "active": self.active.is_some() && self.active_group(cx) == *p,
+                "section": self.section_of(p).and_then(|s| self.ws.sections.iter().find(|x| x.id == s)).map(|s| s.name.clone()),
             })).collect::<Vec<_>>(),
+            "sections": self.sections(cx).iter().map(|s| serde_json::json!({"id": s.id, "name": s.name, "collapsed": s.collapsed})).collect::<Vec<_>>(),
+            // Rows of the list on the left and the tab bar's tabs where they were last drawn, for drags.
+            "rail": self.test_rects(&self.rail_rows, &self.rail_scroll, cx),
+            "tabRects": self.test_rects(&self.tab_rows, &self.tab_scroll, cx),
             "tabBar": if self.tabs_layout(cx) && self.active.is_some() {
                 self.project_members(&self.active_group(cx), cx).iter().map(|&i| self.terminals[i].read(cx).tab_name()).collect::<Vec<_>>()
             } else { vec![] },
-            "renaming": match &self.rename { Some(Rename::Terminal(..)) => "terminal", Some(Rename::Group(..)) => "group", Some(Rename::Workspace(..)) => "workspace", None => "" },
+            "renaming": match &self.rename {
+                Some(Rename::Terminal(..)) => "terminal",
+                Some(Rename::Group(..)) => "group",
+                Some(Rename::Section(..)) => "section",
+                Some(Rename::Workspace(..)) => "workspace",
+                None => "",
+            },
             "panel": self.ws.layout.panel, "gitCount": self.git_count,
             "files": self.explorer.read(cx).row_names(), "git": self.git.read(cx).file_names(),
             "gitRows": self.git.read(cx).test_rows(), "gitInfo": self.git.read(cx).test_info(cx), "branch": self.branch.read(cx).test_state(),
             "tabs": ed.tab_names(), "activeText": ed.active_text(cx), "activeDirty": ed.active_dirty(), "activePatch": ed.active_patch(),
             "settingsPage": if self.settings_open { self.settings_page.as_ref().map(|p| p.read(cx).section().key()) } else { None },
         })
+    }
+
+    /// Each row's kind, name and bounds in the window (for tests that drag rows about).
+    fn test_rects(&self, rows: &[Target], scroll: &ScrollHandle, cx: &App) -> serde_json::Value {
+        let off = scroll.offset();
+        let rects: Vec<serde_json::Value> = rows
+            .iter()
+            .enumerate()
+            .filter_map(|(i, t)| {
+                let b = scroll.bounds_for_item(i)?;
+                let (kind, name) = match t {
+                    Target::Project(p) => ("project", self.project_name(p, cx)),
+                    Target::Section(s) => ("section", self.ws.sections.iter().find(|x| &x.id == s).map(|x| x.name.clone()).unwrap_or_default()),
+                    Target::Group(g) => ("group", self.ws.groups.iter().find(|x| &x.id == g).map(|x| x.name.clone()).unwrap_or_default()),
+                    Target::Term(id) => ("term", self.term_ix(id, cx).map(|i| self.terminals[i].read(cx).tab_name()).unwrap_or_default()),
+                    Target::End => ("end", String::new()),
+                };
+                let o = b.origin + off;
+                Some(serde_json::json!({"kind": kind, "name": name, "x": f32::from(o.x), "y": f32::from(o.y), "w": f32::from(b.size.width), "h": f32::from(b.size.height)}))
+            })
+            .collect();
+        serde_json::Value::Array(rects)
     }
 
     pub fn test_command(&mut self, req: &serde_json::Value, window: &mut Window, cx: &mut Context<Self>) -> serde_json::Value {
@@ -993,15 +1293,31 @@ impl WorkspaceView {
                         Some(p) => self.add_project(PathBuf::from(p), cx),
                         None => return serde_json::json!({"error": "path missing"}),
                     },
-                    op @ ("select" | "rename" | "color" | "new_terminal") => {
-                        // As the project's row and its menu do.
+                    op @ ("select" | "rename" | "color" | "new_terminal" | "new_section" | "to_section") => {
+                        // As the project's row and its menu do. "to_section" takes a section's place in
+                        // the list as value, or null for none.
                         let ix = req["index"].as_u64().unwrap_or(0) as usize;
                         let Some(p) = self.projects(cx).get(ix).cloned() else { return serde_json::json!({"error": "no such project"}) };
                         match op {
                             "select" => self.select_project(p, window, cx),
                             "rename" => self.rename_project(p, cx),
                             "color" => self.color_project(p, req["value"].as_str().map(String::from), cx),
+                            "new_section" => self.move_to_new_section(p, cx),
+                            "to_section" => {
+                                let sid = req["value"].as_u64().and_then(|n| self.sections(cx).get(n as usize).map(|s| s.id.clone()));
+                                self.move_to_section(p, sid, cx);
+                            }
                             _ => self.new_terminal_in_project(p, cx),
+                        }
+                    }
+                    op @ ("toggle_section" | "rename_section" | "remove_section") => {
+                        // As a section's header and its menu do, by its place in the list.
+                        let ix = req["section"].as_u64().unwrap_or(0) as usize;
+                        let Some(sid) = self.sections(cx).get(ix).map(|s| s.id.clone()) else { return serde_json::json!({"error": "no such section"}) };
+                        match op {
+                            "toggle_section" => self.toggle_section(&sid, cx),
+                            "rename_section" => self.start_rename_section(&sid, window, cx),
+                            _ => self.remove_section(&sid, cx),
                         }
                     }
                     _ => return serde_json::json!({"error": "unknown project op"}),
@@ -1203,6 +1519,14 @@ impl WorkspaceView {
                     }
                 }
             }
+            Rename::Section(sid, input) => {
+                let name = input.read(cx).value().trim().to_string();
+                if let Some(s) = self.ws.sections.iter_mut().find(|s| s.id == sid) {
+                    if !name.is_empty() {
+                        s.name = name;
+                    }
+                }
+            }
             Rename::Terminal(id, input) => {
                 let name = input.read(cx).value().trim().to_string();
                 if let Some(term) = self.terminals.iter().find(|t| t.read(cx).state.id == id).cloned() {
@@ -1346,12 +1670,9 @@ impl WorkspaceView {
 
     fn render_rail(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let tabs = self.tabs_layout(cx);
-        let rows: Vec<AnyElement> = if tabs {
-            let active = self.active.map(|_| self.active_group(cx));
-            self.projects(cx).into_iter().map(|p| self.project_item(&p, active.as_ref() == Some(&p), cx)).collect()
-        } else {
-            self.list_rows(cx)
-        };
+        let (targets, rows): (Vec<Target>, Vec<AnyElement>) = if tabs { self.project_rows(cx) } else { self.list_rows(cx) }.into_iter().unzip();
+        self.rail_rows = targets;
+        let end_mark = matches!(self.rail_drop, Some((Target::End, _)));
         let new_button = div()
             .id(if tabs { "new-project" } else { "new-term" })
             .flex_1()
@@ -1380,7 +1701,23 @@ impl WorkspaceView {
             .flex()
             .flex_col()
             .bg(c(theme::RAIL))
-            .child(div().id("rail-list").flex_1().min_h_0().overflow_y_scroll().p(px(6.)).children(rows))
+            .child(
+                div()
+                    .id("rail-list")
+                    .track_scroll(&self.rail_scroll)
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .p(px(6.))
+                    .children(rows)
+                    // Past the last row: a dragged project or section goes to the end of the list.
+                    .when(end_mark, |d| d.child(div().h(px(2.)).mx(px(4.)).mt(px(2.)).rounded(px(1.)).bg(c(theme::AMBER))))
+                    .on_drag_move(cx.listener(|this, e: &DragMoveEvent<Dragged>, _, cx| this.drag_over(true, e, cx)))
+                    .on_drop(cx.listener(|this, dragged: &Dragged, _, cx| {
+                        let at = this.rail_drop.take();
+                        this.drop_dragged(dragged.clone(), at, cx);
+                    })),
+            )
             .child(
                 div()
                     .flex()
@@ -1407,9 +1744,9 @@ impl WorkspaceView {
 
     /// The "list" layout's rows: terminals in order; a group's header comes where its first terminal
     /// is, its members under it.
-    fn list_rows(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn list_rows(&mut self, cx: &mut Context<Self>) -> Vec<(Target, AnyElement)> {
         let mut seen = HashSet::new();
-        let mut rows: Vec<AnyElement> = vec![];
+        let mut rows: Vec<(Target, AnyElement)> = vec![];
         for ix in 0..self.terminals.len() {
             let gid = self.terminals[ix].read(cx).state.group.clone();
             match gid.and_then(|g| self.ws.groups.iter().find(|x| x.id == g).cloned()) {
@@ -1420,28 +1757,118 @@ impl WorkspaceView {
                     let members: Vec<usize> =
                         (0..self.terminals.len()).filter(|&j| self.terminals[j].read(cx).state.group.as_deref() == Some(&group.id)).collect();
                     let has_active = self.active.is_some_and(|a| members.contains(&a));
-                    rows.push(self.group_header(&group, members.len(), has_active, cx));
+                    rows.push((Target::Group(group.id.clone()), self.group_header(&group, members.len(), has_active, cx)));
                     if !group.collapsed {
                         for j in members {
-                            rows.push(self.term_item(j, Some(&group), cx));
+                            rows.push((Target::Term(self.terminals[j].read(cx).state.id.clone()), self.term_item(j, Some(&group), cx)));
                         }
                     }
                 }
-                None => rows.push(self.term_item(ix, None, cx)),
+                None => rows.push((Target::Term(self.terminals[ix].read(cx).state.id.clone()), self.term_item(ix, None, cx))),
             }
         }
         rows
     }
 
+    /// The "tabs" layout's rows: projects in order; a section's header comes where its first
+    /// project is, its projects under it.
+    fn project_rows(&mut self, cx: &mut Context<Self>) -> Vec<(Target, AnyElement)> {
+        let active = self.active.map(|_| self.active_group(cx));
+        let projects = self.projects(cx);
+        let mut seen = HashSet::new();
+        let mut rows: Vec<(Target, AnyElement)> = vec![];
+        for p in &projects {
+            match self.section_of(p).and_then(|s| self.ws.sections.iter().find(|x| x.id == s).cloned()) {
+                Some(section) => {
+                    if !seen.insert(section.id.clone()) {
+                        continue;
+                    }
+                    let members: Vec<&Option<String>> = projects.iter().filter(|q| self.section_of(q).as_deref() == Some(&section.id)).collect();
+                    let has_active = active.as_ref().is_some_and(|a| members.contains(&a));
+                    rows.push((Target::Section(section.id.clone()), self.section_header(&section, members.len(), has_active, cx)));
+                    if !section.collapsed {
+                        for q in members {
+                            rows.push((Target::Project(q.clone()), self.project_item(q, active.as_ref() == Some(q), true, cx)));
+                        }
+                    }
+                }
+                None => rows.push((Target::Project(p.clone()), self.project_item(p, active.as_ref() == Some(p), false, cx))),
+            }
+        }
+        rows
+    }
+
+    /// A section's heading in the "tabs" layout's list. A click shows or hides its projects.
+    fn section_header(&self, section: &Section, count: usize, has_active: bool, cx: &mut Context<Self>) -> AnyElement {
+        let weak = cx.entity().downgrade();
+        let sid = section.id.clone();
+        let renaming = matches!(&self.rename, Some(Rename::Section(rid, _)) if *rid == sid);
+        let name: AnyElement = match &self.rename {
+            Some(Rename::Section(rid, input)) if *rid == sid => Input::new(input).small().into_any_element(),
+            _ => div().truncate().child(section.name.clone()).into_any_element(),
+        };
+        let (click_sid, menu_sid, more_sid, label) = (sid.clone(), sid.clone(), sid.clone(), section.name.clone());
+        let more_weak = weak.clone();
+        let header = div()
+            .id(SharedString::from(format!("section-{sid}")))
+            .relative()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .h(px(26.))
+            .mt(px(6.))
+            .mb(px(2.))
+            .pl(px(6.))
+            .pr(px(32.))
+            .rounded(px(6.))
+            .text_size(px(11.5))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(c(theme::MUTED))
+            .hover(|s| s.bg(c(theme::HOVER)).text_color(c(theme::TEXT_SOFT)))
+            // A hidden section holding the active project shows where you are.
+            .when(has_active && section.collapsed, |d| {
+                d.bg(c(theme::RAISED))
+                    .text_color(c(theme::TEXT))
+                    .child(div().absolute().left_0().top(px(6.)).bottom(px(6.)).w(px(3.)).rounded(px(2.)).bg(c(theme::AMBER)))
+            })
+            .tooltip(ui::tooltip(if section.collapsed { "Show this section's projects" } else { "Hide this section's projects" }))
+            .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
+                if e.click_count() >= 2 {
+                    this.start_rename_section(&click_sid, window, cx);
+                } else {
+                    this.toggle_section(&click_sid, cx);
+                }
+            }))
+            .when(!renaming, |d| d.on_drag(Dragged::Section(sid.clone()), move |_, at, _, cx| cx.new(|_| ui::DragLabel::new(label.clone(), at))))
+            .child(div().text_color(c(theme::FAINT)).child(ui::icon(if section.collapsed { "icons/chevron-right.svg" } else { "icons/chevron-down.svg" }, 12.)))
+            .child(div().flex_1().min_w_0().child(name))
+            .child(div().flex_none().font_weight(FontWeight::NORMAL).text_color(c(theme::FAINT)).child(count.to_string()));
+        drop_mark(header, mark(&self.rail_drop, &Target::Section(sid.clone())), false)
+            .child(
+                div().absolute().top(px(2.)).right(px(5.)).child(
+                    Button::new(SharedString::from(format!("section-more-{sid}")))
+                        .icon(IconName::Ellipsis)
+                        .ghost()
+                        .xsmall()
+                        .tooltip("More")
+                        .dropdown_menu(move |m, w, cx| section_menu(more_weak.clone(), more_sid.clone(), m, w, cx)),
+                ),
+            )
+            .context_menu(move |m, w, cx| section_menu(weak.clone(), menu_sid.clone(), m, w, cx))
+            .into_any_element()
+    }
+
     /// A project in the "tabs" layout's list: its name, how many terminals it has, and the folder,
-    /// branch and running programs of the terminal it shows.
-    fn project_item(&self, project: &Option<String>, active: bool, cx: &mut Context<Self>) -> AnyElement {
+    /// branch and running programs of the terminal it shows. Under a section it is indented.
+    fn project_item(&self, project: &Option<String>, active: bool, in_section: bool, cx: &mut Context<Self>) -> AnyElement {
         let home = paths::home();
         let list = cx.global::<Settings>().file.terminal_list.clone();
         let members = self.project_members(project, cx);
         let Some(shown) = self.project_tab(project, cx).map(|i| self.terminals[i].read(cx)) else { return div().into_any_element() };
         let group = project.as_ref().and_then(|g| self.ws.groups.iter().find(|x| &x.id == g)).cloned();
         let key = project.clone().unwrap_or_else(|| "none".into());
+        let renaming = matches!((&self.rename, &group), (Some(Rename::Group(rid, _)), Some(g)) if *rid == g.id);
+        let label = self.project_name(project, cx);
         let name: AnyElement = match (&self.rename, &group) {
             (Some(Rename::Group(rid, input)), Some(g)) if *rid == g.id => Input::new(input).small().into_any_element(),
             _ => div()
@@ -1490,10 +1917,14 @@ impl WorkspaceView {
             .pr(px(36.))
             .mb(px(2.))
             .rounded(px(7.))
+            .when(in_section, |d| {
+                d.ml(px(12.)).child(div().absolute().left(px(-7.)).top(px(2.)).bottom(px(2.)).w(px(2.)).rounded(px(1.)).bg(c(theme::LINE_STRONG)))
+            })
             .when(active, |d| {
                 d.bg(c(theme::RAISED)).child(div().absolute().left_0().top(px(bar)).bottom(px(bar)).w(px(3.)).rounded(px(2.)).bg(c(theme::AMBER)))
             })
             .when(!active, |d| d.hover(|s| s.bg(c(theme::HOVER))))
+            .when(!renaming, |d| d.on_drag(Dragged::Project(project.clone()), move |_, at, _, cx| cx.new(|_| ui::DragLabel::new(label.clone(), at))))
             .tooltip(ui::tooltip(paths::tildify(&shown.info.cwd, &home)))
             .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| match &click_gid {
                 Some(gid) if e.click_count() >= 2 => this.start_rename_group(gid, window, cx),
@@ -1510,6 +1941,7 @@ impl WorkspaceView {
             )
             .children(folder.map(|f| div().mt(px(1.)).pl(px(18.)).truncate().text_size(px(12.)).text_color(c(theme::MUTED)).child(f)))
             .children(meta.map(|m| m.pl(px(18.))));
+        let item = drop_mark(item, mark(&self.rail_drop, &Target::Project(project.clone())), false);
         let weak = cx.entity().downgrade();
         let (more_weak, more_project) = (weak.clone(), project.clone());
         let menu_project = project.clone();
@@ -1529,8 +1961,9 @@ impl WorkspaceView {
 
     /// The "tabs" layout's row above the terminal: the active project's terminals, and a button for
     /// another one.
-    fn render_tab_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_tab_bar(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let members = if self.active.is_some() { self.project_members(&self.active_group(cx), cx) } else { vec![] };
+        self.tab_rows = members.iter().map(|&ix| Target::Term(self.terminals[ix].read(cx).state.id.clone())).collect();
         let tabs: Vec<AnyElement> = members.iter().enumerate().map(|(n, &ix)| self.tab_item(ix, n, cx)).collect();
         div()
             .flex()
@@ -1538,11 +1971,28 @@ impl WorkspaceView {
             .items_center()
             .gap(px(4.))
             .h(px(38.))
-            .px(px(6.))
+            .px(px(3.))
             .bg(c(theme::RAIL))
             .border_b_1()
             .border_color(c(theme::LINE))
-            .child(div().id("tab-strip").flex().items_center().gap(px(4.)).min_w_0().overflow_x_scroll().children(tabs))
+            .child(
+                div()
+                    .id("tab-strip")
+                    .track_scroll(&self.tab_scroll)
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    // Room for the mark before the first tab or after the last while one is dragged.
+                    .px(px(3.))
+                    .min_w_0()
+                    .overflow_x_scroll()
+                    .children(tabs)
+                    .on_drag_move(cx.listener(|this, e: &DragMoveEvent<Dragged>, _, cx| this.drag_over(false, e, cx)))
+                    .on_drop(cx.listener(|this, dragged: &Dragged, _, cx| {
+                        let at = this.tab_drop.take();
+                        this.drop_dragged(dragged.clone(), at, cx);
+                    })),
+            )
             .child(
                 ui::icon_button("tab-new", "icons/plus.svg", "New terminal in the same folder (⌘T)")
                     .on_click(cx.listener(|this, _, window, cx| this.on_new_terminal(&NewTerminal, window, cx))),
@@ -1579,7 +2029,9 @@ impl WorkspaceView {
             None => (None, c(theme::HOVER), c(theme::RAISED)),
         };
         let menu_id = id.clone();
-        div()
+        let renaming = matches!(&self.rename, Some(Rename::Terminal(rid, _)) if *rid == id);
+        let label = t.tab_name();
+        let tab = div()
             .id(SharedString::from(format!("tab-{id}")))
             .group("tab-item")
             .relative()
@@ -1603,8 +2055,10 @@ impl WorkspaceView {
                     this.activate(ix, window, cx);
                 }
             }))
+            .when(!renaming, |d| d.on_drag(Dragged::Term(id.clone()), move |_, at, _, cx| cx.new(|_| ui::DragLabel::new(label.clone(), at))))
             .child(name)
-            .children(process.map(|p| div().flex_none().text_size(px(11.5)).text_color(c(theme::AMBER)).child(p)))
+            .children(process.map(|p| div().flex_none().text_size(px(11.5)).text_color(c(theme::AMBER)).child(p)));
+        drop_mark(tab, mark(&self.tab_drop, &Target::Term(id.clone())), true)
             .child(
                 div()
                     .id(SharedString::from(format!("tab-close-{id}")))
@@ -1682,7 +2136,9 @@ impl WorkspaceView {
         let menu_id = id.clone();
         let more_id = id.clone();
         let more_weak = weak.clone();
-        div()
+        let renaming = matches!(&self.rename, Some(Rename::Terminal(rid, _)) if *rid == id);
+        let label = t.display_name();
+        let row = div()
             .id(SharedString::from(format!("term-item-{id}")))
             .group("term-item")
             .relative()
@@ -1704,9 +2160,11 @@ impl WorkspaceView {
                     this.activate(ix, window, cx);
                 }
             }))
+            .when(!renaming, |d| d.on_drag(Dragged::Term(id.clone()), move |_, at, _, cx| cx.new(|_| ui::DragLabel::new(label.clone(), at))))
             .child(name)
             .children(folder.map(|f| div().mt(px(1.)).truncate().text_size(px(12.)).text_color(c(theme::MUTED)).child(f)))
-            .children(meta)
+            .children(meta);
+        drop_mark(row, mark(&self.rail_drop, &Target::Term(id.clone())), false)
             .child(
                 div()
                     .id(SharedString::from(format!("term-close-{id}")))
@@ -1754,7 +2212,9 @@ impl WorkspaceView {
         let menu_gid = gid.clone();
         let more_gid = gid.clone();
         let more_weak = weak.clone();
-        div()
+        let renaming = matches!(&self.rename, Some(Rename::Group(rid, _)) if *rid == gid);
+        let label = group.name.clone();
+        let header = div()
             .id(SharedString::from(format!("group-{gid}")))
             .relative()
             .flex()
@@ -1780,10 +2240,12 @@ impl WorkspaceView {
                     this.toggle_group(&click_gid, cx);
                 }
             }))
+            .when(!renaming, |d| d.on_drag(Dragged::Project(Some(gid.clone())), move |_, at, _, cx| cx.new(|_| ui::DragLabel::new(label.clone(), at))))
             .child(div().text_color(c(theme::FAINT)).child(ui::icon(if group.collapsed { "icons/chevron-right.svg" } else { "icons/chevron-down.svg" }, 12.)))
             .child(div().size(px(9.)).flex_none().rounded_full().bg(c(dot)))
             .child(div().flex_1().min_w_0().child(name))
-            .child(div().flex_none().text_size(px(11.5)).text_color(c(theme::FAINT)).child(count.to_string()))
+            .child(div().flex_none().text_size(px(11.5)).text_color(c(theme::FAINT)).child(count.to_string()));
+        drop_mark(header, mark(&self.rail_drop, &Target::Group(gid.clone())), false)
             .child(
                 div().absolute().top(px(4.)).right(px(5.)).child(
                     Button::new(SharedString::from(format!("group-more-{gid}")))
@@ -1831,6 +2293,11 @@ impl WorkspaceView {
 
 impl Render for WorkspaceView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !cx.has_active_drag() {
+            // A drag let go outside the list or the tab bar leaves no mark behind.
+            self.rail_drop = None;
+            self.tab_drop = None;
+        }
         let layout = self.ws.layout.clone();
         let terminal: AnyElement = match self.active.and_then(|i| self.terminals.get(i)) {
             Some(t) => t.clone().into_any_element(),
@@ -1955,6 +2422,26 @@ fn on_ws(
     }
 }
 
+/// Where `at` puts a dragged item if `target` is what it is over.
+fn mark(at: &DropAt, target: &Target) -> Option<Side> {
+    at.as_ref().filter(|(t, _)| t == target).map(|(_, side)| *side)
+}
+
+/// Shows where a dragged item would go: a line just before or after a row (or, `across`, a tab),
+/// or a tint over it for "into".
+fn drop_mark<E: ParentElement + Styled>(el: E, side: Option<Side>, across: bool) -> E {
+    let line = || {
+        let d = div().absolute().rounded(px(1.)).bg(c(theme::AMBER));
+        if across { d.top(px(4.)).bottom(px(4.)).w(px(2.)) } else { d.left(px(4.)).right(px(4.)).h(px(2.)) }
+    };
+    match side {
+        Some(Side::Before) => el.child(if across { line().left(px(-3.)) } else { line().top(px(-2.)) }),
+        Some(Side::After) => el.child(if across { line().right(px(-3.)) } else { line().bottom(px(-2.)) }),
+        Some(Side::Into) => el.bg(theme::ca(theme::AMBER, 0.16)),
+        None => el,
+    }
+}
+
 fn swatch(name: Option<&str>) -> Div {
     let d = div().size(px(10.)).flex_none().rounded_full();
     match name.and_then(theme::tab_color) {
@@ -2057,6 +2544,7 @@ fn project_menu(ws: WeakEntity<WorkspaceView>, project: Option<String>, menu: Po
         let _ = w.update(cx, |v, cx| v.color_project(None, color, cx));
     });
     menu = menu.submenu("Colour", window, cx, move |m, _, _| color_items(m, None, pick.clone()));
+    menu = section_items(&ws, None, menu, window, cx);
     menu = menu.item(PopupMenuItem::new("New terminal").on_click(on_ws(&ws, |v, _, cx| v.new_terminal_in_project(None, cx))));
     let label = if count == 1 { "Close terminal".to_string() } else { format!("Close {count} terminals") };
     menu.separator().item(PopupMenuItem::new(label).on_click(on_ws(&ws, |v, _, cx| v.later(cx, |v, window, cx| v.close_project(None, window, cx)))))
@@ -2081,6 +2569,9 @@ fn group_menu(ws: WeakEntity<WorkspaceView>, gid: String, menu: PopupMenu, windo
         let _ = w.update(cx, |v, cx| v.set_group_color(&g, color, cx));
     });
     menu = menu.submenu("Colour", window, cx, move |m, _, _| color_items(m, color.clone(), pick.clone()));
+    if tabs {
+        menu = section_items(&ws, Some(gid.clone()), menu, window, cx);
+    }
     let g = gid.clone();
     let label = if tabs { "New terminal" } else { "New terminal in group" };
     menu = menu.item(PopupMenuItem::new(label).on_click(on_ws(&ws, move |v, _, cx| v.new_terminal_in_group(&g, cx))));
@@ -2099,4 +2590,46 @@ fn group_menu(ws: WeakEntity<WorkspaceView>, gid: String, menu: PopupMenu, windo
         let g = g.clone();
         v.later(cx, move |v, window, cx| v.close_group(&g, window, cx));
     })))
+}
+
+/// A project's "Move to section" (the sections there are, and a new one) and "Remove from section".
+fn section_items(ws: &WeakEntity<WorkspaceView>, project: Option<String>, mut menu: PopupMenu, window: &mut Window, cx: &mut Context<PopupMenu>) -> PopupMenu {
+    let Some(view) = ws.upgrade() else { return menu };
+    let (current, others) = {
+        let v = view.read(cx);
+        let current = v.section_of(&project);
+        let others: Vec<(String, String)> = v.sections(cx).into_iter().filter(|s| Some(&s.id) != current.as_ref()).map(|s| (s.id, s.name)).collect();
+        (current, others)
+    };
+    let (w, p) = (ws.clone(), project.clone());
+    menu = menu.submenu("Move to section", window, cx, move |mut m, _, _| {
+        for (sid, name) in &others {
+            let (sid, p) = (sid.clone(), p.clone());
+            m = m.item(PopupMenuItem::new(name.clone()).on_click(on_ws(&w, move |v, _, cx| v.move_to_section(p.clone(), Some(sid.clone()), cx))));
+        }
+        if !others.is_empty() {
+            m = m.separator();
+        }
+        let p = p.clone();
+        m.item(PopupMenuItem::new("New section…").on_click(on_ws(&w, move |v, _, cx| v.move_to_new_section(p.clone(), cx))))
+    });
+    if current.is_some() {
+        menu = menu.item(PopupMenuItem::new("Remove from section").on_click(on_ws(ws, move |v, _, cx| v.move_to_section(project.clone(), None, cx))));
+    }
+    menu
+}
+
+/// A section's menu: rename it, show or hide its projects, or remove it (its projects stay).
+fn section_menu(ws: WeakEntity<WorkspaceView>, sid: String, menu: PopupMenu, _: &mut Window, cx: &mut Context<PopupMenu>) -> PopupMenu {
+    let Some(view) = ws.upgrade() else { return menu };
+    let Some(collapsed) = view.read(cx).ws.sections.iter().find(|s| s.id == sid).map(|s| s.collapsed) else { return menu };
+    let s = sid.clone();
+    let menu = menu.item(PopupMenuItem::new("Rename section…").on_click(on_ws(&ws, move |v, _, cx| {
+        let s = s.clone();
+        v.later(cx, move |v, window, cx| v.start_rename_section(&s, window, cx));
+    })));
+    let s = sid.clone();
+    let menu =
+        menu.item(PopupMenuItem::new(if collapsed { "Show projects" } else { "Hide projects" }).on_click(on_ws(&ws, move |v, _, cx| v.toggle_section(&s, cx))));
+    menu.separator().item(PopupMenuItem::new("Remove section").on_click(on_ws(&ws, move |v, _, cx| v.remove_section(&sid, cx))))
 }

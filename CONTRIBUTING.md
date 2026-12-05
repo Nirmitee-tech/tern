@@ -77,6 +77,7 @@ node tests/git.mjs                           # git list and tree, history, branc
 node tests/settings.mjs                      # tinted rows, what the list shows, the light theme, settings.json reloads, the Settings page
 node tests/complete.mjs                      # Tab reaching the shell, path suggestions after cd, cat, ls
 node tests/projects.mjs                      # the tabs layout: projects, tabs, ⌘T, ⌘1…⌘9, a new project, ⇧⌘N
+node tests/drag.mjs                          # dragging projects, sections and tabs, and terminals into groups, with real drags
 ```
 
 The end-to-end tests need Node 18 or later. Each starts its own Tern with a temporary data folder and drives it
