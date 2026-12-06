@@ -112,7 +112,8 @@ Scope rule: few features. A new feature has to serve one of the four above.
     projects open, each in its own window with Claude Code running in a terminal: Tern 189 MB and 0% CPU when idle
     (1 process); VS Code 1.149 2,214 MB and 5.5% (18); Cursor 3.33 2,955 MB and 6.1% (28); Antigravity 2.8 3,568 MB
     and 6.4% (22) (`tests/compare-ide.mjs`). A landing page (`site/`, published by GitHub Pages at
-    https://nirmitee-tech.github.io/tern/) carries the same comparison for search engines, with structured data.
+    https://nirmitee-tech.github.io/tern/) carries the same comparison for search engines, with structured data. It
+    passes the design kit's gate, and Google Search Console verified it the same day.
 
 ## Decisions and why
 
@@ -180,6 +181,7 @@ Scope rule: few features. A new feature has to serve one of the four above.
 | The component library's accent (the editor's caret, switches, buttons) follows the window in front | Its colours are one set for the whole app and changing them notifies its observers, so it is changed only when the shown project or the front window changes, never per frame. |
 | The editor comparison counts everything an editor starts, from a fresh profile, without Claude Code or your own MCP servers | Fresh profiles give the editors their lowest figures and touch nobody's setup. The first run counted only processes inside each app and missed Cursor's four extension hosts per window and Antigravity's `agy` agent; a run with an empty home folder sent the editors into first-run screens with Claude Code not started. So: the real home folder, every process an editor starts counted, the three Claude Code sessions and the MCP servers from the user's own settings (`~/.cursor/mcp.json`, Antigravity's `mcp_config.json`) left out and listed apart. The editors' sockets live in their profile, so the script works in a short folder under `/tmp` (macOS caps a socket path at 103 bytes). |
 | The website is one static page in `site/` built with the design kit, only the kit files it uses copied in | A page with its own title, description and structured data ranks where a README cannot. The kit is 37 MB; the page needs 1.3 MB of it. Its screenshots were taken through the test socket with a neutral prompt and a demo home folder, so no user name or private path shows. |
+| The website is verified in Google Search Console as a URL-prefix property (`https://nirmitee-tech.github.io/tern/`), by the file `site/googlee152813d9ceb1706.html` | Only GitHub controls the DNS of `github.io`, so a Domain property can't be verified there. The file has to stay: deleting or renaming it unverifies the site. The sitemap is submitted in Search Console by hand, because Google reads `robots.txt` only at the root of `nirmitee-tech.github.io`, which this project site does not control. |
 | Settings is a page in place of the terminals, with its sections listed on the left, not a menu | Asked for. Built from Tern's colour tokens rather than gpui-component's Settings component, so it looks like the rest of the app. The View menu keeps its theme and layout items. |
 | Release build: thin LTO, stripped, abort on panic | Smaller, faster binary. |
 | Keep macOS-only code in `procinfo.rs`, `control.rs` (Unix socket) and `scripts/bundle.sh` | Keeps the Windows port contained. |
