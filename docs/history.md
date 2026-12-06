@@ -102,6 +102,10 @@ Scope rule: few features. A new feature has to serve one of the four above.
     idle 83–84 MB both; a hidden terminal printing 0.1–0.4% both; a burst 13.8–15.6% before and 13.8–14.4% after,
     and the CPU time for the same 300,000-line burst 0.83 s before and 0.81 s after (medians of five). Release
     binary 352 bytes larger.
+20. **The project moves to Nirmitee-tech/tern** (2026-12-06). The repository, its releases and the updater now live
+    at https://github.com/Nirmitee-tech/tern; the first repository is being deleted. Copies installed from it
+    (0.3.0 and 0.3.1) look for updates there, so they are moved over once with the install line; from 0.3.2 on, Tern
+    updates from Nirmitee-tech/tern.
 
 ## Decisions and why
 

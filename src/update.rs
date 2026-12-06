@@ -19,7 +19,7 @@ use crate::theme::{self, c};
 use crate::ui;
 
 /// The latest release, from GitHub's API. TERN_UPDATE_URL replaces it (tests, or a mirror).
-const LATEST: &str = "https://api.github.com/repos/gulshanAI/tern/releases/latest";
+const LATEST: &str = "https://api.github.com/repos/Nirmitee-tech/tern/releases/latest";
 /// The release file that holds the app; its checksum is this name plus ".sha256".
 pub const ASSET: &str = "Tern-macos.zip";
 const FIRST_CHECK: Duration = Duration::from_secs(5);

@@ -132,13 +132,13 @@ Tern runs on macOS 13 or later on Macs with Apple silicon. To install the latest
 this into Terminal:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/gulshanAI/tern/main/scripts/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/Nirmitee-tech/tern/main/scripts/install.sh | sh
 ```
 
 It downloads the release, checks it against its checksum, puts Tern.app in /Applications and opens it. After that,
 Tern updates itself (see [Themes and settings](#themes-and-settings)). Releases are signed only ad hoc, not with an
 Apple Developer ID: installed this way macOS opens Tern without asking, but if you download the zip from the
-[releases page](https://github.com/gulshanAI/tern/releases) in a browser, macOS asks once (right-click Tern.app →
+[releases page](https://github.com/Nirmitee-tech/tern/releases) in a browser, macOS asks once (right-click Tern.app →
 **Open**, or allow it in **System Settings → Privacy & Security**).
 
 ### Build from source
@@ -149,7 +149,7 @@ The first build compiles the UI framework and takes a few minutes.
 xcode-select --install                            # Apple's command line tools, if you don't have them
 brew install rustup && rustup default stable      # Rust, if you don't have it
 
-git clone https://github.com/gulshanAI/tern.git
+git clone https://github.com/Nirmitee-tech/tern.git
 cd tern
 ./scripts/bundle.sh --install                     # builds Tern.app and copies it to /Applications
 ```

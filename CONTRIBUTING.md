@@ -25,7 +25,7 @@ brew install rustup && rustup default stable
 Then:
 
 ```sh
-git clone https://github.com/gulshanAI/tern.git
+git clone https://github.com/Nirmitee-tech/tern.git
 cd tern
 TERN_USER_DATA=/tmp/tern-dev cargo run
 ```

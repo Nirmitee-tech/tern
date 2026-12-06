@@ -1,10 +1,10 @@
 #!/bin/sh
 # Install or update Tern from its latest release, for Macs with Apple silicon:
-#   curl -fsSL https://raw.githubusercontent.com/gulshanAI/tern/main/scripts/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/Nirmitee-tech/tern/main/scripts/install.sh | sh
 # Installs into /Applications (TERN_INSTALL_DIR to choose another folder). Downloaded with curl
 # rather than a browser, the app is not quarantined, so macOS opens it without asking.
 set -eu
-REPO=gulshanAI/tern
+REPO=Nirmitee-tech/tern
 ASSET=Tern-macos.zip
 DEST=${TERN_INSTALL_DIR:-/Applications}
 URL=${TERN_RELEASE_URL:-https://github.com/$REPO/releases/latest/download}

@@ -27,4 +27,4 @@ git commit -q -m "Release v$NEW" Cargo.toml Cargo.lock
 git tag -a "v$NEW" -m "Tern $NEW"
 git push -q origin main "v$NEW"
 echo "Pushed v$NEW. GitHub builds and publishes it in a few minutes:"
-echo "  https://github.com/gulshanAI/tern/actions"
+echo "  https://github.com/Nirmitee-tech/tern/actions"
