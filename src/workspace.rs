@@ -23,6 +23,7 @@ use crate::explorer::{Explorer, ExplorerEvent};
 use crate::git::{self, DiffBase};
 use crate::gitpanel::{GitPanel, GitPanelEvent};
 use crate::paths;
+use crate::remote;
 use crate::settings::{self, ListLayout, Settings};
 use crate::settings_page::{SettingsEvent, SettingsPage};
 use crate::store::{Group, Panel, Section, TAB_COLORS, TerminalState, Workspace, new_id};
@@ -1634,24 +1635,6 @@ impl WorkspaceView {
                     .into_any_element()
             }
         };
-        let tb_button = |id: &'static str, icon: &'static str, label: &'static str, on: bool| {
-            div()
-                .id(id)
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .h(px(28.))
-                .px(px(11.))
-                .rounded(px(7.))
-                .border_1()
-                .border_color(if on { c(theme::LINE_STRONG) } else { Hsla::transparent_black() })
-                .when(on, |d| d.bg(c(theme::RAISED)))
-                .text_color(if on { c(theme::TEXT) } else { c(theme::MUTED) })
-                .font_weight(FontWeight::MEDIUM)
-                .hover(|s| s.bg(c(theme::RAISED)).text_color(c(theme::TEXT)))
-                .child(ui::icon(icon, 16.).text_color(if on { c(theme::AMBER) } else { c(theme::MUTED) }))
-                .child(label)
-        };
         let count = self.git_count.filter(|n| *n > 0);
         TitleBar::new()
             .h(px(40.))
@@ -1667,12 +1650,12 @@ impl WorkspaceView {
                     .pr(px(10.))
                     .child(self.branch.clone())
                     .child(
-                        tb_button("files-btn", "icons/folder.svg", "Files", panel == Some(Panel::Files))
+                        ui::titlebar_button("files-btn", "icons/folder.svg", "Files", panel == Some(Panel::Files))
                             .tooltip(ui::tooltip("Files (⌘B)"))
                             .on_click(cx.listener(|this, _, window, cx| this.toggle_panel(Panel::Files, window, cx))),
                     )
                     .child(
-                        tb_button("git-btn", "icons/git-branch.svg", "Git", panel == Some(Panel::Git))
+                        ui::titlebar_button("git-btn", "icons/git-branch.svg", "Git", panel == Some(Panel::Git))
                             .when_some(count, |d, n| {
                                 d.child(
                                     div()
@@ -1695,7 +1678,8 @@ impl WorkspaceView {
                                 None => "Git status (⇧⌘G)".to_string(),
                             }))
                             .on_click(cx.listener(|this, _, window, cx| this.toggle_panel(Panel::Git, window, cx))),
-                    ),
+                    )
+                    .child(remote::button()),
             )
             .into_any_element()
     }

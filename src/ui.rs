@@ -37,6 +37,26 @@ pub fn icon_button(id: impl Into<ElementId>, path: &'static str, label: &'static
         .tooltip(tooltip(label))
 }
 
+/// A labelled button in the title bar (Files, Git, Remote Access); `on` while its panel or card shows.
+pub fn titlebar_button(id: &'static str, icon: &'static str, label: &'static str, on: bool) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .h(px(28.))
+        .px(px(11.))
+        .rounded(px(7.))
+        .border_1()
+        .border_color(if on { c(theme::LINE_STRONG) } else { Hsla::transparent_black() })
+        .when(on, |d| d.bg(c(theme::RAISED)))
+        .text_color(if on { c(theme::TEXT) } else { c(theme::MUTED) })
+        .font_weight(FontWeight::MEDIUM)
+        .hover(|s| s.bg(c(theme::RAISED)).text_color(c(theme::TEXT)))
+        .child(self::icon(icon, 16.).text_color(if on { c(theme::AMBER) } else { c(theme::MUTED) }))
+        .child(label)
+}
+
 /// The header row at the top of the Files and Git panels.
 pub fn panel_header(title: impl IntoElement, actions: impl IntoElement) -> Div {
     div()

@@ -12,6 +12,7 @@ mod git;
 mod gitpanel;
 mod paths;
 mod procinfo;
+mod remote;
 mod search;
 mod settings;
 mod settings_page;
@@ -29,7 +30,22 @@ use gpui_kit::*;
 
 gpui_kit::assets::icon_assets!(
     ExtraIcons,
-    [GitBranch, FolderPlus, FilePlus, ChevronsDownUp, Terminal, List, ListTree, CloudUpload, Monitor, FolderGit2, CircleArrowUp, Download, RefreshCw]
+    [
+        GitBranch,
+        FolderPlus,
+        FilePlus,
+        ChevronsDownUp,
+        Terminal,
+        List,
+        ListTree,
+        CloudUpload,
+        Monitor,
+        FolderGit2,
+        CircleArrowUp,
+        Download,
+        RefreshCw,
+        ScreenShare
+    ]
 );
 
 /// The component library's icons plus the few extra ones Tern uses.
