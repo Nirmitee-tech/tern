@@ -61,6 +61,7 @@ it to /Applications, `--zip` to also make the zip and checksum a release carries
 | `src/procinfo.rs`, `src/paths.rs`, `src/ui.rs` | Helpers |
 | `bin/tern` | The `tern <file>` shell command |
 | `scripts/` | `bundle.sh` builds Tern.app, `release.sh` publishes a version, `install.sh` installs the latest release |
+| `site/` | The website (one static page), published to GitHub Pages by `.github/workflows/pages.yml` |
 | `tests/` | End-to-end tests and benchmarks (Node scripts) |
 | `docs/history.md` | The decision log: what was built, why, and what was tried |
 
@@ -104,7 +105,8 @@ cargo build --release
 node tests/measure.mjs target/release/tern   # idle, files open, background output, a burst of output
 ```
 
-Run it before and after your change and put both results in the pull request. `node tests/compare.mjs <three
+Run it before and after your change and put both results in the pull request. `node tests/compare-ide.mjs <three folders>` compares
+Tern with VS Code, Cursor and Antigravity on three projects with Claude Code in each (the README's table). `node tests/compare.mjs <three
 folders>` compares Tern with Terminal and Warp on the same work.
 
 Some things learned the hard way, all in `docs/history.md`: a blinking cursor kept about 100 MB of graphics memory;

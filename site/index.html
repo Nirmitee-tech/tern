@@ -1,0 +1,290 @@
+<!doctype html>
+<html lang="en" data-type="software" data-radius="soft" data-ground="sky" data-buttons="tonal" data-motion>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Tern: a lightweight terminal for AI coding agents on macOS</title>
+<meta name="description" content="Run Claude Code, Codex or aider in a terminal for each project, with files, search, an editor and git beside it. Free and open source; three projects in about 190 MB.">
+<meta name="keywords" content="AI coding terminal, Claude Code terminal, lightweight VS Code alternative, Cursor alternative, Antigravity alternative, macOS terminal, Rust terminal, low memory IDE">
+<link rel="canonical" href="https://nirmitee-tech.github.io/tern/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Tern">
+<meta property="og:url" content="https://nirmitee-tech.github.io/tern/">
+<meta property="og:title" content="Tern: the terminal workspace for AI coding agents">
+<meta property="og:description" content="Files, search, an editor and git beside your terminals. Three projects with Claude Code take 189 MB, where VS Code, Cursor and Antigravity take 2.2 to 3.6 GB.">
+<meta property="og:image" content="https://nirmitee-tech.github.io/tern/share.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Tern: the terminal workspace for AI coding agents">
+<meta name="twitter:description" content="Files, search, an editor and git beside your terminals, in one native macOS app that uses a twelfth of an editor's memory or less.">
+<meta name="twitter:image" content="https://nirmitee-tech.github.io/tern/share.jpg">
+<link rel="icon" href="img/icon-64.png" type="image/png">
+<link rel="apple-touch-icon" href="img/icon-180.png">
+<meta name="theme-color" content="#171b24">
+<meta name="site-kind" content="software">
+<meta name="page-type" content="software">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  "name": "Tern",
+  "description": "A lightweight terminal workspace for AI coding agents on macOS: terminals per project, a file browser, search, an editor and git in one native app.",
+  "applicationCategory": "DeveloperApplication",
+  "operatingSystem": "macOS 13 or later (Apple silicon)",
+  "softwareVersion": "0.3.2",
+  "license": "https://opensource.org/licenses/MIT",
+  "url": "https://nirmitee-tech.github.io/tern/",
+  "downloadUrl": "https://github.com/Nirmitee-tech/tern/releases/latest",
+  "installUrl": "https://github.com/Nirmitee-tech/tern#install",
+  "codeRepository": "https://github.com/Nirmitee-tech/tern",
+  "programmingLanguage": "Rust",
+  "screenshot": "https://nirmitee-tech.github.io/tern/img/files-and-search-1300.jpg",
+  "image": "https://nirmitee-tech.github.io/tern/share.jpg",
+  "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
+  "author": { "@type": "Organization", "name": "Nirmitee", "url": "https://github.com/Nirmitee-tech" }
+}
+</script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Funnel+Display:wght@400..700&family=Funnel+Sans:wght@400..600&family=DM+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="assets/system.css">
+<link rel="stylesheet" href="assets/ui/cards.css">
+<link rel="stylesheet" href="assets/motion/motion.css">
+<link rel="stylesheet" href="assets/backgrounds/backgrounds.css">
+<link rel="stylesheet" href="assets/layout/layout.css">
+<link rel="stylesheet" href="assets/icons/icon.css">
+<style>
+:root {
+  --p-bg: #171b24; --p-surface: #1f2431; --p-ink: #d8dde6; --p-muted: #8f98aa;
+  --p-accent: #e9a84c; --p-accent-ink: #171b24; --p-action: #e9a84c; --p-action-ink: #171b24;
+  --p-inv-bg: #d8dde6; --p-inv-surface: #c9ced7; --p-inv-ink: #171b24; --p-inv-muted: #4e525c;
+  --p-inv-accent: #171b24; --p-inv-accent-ink: #d8dde6; --p-inv-action: #171b24; --p-inv-action-ink: #d8dde6;
+  --font-display: "Funnel Display", system-ui, sans-serif;
+  --font-text: "Funnel Sans", system-ui, sans-serif;
+  --font-mono: "DM Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  --display-weight: 400;
+  --display-tracking: -0.03em;
+  --display-tracking-xl: -0.04em;
+  --ly-scale: 0.98;
+}
+</style>
+<link rel="stylesheet" href="assets/ui/base.css">
+<link rel="stylesheet" href="assets/ui/terminal-run/fragment.css">
+<script>document.documentElement.classList.add('m-enter');setTimeout(()=>document.documentElement.classList.add('m-enter-done'),700)</script>
+<script src="assets/backgrounds/backgrounds.js"></script>
+<script>document.documentElement.classList.add('mo-js');setTimeout(()=>document.documentElement.classList.add('mo-safe'),2500)</script>
+<link rel="modulepreload" href="assets/moments/moments.js">
+<link rel="modulepreload" href="assets/moments/lib.js">
+<link rel="modulepreload" href="assets/moments/pinned-chapters/moment.js">
+<link rel="stylesheet" href="assets/moments/pinned-chapters/moment.css">
+<style>
+  /* the memory chart: one bar per app, its length the app's memory against the largest (3,568 MB) */
+  .bars { display: grid; gap: var(--s-8); margin-top: var(--s-8); }
+  .bars__row { align-items: start; }
+  .bars__name { font-size: var(--t-card); color: var(--ink); }
+  .bars__name b { font: 500 var(--t-card)/1.2 var(--font-mono); }
+  .bars__name small { display: block; font-size: var(--t-small); color: var(--muted); }
+  .bars__track { height: 48px; border-radius: var(--r-sm); background: color-mix(in oklab, var(--ink) 8%, transparent); overflow: hidden; }
+  .bars__fill { display: block; height: 100%; width: var(--w); border-radius: var(--r-sm); background: color-mix(in oklab, var(--ink) 34%, transparent); }
+  .bars__row--tern .bars__fill { background: var(--accent); }
+  @media (max-width: 639px) {
+    .bars { gap: var(--s-5); }
+    .bars__row { row-gap: var(--s-2); }
+    .bars__track { height: 28px; }
+  }
+  /* the install command, as it is typed */
+  .cmd { margin: var(--s-5) 0 0; padding: var(--s-5); border-radius: var(--r-md); background: var(--g-alt); border: 1px solid var(--line); font: 400 15px/1.6 var(--font-mono); color: var(--ink); overflow-wrap: anywhere; white-space: pre-wrap; }
+  .agents { display: flex; gap: var(--s-4); margin-top: var(--s-6); }
+  /* the install frame holds the terminal at its true size: the frame needs a height of its own */
+  #install .frame--split { min-height: 540px; }
+  @media (max-width: 1023px) { #install .frame--split { min-height: 420px; } }
+  /* on a tablet held upright the chart's rows take more of the screen */
+  @media (min-width: 640px) and (max-width: 1023px) { .bars { gap: var(--s-8); } }
+</style>
+</head>
+<body>
+<!-- type: software (a developer tool)
+     deal: hero split, nav nav-centre, close close-type, footer footer-columns, rhythm space, buttons tonal, mark: the client's own icon, grounds sky
+     palette: the client's own colours (Tern's slate ground #171b24, ink #d8dde6, amber accent #e9a84c) through start.mjs brand, in place of the dealt blue palettes that clash with Tern's amber; pairing funnel
+     moments: pinned-chapters on #workflow (dealt again after line-carries-colour hid the memory section's link from the keyboard) -->
+<header class="nav nav--centre">
+  <div class="wrap nav__bar">
+    <a class="skip-link" href="#top">Skip to content</a>
+    <a class="nav__logo" href="#top"><img src="img/icon-64.png" width="28" height="28" alt="" class="nav__icon">Tern</a>
+    <nav class="nav__links" aria-label="Main">
+      <div class="nav__item"><a class="nav__link" href="#memory">Memory</a></div>
+      <div class="nav__item"><a class="nav__link" href="#workflow">Workflow</a></div>
+      <div class="nav__item"><a class="nav__link" href="#install">Install</a></div>
+      <div class="nav__item"><a class="nav__link" href="#questions">Questions</a></div>
+    </nav>
+    <div class="nav__actions">
+      <a class="nav__link" href="https://github.com/Nirmitee-tech/tern">GitHub</a>
+      <a class="btn btn--primary" href="#install">Install Tern</a>
+    </div>
+    <button class="nav__toggle" type="button" aria-expanded="false" aria-label="Menu">
+      <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path d="M2 5h14M2 13h14" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </div>
+</header>
+
+<main id="top">
+  <section class="hero hero--split" data-enter aria-labelledby="hero-h">
+    <div class="wrap"><div class="hero-text grid hero__grid">
+      <div class="hero__text span-5">
+        <p class="hero__kicker"><span class="dot" aria-hidden="true"></span>Free and open source, version 0.3.2</p>
+        <h1 id="hero-h">Terminal for AI coding agents on macOS</h1>
+        <p class="hero__lead">Run Claude Code, Codex or aider in a terminal for each project, with files, search, an editor and git beside it. Three projects take about 190 MB.</p>
+        <div class="btn-row"><a class="btn btn--primary" href="#install">Install Tern<svg class="m-arrow" viewBox="0 0 12 12" aria-hidden="true"><path class="m-arrow__stem" d="M1 6h8"/><path class="m-arrow__head" d="M4.5 2.5 8 6l-3.5 3.5"/></svg></a><a class="btn btn--secondary" href="#memory">Compare memory use</a></div>
+      </div>
+      <div class="hero__media span-6 start-7">
+        <img src="img/files-and-search-1300.jpg" srcset="img/files-and-search-700.jpg 700w, img/files-and-search-1300.jpg 1300w" sizes="(max-width: 639px) 342px, (max-width: 1023px) 724px, 1146px" alt="Tern with three projects in the list on the left, a search across the project's files, a server running in the terminal and a file open beside it" style="--ly-pos: 0% 0%" width="1300" height="813" fetchpriority="high">
+        <div class="ly-float">
+          <div class="ly-float__row"><span class="ly-live">Three projects</span><span>189 MB</span></div>
+          <div class="ly-float__title">Claude Code running in each</div>
+        </div>
+      </div>
+    </div></div>
+  </section>
+
+  <section class="section" id="memory" aria-labelledby="memory-h">
+    <div class="wrap">
+      <div class="grid">
+        <h2 id="memory-h" class="span-5">Memory with three projects open</h2>
+        <p class="span-6 start-7">Each app had three windows, one per project, with Claude Code in a terminal in each. The editors started with fresh profiles, so these are their lowest figures; Claude Code itself is left out of every app. <a class="link" href="https://github.com/Nirmitee-tech/tern/blob/main/tests/compare-ide.mjs">Read the measuring script</a></p>
+      </div>
+      <div class="bars" data-visual role="img" aria-label="Memory with three projects open: Tern 189 MB, VS Code 2,214 MB, Cursor 2,955 MB, Antigravity 3,568 MB">
+        <div class="grid bars__row bars__row--tern"><span class="bars__name span-5">Tern 0.3.2 <b>189 MB</b><small>1 process, 0% CPU when idle</small></span><span class="bars__track span-6 start-7"><span class="bars__fill" style="--w: 5.3%"></span></span></div>
+        <div class="grid bars__row"><span class="bars__name span-5">VS Code 1.149 <b>2,214 MB</b><small>18 processes, 5.5% CPU when idle</small></span><span class="bars__track span-6 start-7"><span class="bars__fill" style="--w: 62%"></span></span></div>
+        <div class="grid bars__row"><span class="bars__name span-5">Cursor 3.33 <b>2,955 MB</b><small>28 processes, 6.1% CPU when idle</small></span><span class="bars__track span-6 start-7"><span class="bars__fill" style="--w: 83%"></span></span></div>
+        <div class="grid bars__row"><span class="bars__name span-5">Antigravity 2.8 <b>3,568 MB</b><small>22 processes, 6.4% CPU when idle</small></span><span class="bars__track span-6 start-7"><span class="bars__fill" style="--w: 100%"></span></span></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="workflow" style="--h: 2" data-moment="pinned-chapters" aria-labelledby="workflow-h">
+    <div class="wrap mo-pc__grid">
+      <div class="mo-pc__text">
+        <h2 id="workflow-h">One Tern window from prompt to commit</h2>
+        <ol class="mo-pc__steps">
+          <li class="mo-pc__step">
+            <h3>Runs an agent in each project</h3>
+            <p>Every project keeps its own terminals. The file browser and Git panel stay on it while the shell moves around with cd.</p>
+            <figure class="mo-pc__visual"><img src="img/tern-files-1300.jpg" srcset="img/tern-files-700.jpg 700w, img/tern-files-1300.jpg 1300w" sizes="(max-width: 639px) 342px, (max-width: 1023px) 724px, 628px" alt="Tern with projects filed under a section, the file browser open on one project and its terminal showing git status" width="1300" height="813" loading="lazy"></figure>
+          </li>
+          <li class="mo-pc__step">
+            <h3>Shows every change the agent made</h3>
+            <p>Changed files in one list, each as a side-by-side diff, updated within a second of the agent saving a file.</p>
+            <figure class="mo-pc__visual"><img src="img/tern-git-1300.jpg" srcset="img/tern-git-700.jpg 700w, img/tern-git-1300.jpg 1300w" sizes="(max-width: 639px) 342px, (max-width: 1023px) 724px, 628px" alt="Tern's Git panel listing two changed files beside a side-by-side diff of one of them" width="1300" height="813" loading="lazy"></figure>
+          </li>
+          <li class="mo-pc__step">
+            <h3>Commits and pushes from the Git panel</h3>
+            <p>Commit and push in one click, switch branches from the title bar, and read the history on a graph of every branch and tag.</p>
+            <figure class="mo-pc__visual"><img src="img/git-history-1300.jpg" srcset="img/git-history-700.jpg 700w, img/git-history-1300.jpg 1300w" sizes="(max-width: 639px) 342px, (max-width: 1023px) 724px, 628px" alt="Tern's Git history with a branch graph, commit messages and one commit's changed files" width="1300" height="813" loading="lazy"></figure>
+          </li>
+        </ol>
+      </div>
+      <div class="mo-pc__visuals frame"></div>
+    </div>
+  </section>
+
+  <section class="section" id="install" aria-labelledby="install-h">
+    <div class="wrap">
+      <div class="grid">
+        <div class="span-5">
+          <h2 id="install-h">Install Tern with one line</h2>
+          <p class="t-lead">Paste this into Terminal. It downloads the latest release, checks its checksum and puts Tern in Applications.</p>
+          <pre class="cmd"><code>curl -fsSL https://raw.githubusercontent.com/Nirmitee-tech/tern/main/scripts/install.sh | sh</code></pre>
+          <ul class="facts">
+            <li>macOS 13 or later, on Apple silicon</li>
+            <li>Updates itself from GitHub releases</li>
+          </ul>
+          <a class="link" href="https://github.com/Nirmitee-tech/tern#build-from-source">Build it from source</a>
+        </div>
+        <div class="frame frame--split frame--lit span-6 start-7" data-visual>
+          <div class="stage"><div class="at-rise fit" style="--fit-max: 520px; --ax: max(24px, 50% - 260px); --ay: 40px; --ay-sm: 16px" data-ui-loop>
+              <div class="ui ui-panel ui-term" data-ui="terminal-run">
+                <div class="ui-term__head">
+                  <span class="ui-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+                  <span class="ui-term__title">~</span>
+                  <span class="ui-meta">zsh</span>
+                  <span class="ui-spacer"></span>
+                </div>
+                <div class="ui-term__screen" data-term-screen>
+                  <div class="ui-term__track" data-term-track>
+                    <div class="ui-term__ln ui-term__cmd"><span class="ui-term__cwd">~</span><span class="ui-term__sig">%</span><span class="ui-term__typed" data-term-cmd>curl -fsSL …/install.sh | sh</span></div>
+                    <div class="ui-term__ln ui-term__meter" data-term-out data-term-meter><span class="ui-term__bar" style="--p:1"><i></i></span><span class="ui-term__count" data-term-count>8.2 MB</span></div>
+                    <div class="ui-term__ln ui-term__log" data-term-out data-term-step><svg class="ui-term__tick" viewBox="0 0 16 16" aria-hidden="true"><path d="m3.5 8.4 2.8 2.8 6.2-6.4"/></svg><span class="ui-term__path">Downloaded Tern-macos.zip</span><span class="ui-term__n">8.2 MB</span><span class="ui-term__t">2.1s</span></div>
+                    <div class="ui-term__ln ui-term__log" data-term-out data-term-step><svg class="ui-term__tick" viewBox="0 0 16 16" aria-hidden="true"><path d="m3.5 8.4 2.8 2.8 6.2-6.4"/></svg><span class="ui-term__path">Checked SHA-256</span><span class="ui-term__n">match</span><span class="ui-term__t">0.1s</span></div>
+                    <div class="ui-term__ln ui-term__log" data-term-out data-term-step><svg class="ui-term__tick" viewBox="0 0 16 16" aria-hidden="true"><path d="m3.5 8.4 2.8 2.8 6.2-6.4"/></svg><span class="ui-term__path">Unpacked Tern.app</span><span class="ui-term__n">24 MB</span><span class="ui-term__t">0.4s</span></div>
+                    <div class="ui-term__ln ui-term__log" data-term-out data-term-step><svg class="ui-term__tick" viewBox="0 0 16 16" aria-hidden="true"><path d="m3.5 8.4 2.8 2.8 6.2-6.4"/></svg><span class="ui-term__path">Moved to /Applications</span><span class="ui-term__n">signed</span><span class="ui-term__t">0.2s</span></div>
+                    <div class="ui-term__ln ui-term__gap" data-term-out aria-hidden="true"></div>
+                    <div class="ui-term__ln ui-term__sum" data-term-out><span class="ui-term__key">Installed</span><span class="ui-term__val">Tern 0.3.2</span></div>
+                    <div class="ui-term__ln ui-term__sum" data-term-out><span class="ui-term__key">Updates</span><span class="ui-term__val">every 6 hours</span></div>
+                    <div class="ui-term__ln ui-term__done" data-term-out data-term-done><span class="ui-term__ok"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4.5 8.3 2.4 2.4 4.6-5"/></svg></span><b>Done</b><span class="ui-term__dim">opening Tern</span></div>
+                    <div class="ui-term__ln ui-term__cmd" data-term-next><span class="ui-term__cwd">~</span><span class="ui-term__sig">%</span><span class="ui-term__typed"></span><i class="ui-term__caret" aria-hidden="true"></i></div>
+                  </div>
+                </div>
+              </div></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="questions" aria-labelledby="questions-h">
+    <div class="wrap">
+      <div class="grid">
+        <div class="span-5">
+          <h2 id="questions-h">Questions</h2>
+          <p class="muted">What people ask before they switch from an editor.</p>
+          <a class="link" href="https://github.com/Nirmitee-tech/tern/issues">Ask on GitHub</a>
+          <div class="agents">
+            <span class="ic-tile"><img class="ic ic-32" loading="lazy" src="assets/icons/claude.svg" alt="Claude Code" width="32" height="32"></span>
+            <span class="ic-tile"><img class="ic ic-32 ic-ink" loading="lazy" src="assets/icons/openai.svg" alt="OpenAI Codex" width="32" height="32"></span>
+            <span class="ic-tile"><img class="ic ic-32" loading="lazy" src="assets/icons/gemini.svg" alt="Gemini CLI" width="32" height="32"></span>
+          </div>
+        </div>
+        <div class="faq span-6 start-7">
+          <div class="faq__item"><h3>Is Tern free?</h3><p>Yes. Tern is open source under the MIT licence, and every release is on GitHub.</p></div>
+          <div class="faq__item"><h3>Does Tern replace my editor?</h3><p>For reading, searching and small edits, yes. For a refactor across many files, keep your editor and open it when you need it.</p></div>
+          <div class="faq__item"><h3>Which AI agents run in Tern?</h3><p>Any agent that runs in a terminal: Claude Code, Codex, aider, Gemini CLI. Claude Code's full-screen mode scrolls as it should.</p></div>
+          <div class="faq__item"><h3>Does Tern run on Windows or Linux?</h3><p>Not yet. Tern runs on macOS 13 or later on Apple silicon; the macOS-only parts are kept apart for a later port.</p></div>
+          <div class="faq__item"><h3>Why does Tern use so little memory?</h3><p>It is one native process drawn on the GPU, with no bundled browser. Hidden terminals keep their output but are not drawn.</p></div>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="footer closing" id="contact" aria-labelledby="close-h">
+  <div class="wrap">
+    <div class="closing__cta close--type">
+      <div class="section-head">
+        <h2 id="close-h">Install Tern in one line</h2>
+        <p>Free and open source, for macOS 13 or later on Apple silicon.</p>
+      </div>
+      <a class="btn btn--primary btn--xl btn--wide" href="#install">Install Tern<svg class="m-arrow" viewBox="0 0 12 12" aria-hidden="true"><path class="m-arrow__stem" d="M1 6h8"/><path class="m-arrow__head" d="M4.5 2.5 8 6l-3.5 3.5"/></svg></a>
+    </div>
+    <div class="closing__links">
+      <div class="grid">
+        <div class="span-4 stack-4">
+          <a class="nav__logo" href="#top"><img src="img/icon-64.png" width="28" height="28" alt="" class="nav__icon" loading="lazy">Tern</a>
+          <p class="footer__lede">A terminal workspace for AI coding agents.</p>
+        </div>
+        <div class="span-2 footer__col"><h3>Memory</h3><ul><li><a href="#memory">Comparison</a></li><li><a href="https://github.com/Nirmitee-tech/tern/blob/main/tests/compare-ide.mjs">Script</a></li></ul></div>
+        <div class="span-2 footer__col"><h3>Workflow</h3><ul><li><a href="#workflow">Steps</a></li><li><a href="https://github.com/Nirmitee-tech/tern/blob/main/docs/history.md">Decision log</a></li></ul></div>
+        <div class="span-2 footer__col"><h3>Install</h3><ul><li><a href="#install">One line</a></li><li><a href="https://github.com/Nirmitee-tech/tern/releases">Releases</a></li></ul></div>
+        <div class="span-2 footer__col"><h3>Questions</h3><ul><li><a href="#questions">Answers</a></li><li><a href="https://github.com/Nirmitee-tech/tern">GitHub</a></li></ul></div>
+      </div>
+      <div class="footer__legal">
+        <span>&copy; 2026 Nirmitee &nbsp; <a href="https://github.com/Nirmitee-tech/tern/blob/main/LICENSE">MIT licence</a></span>
+        <div class="socials"></div>
+        <span>Product names and logos are trademarks of their owners</span>
+      </div>
+    </div>
+  </div>
+</footer>
+
+<script type="module" src="assets/system.js"></script>
+<script type="module" src="assets/motion/motion.js"></script>
+<script type="module" src="assets/layout/layout.js"></script>
+</body>
+</html>

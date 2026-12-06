@@ -1,43 +1,54 @@
 <p align="center">
-  <img src="assets/icon.png" width="96" alt="">
+  <img src="assets/icon.png" width="96" alt="Tern icon">
 </p>
 
-<h1 align="center">Tern</h1>
+<h1 align="center">Tern: a lightweight terminal for AI coding agents</h1>
 
 <p align="center">
   <b>Replace your IDE with your terminal.</b><br>
-  The parts of an IDE you actually use (files, search, an editor, git history and branches), right beside your
-  terminals, in one native app that idles at about 85 MB and 0% CPU.
+  Run Claude Code, Codex or aider in a terminal for each project, with the parts of an IDE you still use beside
+  it: files, search, an editor, git changes, history and branches. One native macOS app: three projects take
+  about 190 MB, where VS Code, Cursor and Antigravity take 2.2 to 3.6 GB.
 </p>
 
 <p align="center">
+  <a href="https://nirmitee-tech.github.io/tern/">Website</a> ·
   <a href="#install">Install</a> ·
   <a href="#what-you-get">Features</a> ·
-  <a href="#memory-and-cpu">Memory and CPU</a> ·
+  <a href="#tern-vs-vs-code-cursor-and-antigravity">Compared with VS Code, Cursor and Antigravity</a> ·
   <a href="CONTRIBUTING.md">Contributing</a>
 </p>
 
 ![Tern with two grouped terminals for one project, a file search with highlighted matches, a running server and an open file](docs/images/files-and-search.png)
 
-## Why
+## Why Tern
 
-If your day happens in the terminal (running the app, the tests, and an AI agent like Claude Code, Codex or aider),
-you probably keep an IDE open only to look at files, search the code and check git. That IDE is often the heaviest
-program on your machine.
+AI coding agents changed where the work happens. With Claude Code, Codex or aider writing the code, most of the
+day is spent in a terminal: starting the agent, answering it, and reading the files and git changes it leaves.
+That is true even inside Cursor, Antigravity or VS Code.
 
-Tern gives you those parts and nothing else, built for the terminal first: every terminal has its own folder, the
-file browser and git show the project of whichever terminal you're in (and stay on it when you `cd` elsewhere), and
-the whole app is one small native process drawn on the GPU. The IDE can stay closed.
+Those editors still bring everything else: extensions, language servers, debuggers, an AI side panel and a
+browser engine for every window. Most of it comes preinstalled and goes unused, and it costs memory and CPU for
+every project you open. Developers work on several projects at once, so it adds up. With three projects open,
+each with Claude Code in a terminal, the editors took 2.2 to 3.6 GB of memory; Tern took 189 MB.
 
-With the same work open (three terminals, each running Claude Code), measured on an M4 Pro:
+Tern is a terminal with only the IDE parts that still matter when an agent writes the code: every terminal in
+its own project folder, a file browser and search, an editor for small changes, and git changes, history and
+branches, with commit and push. The file browser and git stay on the project while the shell moves around with
+`cd`. The whole app is one native process drawn on the GPU, with no bundled browser. The IDE can stay closed.
 
-| | Memory | CPU when idle |
-| --- | --- | --- |
-| **Tern** | **111 MB** | **0%** |
-| Terminal (macOS) | 167 MB | 0.1% |
-| Warp | 623 MB | 1.6% |
+With the same work open (three projects, each in its own window with Claude Code running in a terminal),
+measured on an M4 Pro:
 
-Details, and how to run the comparison yourself, are under [Memory and CPU](#memory-and-cpu).
+| | Memory | CPU when idle | Processes |
+| --- | --- | --- | --- |
+| **Tern** | **189 MB** | **0%** | **1** |
+| VS Code | 2,214 MB | 5.5% | 18 |
+| Cursor | 2,955 MB | 6.1% | 28 |
+| Antigravity | 3,568 MB | 6.4% | 22 |
+
+How it was measured, the terminal comparison (Terminal and Warp) and how to run both yourself are under
+[Memory and CPU](#memory-and-cpu).
 
 ## What you get
 
@@ -229,6 +240,31 @@ the settings already in use stay.
 Memory is the physical footprint of every process of the app, the number Activity Monitor shows, not counting the
 shells and programs running inside it. CPU is the share of one core.
 
+### Tern vs VS Code, Cursor and Antigravity
+
+`node tests/compare-ide.mjs <three folders>` opens three projects in each app, each in its own window with Claude
+Code running in a terminal (a task started on folder open in the editors), lets everything settle for a minute,
+then samples for 30 seconds. Measured on 6 December 2026 on an M4 Pro with 24 GB, the projects being shallow clones
+of Express, Flask and Tern:
+
+| Three projects, Claude Code in each | Memory | CPU when idle | Processes |
+| --- | --- | --- | --- |
+| **Tern 0.3.2** | **189 MB** | **0%** | **1** |
+| VS Code 1.149 | 2,214 MB | 5.5% | 18 |
+| Cursor 3.33 | 2,955 MB | 6.1% | 28 |
+| Antigravity 2.8 | 3,568 MB | 6.4% | 22 |
+
+- Each editor started with a fresh profile: no extensions, signed out, telemetry and update checks off. These are
+  the least memory they use; with your extensions and their AI features signed in, they use more.
+- An editor's figure counts every process inside its app and every helper it starts from elsewhere: Cursor runs
+  four extension hosts per window, Antigravity runs its agent (`agy`, about 350 MB) per window. The three Claude
+  Code sessions and their shells (about 720 MB in every app) are left out, as are MCP servers from your own
+  settings that Cursor and Antigravity start (`~/.cursor/mcp.json`, Antigravity's `mcp_config.json`).
+- Tern ran its three projects in three windows, as the editors did; in one window with three projects it uses
+  less.
+- The editors' CPU when idle moved between 0.4% and 9.7% across four runs as they indexed and settled; Tern's
+  stayed at 0 to 0.1%. Memory moved by under 10%.
+
 ### Compared with other terminals
 
 `node tests/compare.mjs <three folders>` runs the same work in each app: three terminals, each running Claude Code,
@@ -280,7 +316,7 @@ Every change is measured before and after; [docs/history.md](docs/history.md) re
 - **Windows and Linux.** GPUI and the terminal engine already run there. The macOS-only parts are small: reading a
   terminal's folder and running program (`src/procinfo.rs`), the local socket (`src/control.rs`) and the app bundle
   script. Help is very welcome.
-- **Prebuilt, notarized downloads.**
+- **Notarized downloads** (an Apple Developer ID), so a zip downloaded in a browser opens without a prompt.
 - Ideas that keep the IDE closed without making Tern heavy: open an issue.
 
 ## Contributing
