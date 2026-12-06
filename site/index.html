@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Tern: a lightweight terminal for AI coding agents on macOS</title>
 <meta name="description" content="Run Claude Code, Codex or aider in a terminal for each project, with files, search, an editor and git beside it. Free and open source; three projects in about 190 MB.">
-<meta name="keywords" content="AI coding terminal, Claude Code terminal, lightweight VS Code alternative, Cursor alternative, Antigravity alternative, macOS terminal, Rust terminal, low memory IDE">
+<meta name="keywords" content="AI coding terminal, Claude Code terminal, lightweight VS Code alternative, Cursor alternative, Antigravity alternative, Warp alternative, macOS Terminal alternative, Rust terminal, low memory IDE">
 <link rel="canonical" href="https://nirmitee-tech.github.io/tern/">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Tern">
@@ -77,7 +77,7 @@
 <link rel="modulepreload" href="assets/moments/pinned-chapters/moment.js">
 <link rel="stylesheet" href="assets/moments/pinned-chapters/moment.css">
 <style>
-  /* the memory chart: one bar per app, its length the app's memory against the largest (3,568 MB) */
+  /* the memory charts: one bar per app, its length the app's memory against the largest in its chart (3,568 MB, 623 MB) */
   .bars { display: grid; gap: var(--s-8); margin-top: var(--s-8); }
   .bars__row { align-items: start; }
   .bars__name { font-size: var(--t-card); color: var(--ink); }
@@ -99,6 +99,8 @@
   @media (max-width: 1023px) { #install .frame--split { min-height: 420px; } }
   /* on a tablet held upright the chart's rows take more of the screen */
   @media (min-width: 640px) and (max-width: 1023px) { .bars { gap: var(--s-8); } }
+  /* the terminal chart's output figures, under its bars */
+  #terminals .stats { margin-top: var(--s-9); }
 </style>
 </head>
 <body>
@@ -112,6 +114,7 @@
     <a class="nav__logo" href="#top"><img src="img/icon-64.png" width="28" height="28" alt="" class="nav__icon">Tern</a>
     <nav class="nav__links" aria-label="Main">
       <div class="nav__item"><a class="nav__link" href="#memory">Memory</a></div>
+      <div class="nav__item"><a class="nav__link" href="#terminals">Terminals</a></div>
       <div class="nav__item"><a class="nav__link" href="#workflow">Workflow</a></div>
       <div class="nav__item"><a class="nav__link" href="#install">Install</a></div>
       <div class="nav__item"><a class="nav__link" href="#questions">Questions</a></div>
@@ -157,6 +160,25 @@
         <div class="grid bars__row"><span class="bars__name span-5">Cursor 3.33 <b>2,955 MB</b><small>28 processes, 6.1% CPU when idle</small></span><span class="bars__track span-6 start-7"><span class="bars__fill" style="--w: 83%"></span></span></div>
         <div class="grid bars__row"><span class="bars__name span-5">Antigravity 2.8 <b>3,568 MB</b><small>22 processes, 6.4% CPU when idle</small></span><span class="bars__track span-6 start-7"><span class="bars__fill" style="--w: 100%"></span></span></div>
       </div>
+    </div>
+  </section>
+
+  <section class="section" id="terminals" aria-labelledby="terminals-h">
+    <div class="wrap">
+      <div class="grid">
+        <h2 id="terminals-h" class="span-5">Memory next to Terminal and Warp</h2>
+        <p class="span-6 start-7">Three terminals in one window, each running Claude Code. Warp was measured as it was already in use, with four Claude Code tabs open for 11 hours. <a class="link" href="https://github.com/Nirmitee-tech/tern/blob/main/tests/compare.mjs">Read the terminal script</a></p>
+      </div>
+      <div class="bars" data-visual role="img" aria-label="Memory with three Claude Code sessions: Tern 111 MB, Terminal 167 MB, Warp 623 MB">
+        <div class="grid bars__row bars__row--tern"><span class="bars__name span-5">Tern <b>111 MB</b><small>0% CPU when idle</small></span><span class="bars__track span-6 start-7"><span class="bars__fill" style="--w: 17.8%"></span></span></div>
+        <div class="grid bars__row"><span class="bars__name span-5">Terminal (macOS) <b>167 MB</b><small>0.1% CPU when idle</small></span><span class="bars__track span-6 start-7"><span class="bars__fill" style="--w: 26.8%"></span></span></div>
+        <div class="grid bars__row"><span class="bars__name span-5">Warp <b>623 MB</b><small>1.6% CPU when idle</small></span><span class="bars__track span-6 start-7"><span class="bars__fill" style="--w: 100%"></span></span></div>
+      </div>
+      <dl class="stats">
+        <div><dt>Tern printing a million lines, against Terminal's 14.7 s</dt><dd class="t-stat">3.0 s</dd></div>
+        <div><dt>Tern's CPU for 50 lines a second, against Terminal's 10.2%</dt><dd class="t-stat">0.6%</dd></div>
+        <div><dt>Tern after the output tests, against Terminal's 229 MB</dt><dd class="t-stat">118 MB</dd></div>
+      </dl>
     </div>
   </section>
 
@@ -269,7 +291,7 @@
           <a class="nav__logo" href="#top"><img src="img/icon-64.png" width="28" height="28" alt="" class="nav__icon" loading="lazy">Tern</a>
           <p class="footer__lede">A terminal workspace for AI coding agents.</p>
         </div>
-        <div class="span-2 footer__col"><h3>Memory</h3><ul><li><a href="#memory">Comparison</a></li><li><a href="https://github.com/Nirmitee-tech/tern/blob/main/tests/compare-ide.mjs">Script</a></li></ul></div>
+        <div class="span-2 footer__col"><h3>Memory</h3><ul><li><a href="#memory">Editors</a></li><li><a href="#terminals">Terminals</a></li></ul></div>
         <div class="span-2 footer__col"><h3>Workflow</h3><ul><li><a href="#workflow">Steps</a></li><li><a href="https://github.com/Nirmitee-tech/tern/blob/main/docs/history.md">Decision log</a></li></ul></div>
         <div class="span-2 footer__col"><h3>Install</h3><ul><li><a href="#install">One line</a></li><li><a href="https://github.com/Nirmitee-tech/tern/releases">Releases</a></li></ul></div>
         <div class="span-2 footer__col"><h3>Questions</h3><ul><li><a href="#questions">Answers</a></li><li><a href="https://github.com/Nirmitee-tech/tern">GitHub</a></li></ul></div>

@@ -8,7 +8,8 @@
   <b>Replace your IDE with your terminal.</b><br>
   Run Claude Code, Codex or aider in a terminal for each project, with the parts of an IDE you still use beside
   it: files, search, an editor, git changes, history and branches. One native macOS app: three projects take
-  about 190 MB, where VS Code, Cursor and Antigravity take 2.2 to 3.6 GB.
+  about 190 MB, where VS Code, Cursor and Antigravity take 2.2 to 3.6 GB. It is lighter than macOS Terminal and
+  Warp too.
 </p>
 
 <p align="center">
@@ -16,6 +17,7 @@
   <a href="#install">Install</a> ·
   <a href="#what-you-get">Features</a> ·
   <a href="#tern-vs-vs-code-cursor-and-antigravity">Compared with VS Code, Cursor and Antigravity</a> ·
+  <a href="#compared-with-other-terminals">Compared with Terminal and Warp</a> ·
   <a href="CONTRIBUTING.md">Contributing</a>
 </p>
 
@@ -47,7 +49,16 @@ measured on an M4 Pro:
 | Cursor | 2,955 MB | 6.1% | 28 |
 | Antigravity | 3,568 MB | 6.4% | 22 |
 
-How it was measured, the terminal comparison (Terminal and Warp) and how to run both yourself are under
+Next to other terminals, with three terminals in one window, each running Claude Code:
+
+| | Memory | CPU when idle | 1,000,000 lines printed | 50 lines a second |
+| --- | --- | --- | --- | --- |
+| **Tern** | **111 MB** | **0%** | **3.0 s** | **0.6% CPU** |
+| Terminal (macOS) | 167 MB | 0.1% | 14.7 s | 10.2% CPU |
+| Warp | 623 MB | 1.6% | not measured | not measured |
+
+Warp was measured as it was already in use, with four Claude Code tabs open for 11 hours, so its figure includes
+their history. How both comparisons were measured, and how to run them yourself, is under
 [Memory and CPU](#memory-and-cpu).
 
 ## What you get
