@@ -545,6 +545,7 @@ impl Explorer {
                         // New items from the menu go in this folder, or next to this file.
                         let target = if entry.is_dir { entry.path.clone() } else { entry.path.parent().map(Path::to_path_buf).unwrap_or_default() };
                         let me = me.clone();
+                        let full = entry.path.clone();
                         div()
                             .id(("tree-row", ix))
                             .group("tree-row")
@@ -567,6 +568,11 @@ impl Explorer {
                                 }))
                                 .item(PopupMenuItem::new("New folder…").on_click(move |_, window, cx| {
                                     let _ = me2.update(cx, |this, cx| this.start_create(target2.clone(), true, window, cx));
+                                }))
+                                .separator()
+                                .item(PopupMenuItem::new("Copy path").on_click({
+                                    let full = full.clone();
+                                    move |_, _, cx| copy_path(&full, cx)
                                 }))
                             })
                             .child(
@@ -723,6 +729,11 @@ impl Render for Explorer {
             .when(searching && self.searching, |d| d.child(note("Searching…".into(), 0)))
             .child(list)
     }
+}
+
+/// Puts a file's or folder's full path on the clipboard, as the item's "Copy path" does.
+fn copy_path(path: &Path, cx: &mut App) {
+    cx.write_to_clipboard(ClipboardItem::new_string(path.display().to_string()));
 }
 
 #[cfg(test)]

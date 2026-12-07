@@ -133,6 +133,15 @@ try {
   s = await waitFor((w) => w.files.includes('  components'));
   check(fs.statSync(path.join(proj, 'src/components')).isDirectory() && s.files.includes('  components'), 'the folder is created inside it');
 
+  // Right-click a file, then Copy path from its menu (a real click on the item): its full path goes on the clipboard.
+  execFileSync('pbcopy', { input: '' });
+  const readmeRow = s.files.indexOf('README.md');
+  await send({ cmd: 'mouse', x: LIST_X, y: ROW(readmeRow), button: 'right' });
+  await shot('files-5-copy-path.png');
+  await send({ cmd: 'mouse', x: LIST_X + 37, y: ROW(readmeRow) + 65 }); // the third item, under a separator
+  const copied = execFileSync('pbpaste', { encoding: 'utf8' });
+  check(copied === path.join(proj, 'README.md'), `Copy path on a file copies its full path (${copied})`);
+
   // Drag a file from the tree onto the terminal: its path is typed, escaped for the shell.
   s = await state();
   const shotRow = s.files.indexOf('Screen Shot (1).png');

@@ -73,7 +73,7 @@ their history. How both comparisons were measured, and how to run them yourself,
   (**Settings → Terminal list**, or **View → Show terminals as**) and the list shows your projects instead,
   with the selected project's terminals as tabs above the terminal. ⌘N adds a folder as a project, ⌘T adds a tab
   to the project you're in, in the same folder, and ⌘1 … ⌘9 pick its tabs. Right-click a project (or its **⋯**) to
-  rename or colour it, add a terminal to it, file it under a section, or close its terminals.
+  rename or colour it, copy its folder's path, add a terminal to it, file it under a section, or close its terminals.
 - **Drag to sort and group.** Drag projects up and down the list, and tabs along the tab bar. Sections are named
   headings that hold projects ("Move to section → New section…" in a project's menu): drop a project on a section to
   file it there, next to a project to put it in that project's section, and drag a section to move it with its
@@ -103,6 +103,7 @@ their history. How both comparisons were measured, and how to run them yourself,
   1 MB, and searched a folder of 21,000 files in under a second in testing.
 - **New file and new folder**, from the panel header or by right-clicking a folder. `src/routes/tags.ts` creates
   the folders too.
+- **Copy path**: right-click a file or folder to copy its full path.
 - **Drag a file onto a terminal** to type its path, escaped for the shell. Files dragged in from Finder work too.
 
 ### Editor

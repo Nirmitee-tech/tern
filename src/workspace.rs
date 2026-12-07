@@ -571,6 +571,15 @@ impl WorkspaceView {
         }
     }
 
+    /// Puts a project's folder on the clipboard: the repository (or folder) the terminal it shows
+    /// was opened in, which its name comes from.
+    fn copy_project_path(&mut self, project: &Option<String>, cx: &mut Context<Self>) {
+        if let Some(ix) = self.project_tab(project, cx) {
+            let path = self.terminals[ix].read(cx).root().display().to_string();
+            cx.write_to_clipboard(ClipboardItem::new_string(path));
+        }
+    }
+
     fn reveal_terminal(&mut self, id: &str, cx: &mut Context<Self>) {
         if let Some(ix) = self.term_ix(id, cx) {
             let path = self.terminals[ix].read(cx).info.cwd.clone();
@@ -1320,13 +1329,13 @@ impl WorkspaceView {
             }
             "project" => {
                 // Projects: "new" (a folder, as ⌘N adds one); by place in the list, "select", "rename",
-                // "color" (value) and "new_terminal", as the project's row and its menu do.
+                // "color" (value), "copy_path" and "new_terminal", as the project's row and its menu do.
                 match req["op"].as_str().unwrap_or("") {
                     "new" => match req["path"].as_str() {
                         Some(p) => self.add_project(PathBuf::from(p), cx),
                         None => return serde_json::json!({"error": "path missing"}),
                     },
-                    op @ ("select" | "rename" | "color" | "new_terminal" | "new_section" | "to_section") => {
+                    op @ ("select" | "rename" | "color" | "copy_path" | "new_terminal" | "new_section" | "to_section") => {
                         // As the project's row and its menu do. "to_section" takes a section's place in
                         // the list as value, or null for none.
                         let ix = req["index"].as_u64().unwrap_or(0) as usize;
@@ -1335,6 +1344,7 @@ impl WorkspaceView {
                             "select" => self.select_project(p, window, cx),
                             "rename" => self.rename_project(p, cx),
                             "color" => self.color_project(p, req["value"].as_str().map(String::from), cx),
+                            "copy_path" => self.copy_project_path(&p, cx),
                             "new_section" => self.move_to_new_section(p, cx),
                             "to_section" => {
                                 let sid = req["value"].as_u64().and_then(|n| self.sections(cx).get(n as usize).map(|s| s.id.clone()));
@@ -2571,6 +2581,7 @@ fn project_menu(ws: WeakEntity<WorkspaceView>, project: Option<String>, menu: Po
     let Some(view) = ws.upgrade() else { return menu };
     let count = view.read(cx).project_members(&None, cx).len();
     let mut menu = menu.item(PopupMenuItem::new("Rename project…").on_click(on_ws(&ws, |v, _, cx| v.rename_project(None, cx))));
+    menu = menu.item(PopupMenuItem::new("Copy path").on_click(on_ws(&ws, |v, _, cx| v.copy_project_path(&None, cx))));
     let w = ws.clone();
     let pick: Rc<dyn Fn(Option<String>, &mut Window, &mut App)> = Rc::new(move |color, _, cx| {
         let _ = w.update(cx, |v, cx| v.color_project(None, color, cx));
@@ -2596,6 +2607,10 @@ fn group_menu(ws: WeakEntity<WorkspaceView>, gid: String, menu: PopupMenu, windo
         let g = g.clone();
         v.later(cx, move |v, window, cx| v.start_rename_group(&g, window, cx));
     })));
+    if tabs {
+        let g = gid.clone();
+        menu = menu.item(PopupMenuItem::new("Copy path").on_click(on_ws(&ws, move |v, _, cx| v.copy_project_path(&Some(g.clone()), cx))));
+    }
     let (w, g) = (ws.clone(), gid.clone());
     let pick: Rc<dyn Fn(Option<String>, &mut Window, &mut App)> = Rc::new(move |color, _, cx| {
         let _ = w.update(cx, |v, cx| v.set_group_color(&g, color, cx));

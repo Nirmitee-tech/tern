@@ -149,6 +149,15 @@ try {
   await send({ cmd: 'mouse', x: 120, y: 64, button: 'right' });
   await shot('projects-2b-menu.png');
   await key('escape');
+
+  // Copy path, in a project's menu, puts the project's folder on the clipboard: for a git project its
+  // repository's top folder, even when the tab it shows is in a subfolder.
+  const pasted = () => execFileSync('pbpaste', { encoding: 'utf8' });
+  execFileSync('pbcopy', { input: '' });
+  await send({ cmd: 'project', op: 'copy_path', index: 0 });
+  check(pasted() === work, `Copy path on a project copies its folder (${pasted()})`);
+  await send({ cmd: 'project', op: 'copy_path', index: 1 });
+  check(pasted() === app, `Copy path on a git project copies the repository's folder (${pasted()})`);
   await send({ cmd: 'project', op: 'new_terminal', index: 0 });
   s = await waitFor((s) => s.projects[0].count === 2);
   check(projects(s).startsWith(`${workName}:2*`) && active(s).group === null, `"New terminal" on that project adds one to it (${projects(s)})`);
