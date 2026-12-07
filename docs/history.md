@@ -146,6 +146,9 @@ Scope rule: few features. A new feature has to serve one of the four above.
 | Find the `tern` command next to the app, or by walking up to the repo | A path baked in at build time broke after the repo moved. |
 | Build the app in `target/app.noindex/` | Spotlight indexed the build copy and listed Tern twice. |
 | Mouse wheel: reports to programs that ask, ↑/↓ in other full-screen programs, else scrollback | What other terminals do; Claude Code's full-screen mode scrolls its own view from wheel reports. |
+| Clicks, drags, releases and motion: reports to programs that ask (?1000/1002/1003), Shift-drag selects in Tern | What other terminals do. Claude Code's and Codex's full-screen modes place their cursor, select and scroll from these reports; Shift is the usual way past them. A drag past the terminal's edge is reported on its first or last row. |
+| A drag is followed over the whole window, not only over the terminal | GPUI calls an element's move and release handlers only while the pointer is over it, so a selection stopped at the edge and a release outside was missed. The terminal listens at window level while it paints. |
+| A selection held past the top or bottom scrolls every 50 ms, faster the further past | Selecting more than a screen needed it; the pointer often rests past the edge without moving. |
 | One search box for file names and text in files | Covers both "find a file" and "find where this is used" without a second panel. |
 | Search with the `ignore` crate's parallel walker, skipping gitignored, binary and >1 MB files; 200 names, 1,000 lines | Same rules as ripgrep. Single-threaded on GPUI's background executor took 34 s cold on a 21,000-file folder; parallel takes under 1 s warm. |
 | A dropped path is typed backslash-escaped, as a paste | Matches Terminal.app, so shells read it; as a paste, Claude Code attaches dropped images. |
@@ -218,6 +221,15 @@ Measure memory and CPU (`node tests/measure.mjs`) before and after changes: seve
   mouse reports (`?1000/1002/1003/1006`). Tern did not support mouse reporting, so the wheel became ↑/↓ keys, which
   Claude Code reads as prompt-history keys. The wheel now sends wheel reports to programs that ask for them
   (`src/terminal/mouse.rs`, checked by `tests/mouse.mjs`); arrow keys remain only for programs like `less`.
+- Clicking and dragging in Claude Code and Codex did nothing useful (2026-12-07): both take the alternate screen
+  and ask for click, drag and motion reports (Codex 0.174 too), but Tern sent them only the wheel. A click selected
+  text in Tern instead of placing the agent's cursor, and a drag selected Tern's copy of the alternate screen, which
+  has no scrollback, so it could not scroll and was redrawn away while the agent answered. Clicks, drags, releases
+  and motion now go to programs that ask for them. Checked by `tests/mouse.mjs`, and by hand in Claude Code 2.1.337
+  and Codex 0.174: a click in the prompt moves the cursor there, a drag selects in Claude Code's view.
+- A selection could not be dragged past the edge of a terminal, in any program: the drag stopped at the edge, never
+  scrolled, and a release outside the terminal was missed. Drags are now followed over the whole window, and a
+  selection held past the top or bottom scrolls the scrollback (`tests/mouse.mjs`).
 
 - The drag test failed about one run in four: a test window behind other windows had not drawn its latest
   state, and GPUI hit-tests the pointer against the last drawn frame. The test socket now draws the window before

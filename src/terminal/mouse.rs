@@ -1,4 +1,5 @@
-//! What a mouse wheel does in a terminal, decided from the modes the running program turned on.
+//! What the mouse does in a terminal, decided from the modes the running program turned on: the
+//! wheel, and clicks, drags and motion for programs that asked for mouse reports.
 
 use alacritty_terminal::term::TermMode;
 
@@ -32,8 +33,51 @@ pub fn wheel(mode: TermMode, lines: i32, col: usize, row: usize, mods: Mods) -> 
     Wheel::Scrollback(lines)
 }
 
-/// One mouse report (a press) for `button`, in the encoding the program asked for. Empty when the
-/// cell cannot be expressed in that encoding.
+/// A mouse button, numbered as mouse reports number it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Button {
+    Left = 0,
+    Middle = 1,
+    Right = 2,
+}
+
+/// True when the running program asked to be told about clicks (Claude Code's and Codex's
+/// full-screen modes, opencode, vim with mouse=a, htop). Tern then sends it presses, drags and
+/// releases instead of selecting text itself; Shift-drag still selects.
+pub fn reporting(mode: TermMode) -> bool {
+    mode.intersects(TermMode::MOUSE_MODE)
+}
+
+/// A press of `button` on the 0-based screen cell `col`, `row`.
+pub fn press(mode: TermMode, button: Button, col: usize, row: usize, mods: Mods) -> Vec<u8> {
+    report(mode, button as u32, col, row, mods)
+}
+
+/// `button` let go. SGR reports say which button and end in `m`; the older encodings only say
+/// that a button was let go (button 3).
+pub fn release(mode: TermMode, button: Button, col: usize, row: usize, mods: Mods) -> Vec<u8> {
+    if mode.contains(TermMode::SGR_MOUSE) {
+        let mut bytes = report(mode, button as u32, col, row, mods);
+        bytes.pop();
+        bytes.push(b'm');
+        return bytes;
+    }
+    report(mode, 3, col, row, mods)
+}
+
+/// The pointer moved onto a new cell, with `held` pressed or no button. None when the program did
+/// not ask for that kind of motion: drags need ?1002 or ?1003, motion with no button ?1003.
+pub fn motion(mode: TermMode, held: Option<Button>, col: usize, row: usize, mods: Mods) -> Option<Vec<u8>> {
+    let button = match held {
+        Some(b) if mode.intersects(TermMode::MOUSE_DRAG | TermMode::MOUSE_MOTION) => b as u32,
+        None if mode.contains(TermMode::MOUSE_MOTION) => 3,
+        _ => return None,
+    };
+    Some(report(mode, button + 32, col, row, mods))
+}
+
+/// One mouse report for `button` (a press, or motion when 32 is added), in the encoding the
+/// program asked for. Empty when the cell cannot be expressed in that encoding.
 fn report(mode: TermMode, button: u32, col: usize, row: usize, mods: Mods) -> Vec<u8> {
     let button = button + if mods.shift { 4 } else { 0 } + if mods.alt { 8 } else { 0 } + if mods.ctrl { 16 } else { 0 };
     let (x, y) = (col as u32 + 1, row as u32 + 1);
@@ -95,6 +139,34 @@ mod tests {
         let less = TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL;
         assert_eq!(wheel(less, 2, 0, 0, Mods::default()), send("\x1bOA\x1bOA"));
         assert_eq!(wheel(less, -1, 0, 0, Mods::default()), send("\x1bOB"));
+    }
+
+    #[test]
+    fn clicks_are_reported_as_a_press_and_a_release() {
+        let none = Mods::default();
+        assert_eq!(press(CLAUDE_FULLSCREEN, Button::Left, 4, 2, none), b"\x1b[<0;5;3M");
+        assert_eq!(release(CLAUDE_FULLSCREEN, Button::Left, 4, 2, none), b"\x1b[<0;5;3m");
+        assert_eq!(press(CLAUDE_FULLSCREEN, Button::Right, 0, 0, none), b"\x1b[<2;1;1M");
+        assert_eq!(release(CLAUDE_FULLSCREEN, Button::Middle, 0, 0, none), b"\x1b[<1;1;1m");
+        // The original encoding reports any release as button 3.
+        let x10 = TermMode::MOUSE_REPORT_CLICK;
+        assert_eq!(press(x10, Button::Left, 9, 4, none), vec![0x1b, b'[', b'M', 32, 42, 37]);
+        assert_eq!(release(x10, Button::Left, 9, 4, none), vec![0x1b, b'[', b'M', 35, 42, 37]);
+    }
+
+    #[test]
+    fn drags_and_motion_are_reported_only_when_asked_for() {
+        let none = Mods::default();
+        assert_eq!(motion(CLAUDE_FULLSCREEN, Some(Button::Left), 1, 1, none), Some(b"\x1b[<32;2;2M".to_vec()));
+        assert_eq!(motion(CLAUDE_FULLSCREEN, None, 1, 1, none), Some(b"\x1b[<35;2;2M".to_vec()));
+        // ?1002: drags only.
+        let drag = TermMode::MOUSE_REPORT_CLICK | TermMode::MOUSE_DRAG | TermMode::SGR_MOUSE;
+        assert_eq!(motion(drag, Some(Button::Left), 0, 0, none), Some(b"\x1b[<32;1;1M".to_vec()));
+        assert_eq!(motion(drag, None, 0, 0, none), None);
+        // ?1000: clicks only.
+        let click = TermMode::MOUSE_REPORT_CLICK | TermMode::SGR_MOUSE;
+        assert_eq!(motion(click, Some(Button::Left), 0, 0, none), None);
+        assert!(reporting(click) && !reporting(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL));
     }
 
     #[test]

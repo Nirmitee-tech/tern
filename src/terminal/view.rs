@@ -32,6 +32,8 @@ const PAD_X: f32 = 14.;
 const PAD_Y: f32 = 10.;
 /// Rows the suggestion list shows at once.
 const SUGGEST_ROWS: usize = 8;
+/// How often a selection dragged past the top or bottom scrolls further.
+const AUTOSCROLL_EVERY: Duration = Duration::from_millis(50);
 
 pub enum TerminalEvent {
     /// Folder, branch or running program changed.
@@ -99,7 +101,15 @@ pub struct TerminalView {
     last_full_check: Instant,
     last_output: Instant,
     checking: bool,
+    /// A selection is being dragged (Tern's own, not a program's).
     selecting: bool,
+    /// Where the pointer is while a selection is dragged, to keep scrolling while it is past the
+    /// top or bottom of the text.
+    drag_at: Option<Point<Pixels>>,
+    /// The button a program that asked for mouse reports was told was pressed, until it is let go,
+    /// and the cell it was last told about (motion within one cell is not reported).
+    reported: Option<mouse::Button>,
+    report_cell: Option<(usize, usize)>,
     scroll_px: f32,
     error: Option<String>,
     exited: bool,
@@ -110,6 +120,7 @@ pub struct TerminalView {
     suggest: Option<Suggest>,
     _events: Option<Task<()>>,
     _check: Option<Task<()>>,
+    _autoscroll: Option<Task<()>>,
 }
 
 impl EventEmitter<TerminalEvent> for TerminalView {}
@@ -143,6 +154,9 @@ impl TerminalView {
             last_output: Instant::now(),
             checking: false,
             selecting: false,
+            drag_at: None,
+            reported: None,
+            report_cell: None,
             scroll_px: 0.,
             error: None,
             exited: false,
@@ -151,6 +165,7 @@ impl TerminalView {
             suggest: None,
             _events: None,
             _check: None,
+            _autoscroll: None,
         };
         match Session::spawn(&view.state.cwd, grid, cli_dir.as_deref()) {
             Ok(spawned) => {
@@ -204,6 +219,17 @@ impl TerminalView {
             })
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    /// Where the text grid is drawn: left and top of the first cell, cell width and line height, in
+    /// window pixels (for tests that click on a character).
+    pub fn grid_layout(&self) -> Option<[f32; 4]> {
+        self.layout.get().map(|l| [f32::from(l.origin.x), f32::from(l.origin.y), f32::from(l.cell_w), f32::from(l.line_h)])
+    }
+
+    /// The selected text, if any (for tests).
+    pub fn selection_text(&self) -> Option<String> {
+        self.session.as_ref().and_then(|s| s.term.lock().selection_to_string())
     }
 
     /// Folder to save. While still in the fallback folder, the original (missing) folder is kept
@@ -666,27 +692,87 @@ impl TerminalView {
         self.clear(cx);
     }
 
-    fn grid_point(&self, pos: Point<Pixels>) -> Option<(GridPoint, Side)> {
+    /// The 0-based screen cell under `pos`, held to the grid when the pointer is outside it.
+    fn screen_cell(&self, pos: Point<Pixels>) -> Option<(usize, usize)> {
         let l = self.layout.get()?;
         let s = self.session.as_ref()?;
         let term = s.term.lock();
         let x = f32::from(pos.x - l.origin.x).max(0.);
         let y = f32::from(pos.y - l.origin.y).max(0.);
+        let col = ((x / f32::from(l.cell_w)) as usize).min(term.columns().saturating_sub(1));
+        let row = ((y / f32::from(l.line_h)) as usize).min(term.screen_lines().saturating_sub(1));
+        Some((col, row))
+    }
+
+    /// The grid point under `pos`, for selecting. Above the text it is the start of the top row and
+    /// below it the end of the bottom row, so a selection dragged past an edge takes whole rows.
+    fn grid_point(&self, pos: Point<Pixels>) -> Option<(GridPoint, Side)> {
+        let l = self.layout.get()?;
+        let s = self.session.as_ref()?;
+        let term = s.term.lock();
+        let (cols, rows) = (term.columns(), term.screen_lines());
+        let offset = term.grid().display_offset() as i32;
+        let x = f32::from(pos.x - l.origin.x).max(0.);
+        let y = f32::from(pos.y - l.origin.y);
         let cw = f32::from(l.cell_w);
-        let col = ((x / cw) as usize).min(term.columns().saturating_sub(1));
-        let row = ((y / f32::from(l.line_h)) as i32).min(term.screen_lines() as i32 - 1);
-        let side = if x % cw > cw / 2. { Side::Right } else { Side::Left };
-        let line = row - term.grid().display_offset() as i32;
-        Some((GridPoint::new(Line(line), Column(col)), side))
+        let (row, col, side) = if y < 0. {
+            (0, 0, Side::Left)
+        } else if y >= rows as f32 * f32::from(l.line_h) {
+            (rows as i32 - 1, cols.saturating_sub(1), Side::Right)
+        } else {
+            let col = ((x / cw) as usize).min(cols.saturating_sub(1));
+            let side = if x % cw > cw / 2. { Side::Right } else { Side::Left };
+            ((y / f32::from(l.line_h)) as i32, col, side)
+        };
+        Some((GridPoint::new(Line(row - offset), Column(col)), side))
+    }
+
+    /// True when the running program asked for mouse reports and `mods` does not ask for Tern's own
+    /// selection instead (Shift, as in other terminals).
+    fn reports_mouse(&self, mods: &Modifiers) -> bool {
+        !mods.shift && self.session.as_ref().is_some_and(|s| mouse::reporting(*s.term.lock().mode()))
+    }
+
+    /// Sends a mouse report for the cell under `pos`, made by `make` from the program's modes.
+    fn send_report(&mut self, pos: Point<Pixels>, mods: &Modifiers, make: impl FnOnce(TermMode, usize, usize, Mods) -> Option<Vec<u8>>) {
+        let Some((col, row)) = self.screen_cell(pos) else { return };
+        let Some(mode) = self.session.as_ref().map(|s| *s.term.lock().mode()) else { return };
+        let m = Mods { ctrl: mods.control, alt: mods.alt, shift: mods.shift, cmd: mods.platform };
+        self.report_cell = Some((col, row));
+        if let Some(bytes) = make(mode, col, row, m).filter(|b| !b.is_empty()) {
+            self.write(bytes);
+        }
     }
 
     fn mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
-        let Some((point, side)) = self.grid_point(e.position) else { return };
-        if e.modifiers.platform {
-            self.open_at(point, cx);
+        let button = match e.button {
+            MouseButton::Left => mouse::Button::Left,
+            MouseButton::Middle => mouse::Button::Middle,
+            MouseButton::Right => mouse::Button::Right,
+            _ => return,
+        };
+        if e.modifiers.platform && button == mouse::Button::Left {
+            if let Some((point, _)) = self.grid_point(e.position) {
+                self.open_at(point, cx);
+            }
             return;
         }
+        // A program that asked for mouse reports (Claude Code, Codex) places its cursor, selects
+        // and scrolls its own view from them.
+        if self.reports_mouse(&e.modifiers) {
+            if let Some(s) = &self.session {
+                s.term.lock().selection = None;
+            }
+            self.send_report(e.position, &e.modifiers, |mode, col, row, m| Some(mouse::press(mode, button, col, row, m)));
+            self.reported = Some(button);
+            cx.notify();
+            return;
+        }
+        if button != mouse::Button::Left {
+            return;
+        }
+        let Some((point, side)) = self.grid_point(e.position) else { return };
         let ty = match e.click_count {
             2 => SelectionType::Semantic,
             n if n >= 3 => SelectionType::Lines,
@@ -694,34 +780,67 @@ impl TerminalView {
         };
         if let Some(s) = &self.session {
             let mut term = s.term.lock();
-            if e.modifiers.shift {
-                if let Some(sel) = term.selection.as_mut() {
-                    sel.update(point, side);
-                }
-            } else {
+            match term.selection.as_mut() {
+                Some(sel) if e.modifiers.shift => sel.update(point, side),
                 // A plain click starts an empty selection; it is dropped on release if nothing was dragged.
-                term.selection = Some(Selection::new(ty, point, side));
+                _ => term.selection = Some(Selection::new(ty, point, side)),
             }
         }
         self.selecting = true;
+        self.drag_at = Some(e.position);
         cx.notify();
     }
 
-    fn mouse_move(&mut self, e: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.selecting || e.pressed_button != Some(MouseButton::Left) {
+    /// The pointer moved over the terminal with no drag going on: programs that asked for all
+    /// motion (Claude Code highlights what is under the pointer) are told about it.
+    fn hover_move(&mut self, e: &MouseMoveEvent, _: &mut Window, _: &mut Context<Self>) {
+        if self.selecting || self.reported.is_some() || e.pressed_button.is_some() || !self.reports_mouse(&e.modifiers) {
             return;
         }
-        let Some((point, side)) = self.grid_point(e.position) else { return };
-        if let Some(s) = &self.session {
-            if let Some(sel) = s.term.lock().selection.as_mut() {
-                sel.update(point, side);
-            }
+        if self.screen_cell(e.position) != self.report_cell {
+            self.send_report(e.position, &e.modifiers, |mode, col, row, m| mouse::motion(mode, None, col, row, m));
         }
-        cx.notify();
     }
 
-    fn mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+    /// The pointer moved anywhere, in the window or outside it, during a drag that started in this
+    /// terminal: a selection follows it (and scrolls while it is past the top or bottom), and a
+    /// program that was sent a press is sent the drag.
+    fn drag_move(&mut self, e: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.selecting {
+            if e.pressed_button != Some(MouseButton::Left) {
+                // The button was let go where no release reached us.
+                return self.end_selection(cx);
+            }
+            self.drag_at = Some(e.position);
+            self.extend_selection(e.position);
+            if self.edge_lines(e.position) != 0 {
+                self.autoscroll(cx);
+            }
+            cx.notify();
+        } else if let Some(button) = self.reported {
+            if e.pressed_button.is_none() {
+                let up = MouseUpEvent { button: MouseButton::Left, position: e.position, modifiers: e.modifiers, click_count: 1 };
+                return self.mouse_up(&up, window, cx);
+            }
+            if self.screen_cell(e.position) != self.report_cell {
+                self.send_report(e.position, &e.modifiers, |mode, col, row, m| mouse::motion(mode, Some(button), col, row, m));
+            }
+        }
+    }
+
+    fn mouse_up(&mut self, e: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(button) = self.reported.take() {
+            self.send_report(e.position, &e.modifiers, |mode, col, row, m| Some(mouse::release(mode, button, col, row, m)));
+        }
+        if self.selecting && e.button == MouseButton::Left {
+            self.end_selection(cx);
+        }
+    }
+
+    fn end_selection(&mut self, cx: &mut Context<Self>) {
         self.selecting = false;
+        self.drag_at = None;
+        self._autoscroll = None;
         if let Some(s) = &self.session {
             let mut term = s.term.lock();
             if term.selection.as_ref().is_some_and(|sel| sel.is_empty()) {
@@ -729,6 +848,62 @@ impl TerminalView {
             }
         }
         cx.notify();
+    }
+
+    fn extend_selection(&mut self, pos: Point<Pixels>) {
+        let Some((point, side)) = self.grid_point(pos) else { return };
+        if let Some(s) = &self.session
+            && let Some(sel) = s.term.lock().selection.as_mut()
+        {
+            sel.update(point, side);
+        }
+    }
+
+    /// Lines to scroll each step for a selection dragged to `pos`: positive above the text (towards
+    /// older output), negative below it, faster the further past the edge; 0 inside.
+    fn edge_lines(&self, pos: Point<Pixels>) -> i32 {
+        let (Some(l), Some(s)) = (self.layout.get(), &self.session) else { return 0 };
+        let line_h = f32::from(l.line_h);
+        let top = f32::from(l.origin.y);
+        let bottom = top + s.term.lock().screen_lines() as f32 * line_h;
+        let y = f32::from(pos.y);
+        let lines = |past: f32| 1 + ((past / (line_h * 2.)) as i32).min(15);
+        if y < top {
+            lines(top - y)
+        } else if y >= bottom {
+            -lines(y - bottom)
+        } else {
+            0
+        }
+    }
+
+    /// Keeps scrolling a selection dragged past the top or bottom of the text, while the pointer
+    /// stays there, even if it does not move.
+    fn autoscroll(&mut self, cx: &mut Context<Self>) {
+        if self._autoscroll.is_some() {
+            return;
+        }
+        self._autoscroll = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(AUTOSCROLL_EVERY).await;
+                match this.update(cx, |this, cx| this.autoscroll_step(cx)) {
+                    Ok(true) => {}
+                    _ => break,
+                }
+            }
+            let _ = this.update(cx, |this, _| this._autoscroll = None);
+        }));
+    }
+
+    /// Returns true to keep scrolling.
+    fn autoscroll_step(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(pos) = self.drag_at.filter(|_| self.selecting) else { return false };
+        let lines = self.edge_lines(pos);
+        let Some(s) = self.session.as_ref().filter(|_| lines != 0) else { return false };
+        s.term.lock().scroll_display(Scroll::Delta(lines));
+        self.extend_selection(pos);
+        cx.notify();
+        true
     }
 
     fn scroll(&mut self, e: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -741,14 +916,10 @@ impl TerminalView {
             return;
         }
         self.scroll_px -= lines as f32 * f32::from(l.line_h);
-        let Some((point, _)) = self.grid_point(e.position) else { return };
+        let Some((col, row)) = self.screen_cell(e.position) else { return };
         let m = &e.modifiers;
         let mods = Mods { ctrl: m.control, alt: m.alt, shift: m.shift, cmd: m.platform };
-        let action = {
-            let term = s.term.lock();
-            let row = (point.line.0 + term.grid().display_offset() as i32).max(0) as usize;
-            mouse::wheel(*term.mode(), lines, point.column.0, row, mods)
-        };
+        let action = mouse::wheel(*s.term.lock().mode(), lines, col, row, mods);
         match action {
             Wheel::Send(bytes) => {
                 if !bytes.is_empty() {
@@ -757,6 +928,10 @@ impl TerminalView {
             }
             Wheel::Scrollback(n) => {
                 s.term.lock().scroll_display(Scroll::Delta(n));
+                // A selection being dragged grows to wherever the pointer now is in the text.
+                if self.selecting {
+                    self.extend_selection(e.position);
+                }
                 cx.notify();
             }
         }
@@ -1049,6 +1224,7 @@ impl Render for TerminalView {
             let term = session.term.clone();
             let layout = self.layout.clone();
             let weak = cx.entity().downgrade();
+            let drag = weak.clone();
             canvas(
                 move |bounds, window, cx| {
                     let mut resize = |size: GridSize| {
@@ -1076,6 +1252,20 @@ impl Render for TerminalView {
                     for (b, color) in frame.cursor {
                         window.paint_quad(fill(b, color));
                     }
+                    // A drag that started here is followed over the whole window and past its edges:
+                    // the terminal's own handlers only hear the pointer while it is over the terminal.
+                    let moved = drag.clone();
+                    window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
+                        if phase == DispatchPhase::Bubble {
+                            let _ = moved.update(cx, |this, cx| this.drag_move(e, window, cx));
+                        }
+                    });
+                    let released = drag.clone();
+                    window.on_mouse_event(move |e: &MouseUpEvent, phase, window, cx| {
+                        if phase == DispatchPhase::Bubble {
+                            let _ = released.update(cx, |this, cx| this.mouse_up(e, window, cx));
+                        }
+                    });
                 },
             )
             .size_full()
@@ -1097,8 +1287,9 @@ impl Render for TerminalView {
             .on_action(cx.listener(Self::select_all))
             .on_action(cx.listener(Self::clear_action))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
-            .on_mouse_move(cx.listener(Self::mouse_move))
-            .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
+            .on_mouse_down(MouseButton::Middle, cx.listener(Self::mouse_down))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::mouse_down))
+            .on_mouse_move(cx.listener(Self::hover_move))
             .on_scroll(cx.listener(Self::scroll))
             .drag_over::<DraggedPath>(|s, _, _, _| s.bg(c(theme::HOVER)))
             .drag_over::<ExternalPaths>(|s, _, _, _| s.bg(c(theme::HOVER)))

@@ -1224,7 +1224,7 @@ impl WorkspaceView {
                 serde_json::json!({
                     "id": t.state.id, "name": t.display_name(), "cwd": t.info.cwd, "project": t.root(), "branch": t.info.branch,
                     "color": t.state.color, "group": t.state.group,
-                    "process": t.info.process, "active": self.active == Some(i), "screen": t.screen_text(),
+                    "process": t.info.process, "active": self.active == Some(i), "screen": t.screen_text(), "selection": t.selection_text(), "grid": t.grid_layout(),
                     "suggestions": suggestions, "suggested": suggested,
                 })
             })

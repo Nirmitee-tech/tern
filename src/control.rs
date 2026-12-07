@@ -171,7 +171,8 @@ fn handle(req: &Value, testing: bool, cx: &mut App) -> Value {
     }
 }
 
-/// A real click (`mouse`: x, y, button "left"/"right", kind "click"/"move"/"scroll" with `lines`/"drag" to `to_x`, `to_y`
+/// A real click (`mouse`: x, y, button "left"/"right", kind "click"/"move"/"scroll" with `lines` (and `held` while a
+/// drag is held)/"drag" to `to_x`, `to_y`
 /// (with `hold`, not let go until a "release" at x, y)/"file_drop" of `paths`) or key press
 /// (`key`: "down", "enter", "escape"…, with `char` for the text a key types and `mods` such as
 /// "cmd-shift"), in logical window pixels.
@@ -194,7 +195,9 @@ fn send_input(req: &Value, window: &mut Window, cx: &mut App) -> Value {
     }
     let position = point(px(req["x"].as_f64().unwrap_or(0.) as f32), px(req["y"].as_f64().unwrap_or(0.) as f32));
     let button = if req["button"] == "right" { MouseButton::Right } else { MouseButton::Left };
-    window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: None, modifiers }), cx);
+    // `held`: the left button is still down from a "drag" with `hold`, as when the wheel turns mid-drag.
+    let held = (req["held"] == true).then_some(MouseButton::Left);
+    window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: held, modifiers }), cx);
     if req["kind"] == "drag" {
         // Press at x, y, move in steps with the button held, release at to_x, to_y.
         let to = point(px(req["to_x"].as_f64().unwrap_or(0.) as f32), px(req["to_y"].as_f64().unwrap_or(0.) as f32));

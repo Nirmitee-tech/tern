@@ -93,6 +93,8 @@ their history. How both comparisons were measured, and how to run them yourself,
   closes the list. Programs you run (vim, Claude Code, ssh) get every key untouched.
 - **Paths and links you can click.** ⌘-click `src/app.ts:12:5` in any output to open the file at that line, or a
   link to open it in the browser. `tern <file>` opens a file from the shell.
+- **Selecting text.** Drag a selection past the top or bottom of the terminal and it keeps scrolling while you hold
+  it there; turning the wheel mid-drag grows it too. Double-click selects a word, triple-click a line.
 
 ### Files
 
@@ -129,8 +131,10 @@ their history. How both comparisons were measured, and how to run them yourself,
 
 ### Made for AI agents in the terminal
 
-- **Claude Code's full-screen mode scrolls properly**: Tern sends mouse wheel events to programs that ask for them,
-  as other terminals do.
+- **The mouse works in Claude Code's and Codex's full-screen modes**: Tern sends the wheel, clicks, drags and pointer
+  motion to programs that ask for them, as other terminals do. Click in the prompt to put the cursor there, drag to
+  select in the agent's own view (it scrolls when you drag past the edge), and scroll its conversation with the
+  wheel. Hold Shift to select with Tern instead.
 - **Hand files to an agent by dragging them**: drop a screenshot on Claude Code to attach it.
 - **Background agents cost almost nothing**: terminals you aren't looking at keep running but aren't drawn.
 - **See what each terminal is running** at a glance in the list.
