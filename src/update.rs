@@ -127,7 +127,7 @@ pub fn check(manual: bool, cx: &mut App) {
     let task = cx.background_spawn(async move { fetch(&url).and_then(|text| parse_release(&text)) });
     cx.spawn(async move |cx| {
         let result = task.await;
-        let _ = cx.update(|cx| {
+        cx.update(|cx| {
             let u = cx.global_mut::<Updates>();
             u.checking = false;
             let status = match result {
@@ -150,7 +150,7 @@ pub fn check(manual: bool, cx: &mut App) {
                 // "Up to date" is shown for a few seconds, then goes away.
                 cx.spawn(async move |cx| {
                     cx.background_executor().timer(Duration::from_secs(5)).await;
-                    let _ = cx.update(|cx| {
+                    cx.update(|cx| {
                         if cx.global::<Updates>().status == Status::UpToDate {
                             set_status(Status::Idle, cx);
                         }
@@ -189,7 +189,7 @@ pub fn install(cx: &mut App) {
     });
     cx.spawn(async move |cx| {
         let result = task.await;
-        let _ = cx.update(|cx| match result {
+        cx.update(|cx| match result {
             Ok(()) => set_status(Status::Ready(release), cx),
             Err(error) => set_status(Status::Failed { release: Some(release), error }, cx),
         });
@@ -216,7 +216,7 @@ pub fn restart(cx: &mut App) {
         let answer = window.prompt(PromptLevel::Warning, "Restart Tern to finish updating?", Some(&detail), &["Restart", "Later"], cx);
         cx.spawn(async move |cx| {
             if answer.await == Ok(0) {
-                let _ = cx.update(|cx| crate::app::quit_then_open(Some(app), cx));
+                cx.update(|cx| crate::app::quit_then_open(Some(app), cx));
             }
         })
         .detach();
@@ -380,11 +380,14 @@ pub fn needs_attention(cx: &App) -> bool {
     matches!(cx.global::<Updates>().status, Status::Available(_) | Status::Ready(_) | Status::Failed { .. })
 }
 
+/// A button for an update: its label and what a click does.
+pub type Action = (&'static str, fn(&mut App));
+
 /// The card above the settings button that offers an update and shows how it is going, or None
 /// when there is nothing to say.
 pub fn banner(cx: &App) -> Option<AnyElement> {
     let status = cx.global::<Updates>().status.clone();
-    let (icon, tint, title, detail, action): (&'static str, theme::Token, String, String, Option<(&'static str, fn(&mut App))>) = match &status {
+    let (icon, tint, title, detail, action): (&'static str, theme::Token, String, String, Option<Action>) = match &status {
         Status::Idle => return None,
         Status::Checking => ("icons/refresh-cw.svg", theme::MUTED, "Checking for updates…".into(), format!("You have {}", current()), None),
         Status::UpToDate => ("icons/circle-check.svg", theme::GREEN, "Tern is up to date".into(), format!("Version {}", current()), None),

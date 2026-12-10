@@ -81,7 +81,10 @@ their history. How both comparisons were measured, and how to run them yourself,
   project of its own. With the list layout, drag terminals and groups the same way.
 - **Project colours.** Give a project (or group) a colour and it becomes the window's accent while that project is
   shown: the cursor, the marker on the active row and tab, the Files and Git buttons, the editor's caret and buttons.
-  A project with no colour uses the theme's amber. Each window follows its own project.
+  A project with no colour uses the theme's amber. Each window follows its own project, and each project's row in the
+  list keeps its own colour.
+- **Each project keeps its own files and panels.** Open files, whether Files or Git is open, the file search and the
+  commit message belong to the project: switching projects swaps them, and they come back with the project.
 - **Groups and colours.** "Group this project's terminals" puts all terminals of a git project under one header.
   Every terminal has a menu (its **⋯** or a right-click) to rename it, copy its path, colour it (its whole row is
   tinted), move it to a group or close it.
@@ -101,14 +104,18 @@ their history. How both comparisons were measured, and how to run them yourself,
 - **Project tree** (⌘B) for the active terminal's project. Hover a folder for a button that opens a terminal there.
 - **Search** across file names and the text inside files. It skips what git ignores, binary files and files over
   1 MB, and searched a folder of 21,000 files in under a second in testing.
-- **New file and new folder**, from the panel header or by right-clicking a folder. `src/routes/tags.ts` creates
-  the folders too.
-- **Copy path**: right-click a file or folder to copy its full path.
+- **New file and new folder**, from the panel header or by right-clicking a folder. The header's buttons create in
+  the folder you selected last (or next to the selected file); click the empty part of the list to create in the
+  project's folder again. `src/routes/tags.ts` creates the folders too.
+- **Copy path** and **Show in Finder**: right-click a file or folder.
 - **Drag a file onto a terminal** to type its path, escaped for the shell. Files dragged in from Finder work too.
+  Dropped from Finder on the title bar, the tab bar or the editor, a file opens in the editor instead.
 
 ### Editor
 
 - Syntax highlighting for common languages, search, and save (⌘S).
+- **A new text file** to paste into and read (**Text** in the title bar, ⌥⌘N, or **File → New text file**). It is
+  untitled until you save it: ⌘S asks where, and closing it with text in it asks whether to save it first.
 - Files changed on disk by another program (an agent, a formatter, a build) reload by themselves. If you have unsaved
   edits, Tern asks first.
 
@@ -200,6 +207,7 @@ without warnings.
 | ⌘O | Open a folder as a new workspace |
 | ⇧⌘N | New Tern window |
 | ⌘S | Save the open file |
+| ⌥⌘N | New text file, untitled until saved |
 | ⌘W / ⇧⌘W | Close the tab / the window |
 | ⌘= / ⌘- / ⌘0 | Text size bigger / smaller / reset |
 | ⌘, | Settings |

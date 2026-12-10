@@ -52,6 +52,9 @@ enum Body {
 
 struct Tab {
     path: PathBuf,
+    /// A text file with no name yet: `path` is only its name ("Untitled-1") until it is saved
+    /// somewhere.
+    untitled: bool,
     body: Body,
     mtime: Option<SystemTime>,
     notice: Option<Notice>,
@@ -78,9 +81,32 @@ pub struct EditorArea {
     tabs: Vec<Tab>,
     active: Option<usize>,
     focus: FocusHandle,
+    /// The project's folder, where Save asks to put an untitled file.
+    folder: Option<PathBuf>,
 }
 
 impl EventEmitter<EditorEvent> for EditorArea {}
+
+/// Tabs on their way from one project's editor to another's (see `EditorArea::take_tabs`).
+pub struct Moved(Vec<Tab>);
+
+/// Keep a text tab's unsaved mark up to date as it is edited.
+fn watch_edits(state: &Entity<EditorState>, cx: &mut Context<EditorArea>) -> Subscription {
+    cx.subscribe(state, |this, state, event: &InputEvent, cx| {
+        if !matches!(event, InputEvent::Change) {
+            return;
+        }
+        let now = state.read(cx).text().to_string();
+        let tab = this.tabs.iter_mut().find(|t| matches!(&t.body, Body::Text { state: s, .. } if *s == state));
+        if let Some(Body::Text { saved, dirty, .. }) = tab.map(|t| &mut t.body) {
+            let d = now != *saved;
+            if d != *dirty {
+                *dirty = d;
+                cx.notify();
+            }
+        }
+    })
+}
 
 fn mtime(path: &Path) -> Option<SystemTime> {
     std::fs::metadata(path).ok().filter(|m| m.is_file()).and_then(|m| m.modified().ok())
@@ -109,6 +135,11 @@ fn language_for(path: &Path) -> &'static str {
         "yml" | "yaml" => "yaml",
         _ => "text",
     }
+}
+
+/// Long lines wrap in prose (Markdown and plain text) and stay on one line in code.
+fn wraps(path: &Path) -> bool {
+    matches!(path.extension().and_then(|e| e.to_str()), Some("md" | "mdx" | "markdown" | "txt"))
 }
 
 enum Loaded {
@@ -153,7 +184,11 @@ fn size_label(n: u64) -> String {
 
 impl EditorArea {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        EditorArea { tabs: vec![], active: None, focus: cx.focus_handle() }
+        EditorArea { tabs: vec![], active: None, focus: cx.focus_handle(), folder: None }
+    }
+
+    pub fn set_folder(&mut self, folder: PathBuf) {
+        self.folder = Some(folder);
     }
 
     pub fn is_empty(&self) -> bool {
@@ -164,12 +199,13 @@ impl EditorArea {
         self.focus.contains_focused(window, cx)
     }
 
+    /// The files to reopen next time: untitled ones are not on disk, so they are left out.
     pub fn open_files(&self) -> Vec<PathBuf> {
-        self.tabs.iter().filter(|t| !matches!(t.body, Body::Diff { .. })).map(|t| t.path.clone()).collect()
+        self.tabs.iter().filter(|t| !matches!(t.body, Body::Diff { .. }) && !t.untitled).map(|t| t.path.clone()).collect()
     }
 
     pub fn active_file(&self) -> Option<PathBuf> {
-        self.active.and_then(|i| self.tabs.get(i)).filter(|t| !matches!(t.body, Body::Diff { .. })).map(|t| t.path.clone())
+        self.active.and_then(|i| self.tabs.get(i)).filter(|t| !matches!(t.body, Body::Diff { .. }) && !t.untitled).map(|t| t.path.clone())
     }
 
     pub fn tab_names(&self) -> Vec<String> {
@@ -229,16 +265,16 @@ impl EditorArea {
     }
 
     pub fn open(&mut self, path: PathBuf, line: Option<(u32, u32)>, focus: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let ix = match self.tabs.iter().position(|t| t.path == path && !matches!(t.body, Body::Diff { .. })) {
+        let ix = match self.tabs.iter().position(|t| t.path == path && !t.untitled && !matches!(t.body, Body::Diff { .. })) {
             Some(ix) => ix,
             None => {
                 let body = match load(&path) {
-                    Loaded::Text(text) => self.text_body(&path, text, false, window, cx),
-                    Loaded::Missing => self.text_body(&path, String::new(), true, window, cx),
+                    Loaded::Text(text) => self.text_body(&path, text, false, wraps(&path), window, cx),
+                    Loaded::Missing => self.text_body(&path, String::new(), true, wraps(&path), window, cx),
                     Loaded::Image => Body::Image,
                     Loaded::Message(m) => Body::Message(m),
                 };
-                let tab = Tab { mtime: mtime(&path), path, body, notice: None, dismissed: None, error: None };
+                let tab = Tab { mtime: mtime(&path), path, untitled: false, body, notice: None, dismissed: None, error: None };
                 let at = self.active.map(|a| a + 1).unwrap_or(self.tabs.len()).min(self.tabs.len());
                 self.tabs.insert(at, tab);
                 at
@@ -259,32 +295,122 @@ impl EditorArea {
         self.changed(cx);
     }
 
-    fn text_body(&mut self, path: &Path, text: String, is_new: bool, window: &mut Window, cx: &mut Context<Self>) -> Body {
+    fn text_body(&mut self, path: &Path, text: String, is_new: bool, wrap: bool, window: &mut Window, cx: &mut Context<Self>) -> Body {
         let language = language_for(path);
-        let state = cx.new(|cx| {
-            EditorState::new(window, cx)
-                .language(language)
-                .line_number(true)
-                .soft_wrap(matches!(path.extension().and_then(|e| e.to_str()), Some("md" | "mdx" | "markdown" | "txt")))
-                .default_value(text.clone())
-        });
-        let watched = path.to_path_buf();
-        let sub = cx.subscribe(&state, move |this, state, event: &InputEvent, cx| {
-            if !matches!(event, InputEvent::Change) {
-                return;
-            }
-            let now = state.read(cx).text().to_string();
-            if let Some(tab) = this.tabs.iter_mut().find(|t| t.path == watched) {
-                if let Body::Text { saved, dirty, .. } = &mut tab.body {
-                    let d = now != *saved;
-                    if d != *dirty {
-                        *dirty = d;
-                        cx.notify();
-                    }
-                }
-            }
-        });
+        let state = cx.new(|cx| EditorState::new(window, cx).language(language).line_number(true).soft_wrap(wrap).default_value(text.clone()));
+        let sub = watch_edits(&state, cx);
         Body::Text { state, saved: text, dirty: false, is_new, _sub: sub }
+    }
+
+    /// A name for a new untitled file that no open tab has: Untitled-1, Untitled-2…
+    fn untitled_name(&self) -> PathBuf {
+        let taken = |n: usize| self.tabs.iter().any(|t| t.path == Path::new(&format!("Untitled-{n}")));
+        PathBuf::from(format!("Untitled-{}", (1..).find(|n| !taken(*n)).unwrap_or(1)))
+    }
+
+    /// Open an empty text file with no name yet, to paste into and read. Save (⌘S) asks where to
+    /// put it; closing it with text in it asks whether to save it first.
+    pub fn new_untitled(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let path = self.untitled_name();
+        let body = self.text_body(&path, String::new(), true, true, window, cx);
+        let tab = Tab { mtime: None, path, untitled: true, body, notice: None, dismissed: None, error: None };
+        let at = self.active.map(|a| a + 1).unwrap_or(self.tabs.len()).min(self.tabs.len());
+        self.tabs.insert(at, tab);
+        self.activate(at, window, cx);
+    }
+
+    /// Ask where to save an untitled file, then save it there (and close it, when `close`).
+    fn save_as(&mut self, ix: usize, close: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(ix) else { return };
+        let key = tab.path.clone();
+        let dir = self.folder.clone().filter(|d| d.is_dir()).unwrap_or_else(paths::home);
+        let picked = cx.prompt_for_new_path(&dir, Some(&format!("{}.txt", key.display())));
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(path))) = picked.await else { return };
+            let _ = this.update_in(cx, |this, window, cx| {
+                if let Some(ix) = this.tabs.iter().position(|t| t.untitled && t.path == key) {
+                    this.save_to(ix, path, close, window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Write an untitled file's text to `path`; from then on the tab is that file.
+    fn save_to(&mut self, ix: usize, path: PathBuf, close: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(Body::Text { state, .. }) = self.tabs.get(ix).map(|t| &t.body) else { return false };
+        let text = state.read(cx).text().to_string();
+        if let Err(e) = std::fs::write(&path, &text) {
+            self.tabs[ix].error = Some(format!("Could not save: {e}"));
+            cx.notify();
+            return false;
+        }
+        if close {
+            self.remove(ix, cx);
+            return true;
+        }
+        // The file it replaced may be open in another tab: this one shows it now.
+        let mut ix = ix;
+        if let Some(other) = self.tabs.iter().position(|t| t.path == path && !matches!(t.body, Body::Diff { .. })) {
+            self.tabs.remove(other);
+            if other < ix {
+                ix -= 1;
+            }
+        }
+        // Made again from the saved text, so it is coloured for its new name.
+        let body = self.text_body(&path, text, false, wraps(&path), window, cx);
+        let tab = &mut self.tabs[ix];
+        tab.body = body;
+        tab.mtime = mtime(&path);
+        tab.path = path;
+        tab.untitled = false;
+        tab.notice = None;
+        tab.error = None;
+        self.activate(ix, window, cx);
+        true
+    }
+
+    /// Save the active untitled file to `path` without asking where (tests).
+    pub fn save_active_to(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        match self.active.filter(|&i| self.tabs.get(i).is_some_and(|t| t.untitled)) {
+            Some(ix) => self.save_to(ix, path, false, window, cx),
+            None => false,
+        }
+    }
+
+    /// Take the tabs out, to move them to another project's editor: all of them, or only those
+    /// with unsaved changes (the others close).
+    pub fn take_tabs(&mut self, unsaved_only: bool, cx: &mut Context<Self>) -> Moved {
+        let tabs = std::mem::take(&mut self.tabs);
+        self.active = None;
+        self.changed(cx);
+        Moved(tabs.into_iter().filter(|t| !unsaved_only || t.is_dirty()).collect())
+    }
+
+    /// Open tabs taken from another project's editor, after the ones open here. A file already open
+    /// here stays as it is, unless only the incoming tab has unsaved changes.
+    pub fn adopt(&mut self, moved: Moved, cx: &mut Context<Self>) {
+        if moved.0.is_empty() {
+            return;
+        }
+        for mut tab in moved.0 {
+            if let Body::Text { state, _sub, .. } = &mut tab.body {
+                *_sub = watch_edits(state, cx);
+            }
+            // Untitled files are numbered per editor: one arriving takes a number free here.
+            if tab.untitled && self.tabs.iter().any(|t| t.path == tab.path) {
+                tab.path = self.untitled_name();
+            }
+            match self.tabs.iter().position(|t| t.key() == tab.key()) {
+                Some(ix) if tab.is_dirty() && !self.tabs[ix].is_dirty() => self.tabs[ix] = tab,
+                Some(_) if !tab.is_dirty() => {}
+                _ => self.tabs.push(tab),
+            }
+        }
+        if self.active.is_none() {
+            self.active = self.tabs.len().checked_sub(1);
+        }
+        self.changed(cx);
     }
 
     pub fn open_diff(&mut self, root: PathBuf, file: FileStatus, base: DiffBase, cx: &mut Context<Self>) {
@@ -315,13 +441,13 @@ impl EditorArea {
                 let mut changed = false;
                 for (key, new) in patches {
                     let Some(tab) = this.tabs.iter_mut().find(|t| t.key() == key) else { continue };
-                    if let Body::Diff { state, patch, .. } = &mut tab.body {
-                        if *patch != new {
-                            let files = DiffFile::parse(&new).unwrap_or_default();
-                            *state = cx.new(|cx| DiffState::new(files, cx).with_mode(DiffMode::Split));
-                            *patch = new;
-                            changed = true;
-                        }
+                    if let Body::Diff { state, patch, .. } = &mut tab.body
+                        && *patch != new
+                    {
+                        let files = DiffFile::parse(&new).unwrap_or_default();
+                        *state = cx.new(|cx| DiffState::new(files, cx).with_mode(DiffMode::Split));
+                        *patch = new;
+                        changed = true;
                     }
                 }
                 if changed {
@@ -354,7 +480,15 @@ impl EditorArea {
                 ix
             }
             None => {
-                let tab = Tab { path, body: Body::Diff { state, base, root, file, commit, patch }, mtime: None, notice: None, dismissed: None, error: None };
+                let tab = Tab {
+                    path,
+                    untitled: false,
+                    body: Body::Diff { state, base, root, file, commit, patch },
+                    mtime: None,
+                    notice: None,
+                    dismissed: None,
+                    error: None,
+                };
                 let at = self.active.map(|a| a + 1).unwrap_or(self.tabs.len()).min(self.tabs.len());
                 self.tabs.insert(at, tab);
                 at
@@ -404,6 +538,7 @@ impl EditorArea {
                 let _ = this.update_in(cx, |this, window, cx| {
                     let Some(ix) = this.tabs.iter().position(|t| t.path == path) else { return };
                     match choice {
+                        0 if this.tabs[ix].untitled => this.save_as(ix, true, window, cx),
                         0 => {
                             if this.save(ix, false, window, cx) {
                                 this.remove(ix, cx);
@@ -443,6 +578,10 @@ impl EditorArea {
     /// Write a text tab to disk. Unless `force`, a file changed (or created) by another program
     /// since it was opened is not overwritten without asking.
     fn save(&mut self, ix: usize, force: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.tabs.get(ix).is_some_and(|t| t.untitled) {
+            self.save_as(ix, false, window, cx);
+            return false;
+        }
         let Some(tab) = self.tabs.get_mut(ix) else { return false };
         let Body::Text { state, saved, dirty, is_new, .. } = &mut tab.body else { return false };
         if !*dirty && !*is_new && tab.notice.is_none() && !force {
@@ -650,6 +789,7 @@ impl EditorArea {
                 Some(("Changed on disk.".into(), true))
             }
             (_, Some(Notice::DeletedOnDisk), _) => Some(("Deleted on disk. Save to keep it.".into(), true)),
+            (Body::Text { .. }, _, _) if tab.untitled => Some(("Not saved anywhere yet. Save (⌘S) to choose where.".into(), false)),
             (Body::Text { is_new: true, .. }, _, _) => Some(("New file. Save to create it.".into(), false)),
             _ => None,
         };
@@ -662,8 +802,10 @@ impl EditorArea {
                 );
             }
         }
-        let reveal = tab.path.clone();
-        actions = actions.child(ui::icon_button("reveal", "icons/external-link.svg", "Show in Finder").on_click(move |_, _, cx| cx.reveal_path(&reveal)));
+        if !tab.untitled {
+            let reveal = tab.path.clone();
+            actions = actions.child(ui::icon_button("reveal", "icons/external-link.svg", "Show in Finder").on_click(move |_, _, cx| cx.reveal_path(&reveal)));
+        }
         div()
             .flex()
             .flex_none()

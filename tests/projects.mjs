@@ -2,8 +2,10 @@
 // selected project's terminals as tabs on top, ⌘T adding a tab to the project, ⌘1…⌘9 and ⇧⌘[ / ⇧⌘] moving
 // through the project's tabs, a new project (what ⌘N adds after its folder picker), closing a tab, switching
 // back to the list layout, and ⇧⌘N opening a new window. Also that the file browser and Git panel stay on the
-// project a terminal was opened in while its shell moves around with cd, and so does the branch its row shows; and
-// that the shown project's colour is the window's accent.
+// project a terminal was opened in while its shell moves around with cd, and so does the branch its row shows;
+// that each project keeps its own open files, side panel and Git panel, saved with it; that the shown
+// project's colour is the window's accent while every project's row keeps its own colour; that a file from
+// Finder dropped on the tab bar opens in the editor; and a new untitled text file, saved where you choose.
 // Build first: cargo build --features test-support   Usage: node tests/projects.mjs [binary]
 // Screenshots go to $TERN_SHOTS (default /tmp).
 import { execFileSync, spawn } from 'node:child_process';
@@ -167,6 +169,11 @@ try {
   check(adopted?.color === 'green' && s.terminals.filter((t) => t.group === adopted.id).length === 2, `colouring it makes its terminals a group (${JSON.stringify(adopted)})`);
   check(projects(s).startsWith(`${workName}:2*`) && s.projects.length === 3, `and it stays the same project in the list (${projects(s)})`);
   check(await accent() === hues.green, `colouring the shown project changes the accent at once (${await accent()})`);
+  // The accent is the shown project's colour, but each project's row keeps its own (what runs in it is drawn
+  // in it): demo-app's stays blue while the green project is shown.
+  s = await state();
+  const hue = (name) => s.projects.find((p) => p.name === name)?.hue;
+  check(hue('demo-app') === hues.blue && hue(workName) === hues.green, `each project's row keeps its own colour (demo-app ${hue('demo-app')}, shown ${hue(workName)})`);
   await send({ cmd: 'project', op: 'rename', index: 0 });
   s = await waitFor((s) => s.renaming === 'group', 2000);
   check(s.renaming === 'group', 'Rename project… edits its name in the list');
@@ -198,6 +205,67 @@ try {
   s = await waitFor((s) => active(s).cwd === work && s.tabBar.length === 3);
   check(active(s).project === app && s.files.join() === 'src,README.md', `a tab opened there starts in that folder but stays in the project (${active(s).cwd}, ${active(s).project})`);
   await shot('projects-2d-cd-files.png');
+
+  // Each project keeps its own open files, side panel and Git panel: switching projects swaps them, so
+  // nothing of one project shows up in another.
+  await send({ cmd: 'open', path: path.join(app, 'README.md') });
+  s = await waitFor((s) => s.tabs.includes('README.md'));
+  check(JSON.stringify(s.tabs) === '["README.md"]' && s.panel === 'files', `demo-app has a file open and the file browser (${JSON.stringify(s.tabs)}, ${s.panel})`);
+  await send({ cmd: 'project', op: 'select', index: 2 });
+  s = await waitFor((s) => active(s)?.cwd === blog);
+  check(s.tabs.length === 0 && s.panel === null, `blog shows neither demo-app's files nor its panel (${JSON.stringify(s.tabs)}, ${s.panel})`);
+  await send({ cmd: 'open', path: path.join(blog, 'post.md') });
+  await send({ cmd: 'action', name: 'toggle_git' });
+  await send({ cmd: 'git', op: 'message', value: 'a new post' });
+  s = await waitFor((s) => s.tabs.includes('post.md') && s.git.includes('post.md'));
+  check(JSON.stringify(s.tabs) === '["post.md"]' && s.panel === 'git' && s.git.includes('post.md'), `blog has its own files and Git panel (${JSON.stringify(s.tabs)}, ${s.panel}, ${JSON.stringify(s.git)})`);
+  await shot('projects-2e-own-files.png');
+  await send({ cmd: 'project', op: 'select', index: 1 });
+  s = await waitFor((s) => s.tabs.includes('README.md') && s.files.length > 0);
+  check(JSON.stringify(s.tabs) === '["README.md"]' && s.panel === 'files' && s.files.join() === 'src,README.md', `back in demo-app, its files and file browser are as it left them (${JSON.stringify(s.tabs)}, ${s.panel}, ${s.files})`);
+  check(s.gitInfo.message === '' && JSON.stringify(s.git) === '["README.md"]', `blog's commit message stays in blog (${JSON.stringify(s.gitInfo.message)}, ${JSON.stringify(s.git)})`);
+  await send({ cmd: 'project', op: 'select', index: 2 });
+  s = await waitFor((s) => s.tabs.includes('post.md'));
+  check(s.panel === 'git' && s.gitInfo.message === 'a new post', `and blog's panel and message are still there (${s.panel}, ${JSON.stringify(s.gitInfo.message)})`);
+  await sleep(800); // saved a moment after a change
+  const saved = JSON.parse(fs.readFileSync(path.join(ud, 'state.json'), 'utf8')).workspaces[0];
+  const blogId = s.groups.find((g) => g.name === 'blog')?.id;
+  const readme = path.join(app, 'README.md');
+  check(JSON.stringify(saved.projects?.g1) === JSON.stringify({ openFiles: [readme], activeFile: readme, panel: 'files' }) && saved.projects?.[blogId]?.panel === 'git',
+    `each project's files and panel are saved with it (${JSON.stringify(saved.projects)})`);
+
+  // Closing a project's last terminal closes its files, except one with unsaved changes: it moves to the
+  // project shown next.
+  await send({ cmd: 'editor_set', text: '# post\n\nnot saved yet\n' });
+  await send({ cmd: 'action', name: 'close_terminal' });
+  s = await waitFor((s) => s.projects.length === 2 && s.tabs.includes('post.md'));
+  check(JSON.stringify(s.tabs) === '["README.md","post.md"]' && s.panes === 2, `the unsaved file moves to the project shown (${projects(s)}, ${JSON.stringify(s.tabs)}, ${s.panes} panes)`);
+
+  // A file from Finder dropped on the tab bar opens in the editor; dropped on the terminal it would be typed.
+  const dropped = path.join(work, 'from finder.txt');
+  fs.writeFileSync(dropped, 'dropped text\n');
+  await send({ cmd: 'mouse', kind: 'file_drop', x: 900, y: 59, paths: [dropped] });
+  s = await waitFor((s) => s.tabs.includes('from finder.txt'), 4000);
+  check(s.tabs.includes('from finder.txt') && s.activeText === 'dropped text\n', `a file dropped on the tab bar opens in the editor (${JSON.stringify(s.tabs)})`);
+  check(!active(s).screen.includes('from finder'), 'and nothing is typed in the terminal');
+
+  // A new text file (the title bar's Text button, ⌥⌘N): untitled, to paste into; it is not saved with the
+  // project until it is saved somewhere, and then it is that file.
+  await send({ cmd: 'action', name: 'new_text_file' });
+  s = await waitFor((s) => s.tabs.includes('Untitled-1'));
+  check(s.tabs.includes('Untitled-1') && s.activeText === '' && !s.activeDirty, `a new text file is untitled and empty (${JSON.stringify(s.tabs)})`);
+  await send({ cmd: 'editor_set', text: 'pasted from somewhere\n' });
+  s = await state();
+  check(s.activeDirty, 'text pasted into it is unsaved');
+  await shot('projects-2f-untitled.png');
+  await sleep(800);
+  const savedWs = JSON.parse(fs.readFileSync(path.join(ud, 'state.json'), 'utf8')).workspaces[0];
+  check(!JSON.stringify(savedWs).includes('Untitled'), 'an untitled file is not saved in state.json');
+  const keep = path.join(work, 'kept.md');
+  const r2 = await send({ cmd: 'editor_save_as', path: keep });
+  s = await waitFor((s) => s.tabs.includes('kept.md'));
+  check(r2.ok && fs.readFileSync(keep, 'utf8') === 'pasted from somewhere\n', 'saving it writes the text where you chose');
+  check(s.tabs.includes('kept.md') && !s.tabs.includes('Untitled-1') && !s.activeDirty, `and the tab is that file now (${JSON.stringify(s.tabs)})`);
 
   // Back to the list layout: no tab bar, and ⌘1 is the list's first terminal again.
   const r = await send({ cmd: 'settings', op: 'layout', value: 'list' });

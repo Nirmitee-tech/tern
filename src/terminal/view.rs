@@ -1045,6 +1045,9 @@ struct Style {
     strike: bool,
 }
 
+// Everything a frame is drawn from, passed by the one place that draws: a struct for it would
+// only be built to be taken apart again, on every frame.
+#[allow(clippy::too_many_arguments)]
 fn build_frame(
     session_term: &std::sync::Arc<alacritty_terminal::sync::FairMutex<alacritty_terminal::Term<super::Listener>>>,
     bounds: Bounds<Pixels>,
@@ -1293,7 +1296,7 @@ impl Render for TerminalView {
             .on_scroll(cx.listener(Self::scroll))
             .drag_over::<DraggedPath>(|s, _, _, _| s.bg(c(theme::HOVER)))
             .drag_over::<ExternalPaths>(|s, _, _, _| s.bg(c(theme::HOVER)))
-            .on_drop(cx.listener(|this, p: &DraggedPath, window, cx| this.drop_paths(&[p.0.clone()], window, cx)))
+            .on_drop(cx.listener(|this, p: &DraggedPath, window, cx| this.drop_paths(std::slice::from_ref(&p.0), window, cx)))
             .on_drop(cx.listener(|this, p: &ExternalPaths, window, cx| this.drop_paths(p.paths(), window, cx)))
             .child(body)
             .children(suggestions)

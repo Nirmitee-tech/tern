@@ -34,6 +34,7 @@ gpui_kit::assets::icon_assets!(
         GitBranch,
         FolderPlus,
         FilePlus,
+        FilePenLine,
         ChevronsDownUp,
         Terminal,
         List,

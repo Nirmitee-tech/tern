@@ -26,7 +26,7 @@ use crate::paths;
 use crate::remote;
 use crate::settings::{self, ListLayout, Settings};
 use crate::settings_page::{SettingsEvent, SettingsPage};
-use crate::store::{Group, Panel, Section, TAB_COLORS, TerminalState, Workspace, new_id};
+use crate::store::{Group, Panel, ProjectView, Section, TAB_COLORS, TerminalState, Workspace, new_id, project_key};
 use crate::terminal::view::{TerminalEvent, TerminalView};
 use crate::theme::{self, c};
 use crate::ui;
@@ -77,16 +77,40 @@ enum Side {
 
 type DropAt = Option<(Target, Side)>;
 
+/// What a project shows beside its terminals: its open files, its file browser and Git panel (with
+/// their search, commit message and tab), and which side panel is open. Each project has its own,
+/// so switching projects swaps them and nothing of one project shows up in another.
+struct Pane {
+    editor: Entity<EditorArea>,
+    explorer: Entity<Explorer>,
+    git: Entity<GitPanel>,
+    panel: Option<Panel>,
+    _subs: Vec<Subscription>,
+}
+
+impl Pane {
+    fn view(&self, cx: &App) -> ProjectView {
+        let ed = self.editor.read(cx);
+        ProjectView { open_files: ed.open_files(), active_file: ed.active_file(), panel: self.panel }
+    }
+}
+
 pub struct WorkspaceView {
     ws: Workspace,
     terminals: Vec<Entity<TerminalView>>,
     active: Option<usize>,
     /// The terminal last shown in each project (by group id; None holds the terminals in no group).
     recent_tab: HashMap<Option<String>, String>,
-    explorer: Entity<Explorer>,
-    git: Entity<GitPanel>,
+    /// The pane on screen, and the project it belongs to: the active terminal's (by group id, as
+    /// in `recent_tab`).
+    pane: Pane,
+    shown: Option<String>,
+    /// The other projects' panes, as they were left. A project gets its pane when first shown.
+    away: HashMap<Option<String>, Pane>,
+    /// The project each terminal was in when the panes were last matched to the projects, to tell
+    /// where a gone project's terminals went.
+    last_group: HashMap<String, Option<String>>,
     branch: Entity<BranchPicker>,
-    editor: Entity<EditorArea>,
     focus: FocusHandle,
     git_count: Option<usize>,
     drag: Option<Drag>,
@@ -117,39 +141,11 @@ pub struct WorkspaceView {
 
 impl WorkspaceView {
     pub fn new(ws: Workspace, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let explorer = cx.new(|cx| Explorer::new(window, cx));
-        let git = cx.new(|cx| GitPanel::new(ws.layout.git_tree, window, cx));
         let branch = cx.new(|cx| BranchPicker::new(window, cx));
-        let editor = cx.new(EditorArea::new);
+        // The pane of the project shown first; the others are made when their projects are shown.
+        let shown = ws.terminals.iter().find(|t| ws.active_terminal_id.as_ref() == Some(&t.id)).or(ws.terminals.first()).and_then(|t| t.group.clone());
+        let pane = Self::new_pane(ws.projects.get(&project_key(&shown)).cloned().unwrap_or_default(), ws.layout.git_tree, window, cx);
         let mut subs = vec![
-            cx.subscribe(&explorer, |this, _, e: &ExplorerEvent, cx| match e {
-                ExplorerEvent::OpenFile(p, line) => this.open_file(p.clone(), line.map(|l| (l, 1)), cx),
-                // A folder in the project the file browser shows: the new terminal is in that project.
-                ExplorerEvent::NewTerminal(dir) => this.new_terminal_in(dir.clone(), None, cx),
-            }),
-            cx.subscribe(&git, |this, _, e: &GitPanelEvent, cx| match e {
-                GitPanelEvent::OpenDiff { root, file, base } => {
-                    let (root, file, base) = (root.clone(), file.clone(), *base);
-                    this.editor.update(cx, |ed, cx| ed.open_diff(root, file, base, cx));
-                }
-                GitPanelEvent::OpenFile(p) => this.open_file(p.clone(), None, cx),
-                GitPanelEvent::Count(n) => {
-                    this.git_count = *n;
-                    cx.notify();
-                }
-                GitPanelEvent::Head(label) => {
-                    let label = label.clone();
-                    this.branch.update(cx, |b, cx| b.set_label(label, cx));
-                }
-                GitPanelEvent::OpenCommitDiff { root, commit, file } => {
-                    let (root, commit, file) = (root.clone(), commit.clone(), file.clone());
-                    this.editor.update(cx, |ed, cx| ed.open_commit_diff(root, &commit, file, cx));
-                }
-                GitPanelEvent::TreeView(tree) => {
-                    this.ws.layout.git_tree = *tree;
-                    this.save(cx);
-                }
-            }),
             cx.subscribe(&branch, |this, _, e: &BranchEvent, cx| match e {
                 BranchEvent::Switched => {
                     // Files, status and every terminal's branch label may have changed.
@@ -157,16 +153,6 @@ impl WorkspaceView {
                     for t in &this.terminals {
                         t.update(cx, |t, cx| t.refresh_branch(cx));
                     }
-                }
-            }),
-            cx.subscribe(&editor, |this, _, e: &EditorEvent, cx| match e {
-                EditorEvent::Changed => {
-                    this.save(cx);
-                    cx.notify();
-                }
-                EditorEvent::ActiveFile(p) => {
-                    let p = p.clone();
-                    this.explorer.update(cx, |ex, cx| ex.set_active_file(p, cx));
                 }
             }),
             cx.observe_window_bounds(window, |this, window, cx| {
@@ -186,7 +172,7 @@ impl WorkspaceView {
                 if this.window_active {
                     this.sync_component_accent(cx);
                     this.refresh_panels(cx);
-                    this.editor.update(cx, |ed, cx| ed.check_disk(window, cx));
+                    this.pane.editor.update(cx, |ed, cx| ed.check_disk(window, cx));
                     settings::check_file(cx);
                 }
             }),
@@ -205,7 +191,7 @@ impl WorkspaceView {
                 // A few file-status calls every 2 seconds; cheap enough to run while in the background,
                 // where AI agents and builds edit files too. settings.json rides along (one more call).
                 let alive = this.update_in(cx, |this, window, cx| {
-                    this.editor.update(cx, |ed, cx| ed.check_disk(window, cx));
+                    this.pane.editor.update(cx, |ed, cx| ed.check_disk(window, cx));
                     settings::check_file(cx);
                 });
                 if alive.is_err() {
@@ -218,10 +204,11 @@ impl WorkspaceView {
             terminals: vec![],
             active: None,
             recent_tab: HashMap::new(),
-            explorer,
-            git,
+            pane,
+            shown,
+            away: HashMap::new(),
+            last_group: HashMap::new(),
             branch,
-            editor,
             focus: cx.focus_handle(),
             git_count: None,
             drag: None,
@@ -261,13 +248,9 @@ impl WorkspaceView {
         }
         view._subs = subs;
         let active = view.ws.active_terminal_id.as_ref().and_then(|id| view.terminals.iter().position(|t| &t.read(cx).state.id == id)).unwrap_or(0);
+        view.last_group = view.terminal_groups(cx);
+        view.show_pane(window, cx);
         view.activate(active, window, cx);
-
-        let files = view.ws.open_files.clone();
-        let active_file = view.ws.active_file.clone();
-        view.editor.update(cx, |ed, cx| ed.restore(&files, active_file.as_ref(), window, cx));
-        let git_open = view.ws.layout.panel == Some(Panel::Git);
-        view.git.update(cx, |g, cx| g.set_visible(git_open, cx));
         view.started = true;
         view.save(cx);
         view
@@ -323,7 +306,248 @@ impl WorkspaceView {
 
     fn open_file(&mut self, path: PathBuf, line: Option<(u32, u32)>, cx: &mut Context<Self>) {
         self.leave_settings(cx);
-        self.later(cx, move |this, window, cx| this.editor.update(cx, |ed, cx| ed.open(path, line, true, window, cx)));
+        self.later(cx, move |this, window, cx| this.pane.editor.update(cx, |ed, cx| ed.open(path, line, true, window, cx)));
+    }
+
+    /// An empty text file with no name yet, in the shown project's editor, to paste into and read.
+    fn on_new_text_file(&mut self, _: &NewTextFile, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_settings(cx);
+        self.pane.editor.update(cx, |ed, cx| ed.new_untitled(window, cx));
+    }
+
+    /// Files dropped from Finder on the title bar, the tab bar or the editor open in the editor.
+    /// Dropped on a terminal they are typed as paths instead, for the shell or Claude Code (see
+    /// TerminalView). Folders are left alone.
+    fn open_dropped(&mut self, dropped: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+        let files: Vec<PathBuf> = dropped.iter().filter(|p| p.is_file()).cloned().collect();
+        let Some(last) = files.len().checked_sub(1) else { return };
+        self.leave_settings(cx);
+        self.pane.editor.update(cx, |ed, cx| {
+            for (i, f) in files.into_iter().enumerate() {
+                ed.open(f, None, i == last, window, cx);
+            }
+        });
+    }
+
+    // ---------- each project's pane ----------
+
+    /// Every project's pane with its project, the shown one first.
+    fn panes(&self) -> impl Iterator<Item = (&Option<String>, &Pane)> {
+        std::iter::once((&self.shown, &self.pane)).chain(&self.away)
+    }
+
+    /// The editor of a project that has a pane.
+    fn editor_of(&self, project: &Option<String>) -> Option<Entity<EditorArea>> {
+        let pane = if *project == self.shown { Some(&self.pane) } else { self.away.get(project) };
+        pane.map(|p| p.editor.clone())
+    }
+
+    /// The group each terminal is in, by terminal id.
+    fn terminal_groups(&self, cx: &App) -> HashMap<String, Option<String>> {
+        self.terminals
+            .iter()
+            .map(|t| {
+                let st = &t.read(cx).state;
+                (st.id.clone(), st.group.clone())
+            })
+            .collect()
+    }
+
+    fn is_live(&self, project: &Option<String>, cx: &App) -> bool {
+        self.terminals.iter().any(|t| t.read(cx).state.group == *project)
+    }
+
+    /// Where the terminals went that were in `project` when the panes were last matched: the shown
+    /// project if one of them is in it now, else where the first is; None if all were closed.
+    fn went(&self, project: &Option<String>, cx: &App) -> Option<Option<String>> {
+        let mut now = self.terminals.iter().map(|t| &t.read(cx).state).filter(|st| self.last_group.get(&st.id) == Some(project)).map(|st| &st.group);
+        let first = now.next()?;
+        Some(if *first == self.shown || now.any(|g| *g == self.shown) { self.shown.clone() } else { first.clone() })
+    }
+
+    /// A project's pane, with the files and side panel it had open when it was saved.
+    fn new_pane(saved: ProjectView, tree: bool, window: &mut Window, cx: &mut Context<Self>) -> Pane {
+        let explorer = cx.new(|cx| Explorer::new(window, cx));
+        let git = cx.new(|cx| GitPanel::new(tree, window, cx));
+        let editor = cx.new(EditorArea::new);
+        let _subs = Self::pane_subs(&explorer, &git, &editor, cx);
+        editor.update(cx, |ed, cx| ed.restore(&saved.open_files, saved.active_file.as_ref(), window, cx));
+        Pane { editor, explorer, git, panel: saved.panel, _subs }
+    }
+
+    fn pane_subs(explorer: &Entity<Explorer>, git: &Entity<GitPanel>, editor: &Entity<EditorArea>, cx: &mut Context<Self>) -> Vec<Subscription> {
+        let (ed, ex) = (editor.downgrade(), explorer.downgrade());
+        vec![
+            cx.subscribe(explorer, |this, _, e: &ExplorerEvent, cx| match e {
+                ExplorerEvent::OpenFile(p, line) => this.open_file(p.clone(), line.map(|l| (l, 1)), cx),
+                // A folder in the project the file browser shows: the new terminal is in that project.
+                ExplorerEvent::NewTerminal(dir) => this.new_terminal_in(dir.clone(), None, cx),
+            }),
+            cx.subscribe(git, move |this, git, e: &GitPanelEvent, cx| {
+                // Only the shown project's panel is on screen, but another's refresh may still finish.
+                let shown = this.pane.git == git;
+                match e {
+                    GitPanelEvent::OpenDiff { root, file, base } => {
+                        let (root, file, base) = (root.clone(), file.clone(), *base);
+                        let _ = ed.update(cx, |ed, cx| ed.open_diff(root, file, base, cx));
+                    }
+                    GitPanelEvent::OpenFile(p) => this.open_file(p.clone(), None, cx),
+                    GitPanelEvent::Count(n) if shown => {
+                        this.git_count = *n;
+                        cx.notify();
+                    }
+                    GitPanelEvent::Head(label) if shown => {
+                        let label = label.clone();
+                        this.branch.update(cx, |b, cx| b.set_label(label, cx));
+                    }
+                    GitPanelEvent::Count(_) | GitPanelEvent::Head(_) => {}
+                    GitPanelEvent::OpenCommitDiff { root, commit, file } => {
+                        let (root, commit, file) = (root.clone(), commit.clone(), file.clone());
+                        let _ = ed.update(cx, |ed, cx| ed.open_commit_diff(root, &commit, file, cx));
+                    }
+                    GitPanelEvent::TreeView(tree) => {
+                        // A list or a tree is one choice for every project.
+                        this.ws.layout.git_tree = *tree;
+                        for (_, pane) in this.panes() {
+                            pane.git.update(cx, |g, cx| g.follow_tree(*tree, cx));
+                        }
+                        this.save(cx);
+                    }
+                }
+            }),
+            cx.subscribe(editor, move |this, _, e: &EditorEvent, cx| match e {
+                EditorEvent::Changed => {
+                    this.save(cx);
+                    cx.notify();
+                }
+                EditorEvent::ActiveFile(p) => {
+                    let p = p.clone();
+                    let _ = ex.update(cx, |ex, cx| ex.set_active_file(p, cx));
+                }
+            }),
+        ]
+    }
+
+    /// Show the pane of the active terminal's project and point it at the project. A project gets
+    /// its pane the first time it is shown. The other panes are matched to the projects as well:
+    /// terminals may have moved between projects or closed since.
+    fn sync_shown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let project = match self.active.and_then(|i| self.terminals.get(i)) {
+            Some(t) => t.read(cx).state.group.clone(),
+            None => self.shown.clone(),
+        };
+        if project == self.shown {
+            self.match_panes(window, cx);
+        } else {
+            self.pane.git.update(cx, |g, cx| g.set_visible(false, cx));
+            let left = std::mem::replace(&mut self.shown, project.clone());
+            // The pane stays on screen when its project became this one: its terminals were made
+            // a group, ungrouped or moved here, and this project had nothing of its own yet. So
+            // it does when the window had no terminal left and this is its first again.
+            let came_here = self.last_group.is_empty() || self.went(&left, cx).as_ref() == Some(&project);
+            let renamed = came_here && !self.away.contains_key(&project) && !self.is_live(&left, cx);
+            if renamed {
+                self.ws.projects.remove(&project_key(&left));
+                if let Some(saved) = self.ws.projects.remove(&project_key(&project)) {
+                    self.pane.editor.update(cx, |ed, cx| ed.restore(&saved.open_files, None, window, cx));
+                }
+            } else {
+                let pane = match self.away.remove(&project) {
+                    Some(pane) => pane,
+                    None => {
+                        let saved = self.ws.projects.get(&project_key(&project)).cloned().unwrap_or_default();
+                        Self::new_pane(saved, self.ws.layout.git_tree, window, cx)
+                    }
+                };
+                self.away.insert(left, std::mem::replace(&mut self.pane, pane));
+            }
+            self.match_panes(window, cx);
+            self.show_pane(window, cx);
+        }
+        self.sync_panels(cx);
+    }
+
+    /// The shown pane has just come on screen: its Git panel reads history again if that is its
+    /// side panel, and the pane catches up with what changed while another project was shown.
+    fn show_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let panel = self.pane.panel;
+        self.pane.git.update(cx, |g, cx| g.set_visible(panel == Some(Panel::Git), cx));
+        self.git_count = self.pane.git.read(cx).count();
+        self.refresh_panels(cx);
+        self.pane.editor.update(cx, |ed, cx| {
+            ed.refresh_diffs(cx);
+            ed.check_disk(window, cx);
+        });
+        cx.notify();
+    }
+
+    /// Match the panes that are not shown to the projects, after terminals moved between projects
+    /// or closed. A project that is gone hands its open files to the project its terminals went to
+    /// (it was dropped on another, made a group or ungrouped). If they were all closed, its files
+    /// close with it, except those with unsaved changes: they move to the shown project.
+    fn match_panes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Most calls are a switch of terminal, with no terminal moved or closed since the last one.
+        let unchanged = self.last_group.len() == self.terminals.len()
+            && self.terminals.iter().all(|t| {
+                let st = &t.read(cx).state;
+                self.last_group.get(&st.id) == Some(&st.group)
+            });
+        if unchanged {
+            return;
+        }
+        // Projects with a pane, or with files saved for them and not shown since Tern started.
+        let saved = self.ws.projects.keys().map(|k| Some(k.clone()).filter(|k| !k.is_empty()));
+        let mut gone: Vec<Option<String>> = self.away.keys().cloned().chain(saved).filter(|k| *k != self.shown && !self.is_live(k, cx)).collect();
+        gone.sort();
+        gone.dedup();
+        let moves: Vec<(Option<String>, Option<Option<String>>)> = gone
+            .into_iter()
+            .map(|project| {
+                let to = self.went(&project, cx);
+                (project, to)
+            })
+            .collect();
+        for (project, to) in moves {
+            let saved = self.ws.projects.remove(&project_key(&project));
+            match (self.away.remove(&project), to) {
+                (Some(pane), Some(to)) => match self.editor_of(&to) {
+                    Some(there) => {
+                        let tabs = pane.editor.update(cx, |ed, cx| ed.take_tabs(false, cx));
+                        there.update(cx, |ed, cx| ed.adopt(tabs, cx));
+                    }
+                    None => {
+                        // It becomes that project's pane, with the files saved for that project too.
+                        if let Some(v) = self.ws.projects.remove(&project_key(&to)) {
+                            pane.editor.update(cx, |ed, cx| ed.restore(&v.open_files, None, window, cx));
+                        }
+                        self.away.insert(to, pane);
+                    }
+                },
+                (Some(pane), None) => {
+                    let tabs = pane.editor.update(cx, |ed, cx| ed.take_tabs(true, cx));
+                    self.pane.editor.update(cx, |ed, cx| ed.adopt(tabs, cx));
+                }
+                // Only saved files: they go along, to open when that project is shown.
+                (None, Some(to)) => {
+                    let Some(v) = saved else { continue };
+                    match self.editor_of(&to) {
+                        Some(there) => there.update(cx, |ed, cx| ed.restore(&v.open_files, None, window, cx)),
+                        None => {
+                            let there = self.ws.projects.entry(project_key(&to)).or_default();
+                            for f in v.open_files {
+                                if !there.open_files.contains(&f) {
+                                    there.open_files.push(f);
+                                }
+                            }
+                            there.active_file = there.active_file.take().or(v.active_file);
+                            there.panel = there.panel.or(v.panel);
+                        }
+                    }
+                }
+                (None, None) => {}
+            }
+        }
+        self.last_group = self.terminal_groups(cx);
     }
 
     // ---------- terminals ----------
@@ -343,14 +567,14 @@ impl WorkspaceView {
         };
         self.recent_tab.insert(group, id);
         // Showing a terminal opens its group if it was collapsed.
-        if let Some(gid) = term.read(cx).state.group.clone() {
-            if let Some(g) = self.ws.groups.iter_mut().find(|g| g.id == gid) {
-                g.collapsed = false;
-            }
+        if let Some(gid) = term.read(cx).state.group.clone()
+            && let Some(g) = self.ws.groups.iter_mut().find(|g| g.id == gid)
+        {
+            g.collapsed = false;
         }
         term.update(cx, |t, cx| t.set_visible(true, cx));
         window.focus(&term.focus_handle(cx), cx);
-        self.sync_panels(cx);
+        self.sync_shown(window, cx);
         self.sync_component_accent(cx);
         self.save(cx);
         cx.notify();
@@ -361,6 +585,18 @@ impl WorkspaceView {
     fn accent(&self, cx: &App) -> Option<theme::Token> {
         let gid = self.active.and_then(|i| self.terminals.get(i)).and_then(|t| t.read(cx).state.group.clone())?;
         self.ws.groups.iter().find(|g| g.id == gid).and_then(|g| g.color.as_deref()).and_then(theme::tab_color)
+    }
+
+    /// The colour a project's rows draw what runs in it with: its own colour, or the theme's accent
+    /// when it has none. Not the window's accent, which is the shown project's colour and would
+    /// give every project's rows that one project's colour.
+    fn project_hue(&self, group: &Option<String>) -> Hsla {
+        rgb(self.project_hue_rgb(group)).into()
+    }
+
+    fn project_hue_rgb(&self, group: &Option<String>) -> u32 {
+        let own = group.as_ref().and_then(|g| self.ws.groups.iter().find(|x| &x.id == g)).and_then(|g| g.color.as_deref()).and_then(theme::tab_color);
+        own.map(theme::hex).unwrap_or_else(theme::own_accent)
     }
 
     /// The component library's accent (the editor's caret, switches) is one for the whole app: it
@@ -375,9 +611,10 @@ impl WorkspaceView {
     fn sync_panels(&mut self, cx: &mut Context<Self>) {
         let Some(term) = self.active.and_then(|i| self.terminals.get(i)) else { return };
         let root = term.read(cx).root();
-        self.explorer.update(cx, |ex, cx| ex.set_root(root.clone(), cx));
+        self.pane.editor.update(cx, |ed, _| ed.set_folder(root.clone()));
+        self.pane.explorer.update(cx, |ex, cx| ex.set_root(root.clone(), cx));
         self.branch.update(cx, |b, cx| b.set_root(root.clone(), cx));
-        self.git.update(cx, |g, cx| g.set_root(root.clone(), cx));
+        self.pane.git.update(cx, |g, cx| g.set_root(root.clone(), cx));
         self.watch_repo(root, cx);
     }
 
@@ -433,23 +670,23 @@ impl WorkspaceView {
             return;
         }
         let files = bits & watch::FILES != 0;
-        self.git.update(cx, |g, cx| g.refresh_with(bits & watch::GIT != 0, cx));
-        self.editor.update(cx, |ed, cx| {
+        self.pane.git.update(cx, |g, cx| g.refresh_with(bits & watch::GIT != 0, cx));
+        self.pane.editor.update(cx, |ed, cx| {
             ed.refresh_diffs(cx);
             if files {
                 ed.check_disk(window, cx);
             }
         });
-        if files && self.ws.layout.panel == Some(Panel::Files) {
-            self.explorer.update(cx, |ex, cx| ex.refresh_tree(cx));
+        if files && self.pane.panel == Some(Panel::Files) {
+            self.pane.explorer.update(cx, |ex, cx| ex.refresh_tree(cx));
         }
     }
 
     /// A command finished or the window came forward: files and git status may have changed.
     fn refresh_panels(&mut self, cx: &mut Context<Self>) {
-        self.git.update(cx, |g, cx| g.refresh(cx));
-        if self.ws.layout.panel == Some(Panel::Files) {
-            self.explorer.update(cx, |ex, cx| ex.refresh(cx));
+        self.pane.git.update(cx, |g, cx| g.refresh(cx));
+        if self.pane.panel == Some(Panel::Files) {
+            self.pane.explorer.update(cx, |ex, cx| ex.refresh(cx));
         }
     }
 
@@ -541,11 +778,11 @@ impl WorkspaceView {
             Some(a) if a == ix => Some(next),
             other => other,
         };
-        if was_active {
-            if let Some(a) = self.active {
-                self.later(cx, move |this, window, cx| this.activate(a, window, cx));
-            }
+        if was_active && let Some(a) = self.active {
+            self.later(cx, move |this, window, cx| this.activate(a, window, cx));
         }
+        // The project may be gone with it, and its files.
+        self.later(cx, |this, window, cx| this.sync_shown(window, cx));
         self.save(cx);
         cx.notify();
     }
@@ -649,6 +886,9 @@ impl WorkspaceView {
         self.reorder(cx);
         self.prune_groups(cx);
         self.sync_component_accent(cx);
+        // The active terminal may be in another project now, and a project's files go where its
+        // terminals went.
+        self.later(cx, |this, window, cx| this.sync_shown(window, cx));
         self.save(cx);
         cx.notify();
     }
@@ -911,7 +1151,7 @@ impl WorkspaceView {
         let old = self.section_of(&project);
         let project = self.file_project(project, sid.clone(), cx);
         let moving = self.project_members(&project, cx);
-        let anchor = sid.or(old).and_then(|s| self.section_members(&s, cx).into_iter().filter(|i| !moving.contains(i)).last());
+        let anchor = sid.or(old).and_then(|s| self.section_members(&s, cx).into_iter().rfind(|i| !moving.contains(i)));
         if let Some(a) = anchor {
             self.apply_order(arrange::move_to(self.terminals.len(), &moving, Some((a, true))));
         }
@@ -1093,10 +1333,10 @@ impl WorkspaceView {
     fn on_new_terminal_in_folder(&mut self, _: &NewTerminalInFolder, _: &mut Window, cx: &mut Context<Self>) {
         let picked = cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some("Open terminal".into()) });
         cx.spawn(async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = picked.await {
-                if let Some(dir) = paths.into_iter().next() {
-                    let _ = this.update(cx, |this, cx| this.new_terminal_at(dir, cx));
-                }
+            if let Ok(Ok(Some(paths))) = picked.await
+                && let Some(dir) = paths.into_iter().next()
+            {
+                let _ = this.update(cx, |this, cx| this.new_terminal_at(dir, cx));
             }
         })
         .detach();
@@ -1108,13 +1348,14 @@ impl WorkspaceView {
             self.close_settings(window, cx);
             return;
         }
-        let editor_focused = self.editor.read(cx).contains_focus(window, cx);
-        if editor_focused && !self.editor.read(cx).is_empty() {
-            self.editor.update(cx, |ed, cx| ed.close_active(window, cx));
+        let editor = self.pane.editor.clone();
+        let editor_focused = editor.read(cx).contains_focus(window, cx);
+        if editor_focused && !editor.read(cx).is_empty() {
+            editor.update(cx, |ed, cx| ed.close_active(window, cx));
         } else if let Some(ix) = self.active {
             self.close_terminal(ix, window, cx);
-        } else if !self.editor.read(cx).is_empty() {
-            self.editor.update(cx, |ed, cx| ed.close_active(window, cx));
+        } else if !editor.read(cx).is_empty() {
+            editor.update(cx, |ed, cx| ed.close_active(window, cx));
         } else {
             self.close_window(window, cx);
         }
@@ -1133,7 +1374,7 @@ impl WorkspaceView {
     /// Save state, and ask first when files have unsaved changes. Returns whether to close now.
     fn can_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.save_now(cx);
-        let dirty = self.editor.read(cx).dirty_names();
+        let dirty = self.dirty_names(cx);
         if dirty.is_empty() {
             app::forget_window(window.window_handle(), cx);
             return true;
@@ -1144,7 +1385,7 @@ impl WorkspaceView {
         let handle = window.window_handle();
         cx.spawn(async move |_, cx| {
             if answer.await == Ok(0) {
-                let _ = cx.update(|cx| app::close_window(handle, cx));
+                cx.update(|cx| app::close_window(handle, cx));
             }
         })
         .detach();
@@ -1152,14 +1393,19 @@ impl WorkspaceView {
     }
 
     pub fn unsaved_count(&self, cx: &App) -> usize {
-        self.editor.read(cx).dirty_names().len()
+        self.dirty_names(cx).len()
+    }
+
+    /// Files with unsaved changes, in every project.
+    fn dirty_names(&self, cx: &App) -> Vec<String> {
+        self.panes().flat_map(|(_, pane)| pane.editor.read(cx).dirty_names()).collect()
     }
 
     /// Open a file from the `tern` command.
     pub fn open_path(&mut self, path: PathBuf, line: Option<u32>, window: &mut Window, cx: &mut Context<Self>) {
         self.leave_settings(cx);
         let path = paths::resolve(std::path::Path::new("/"), &path.to_string_lossy(), &paths::home());
-        self.editor.update(cx, |ed, cx| ed.open(path, line.map(|l| (l, 1)), true, window, cx));
+        self.pane.editor.update(cx, |ed, cx| ed.open(path, line.map(|l| (l, 1)), true, window, cx));
     }
 
     // ---------- the Settings page ----------
@@ -1175,7 +1421,7 @@ impl WorkspaceView {
                     SettingsEvent::OpenFile(path) => {
                         let path = path.clone();
                         this.close_settings(window, cx);
-                        this.editor.update(cx, |ed, cx| ed.open(path, None, true, window, cx));
+                        this.pane.editor.update(cx, |ed, cx| ed.open(path, None, true, window, cx));
                     }
                 }));
                 self.settings_page = Some(page.clone());
@@ -1238,12 +1484,14 @@ impl WorkspaceView {
                 })
             })
             .collect();
-        let ed = self.editor.read(cx);
+        let editor = self.pane.editor.clone();
+        let ed = editor.read(cx);
         serde_json::json!({
             "id": self.ws.id, "name": self.ws.name, "terminals": terminals,
             "groups": self.ws.groups.iter().map(|g| serde_json::json!({"id": g.id, "name": g.name, "color": g.color, "collapsed": g.collapsed})).collect::<Vec<_>>(),
             "projects": self.projects(cx).iter().map(|p| serde_json::json!({
                 "group": p, "name": self.project_name(p, cx), "count": self.project_members(p, cx).len(),
+                "hue": format!("#{:06x}", self.project_hue_rgb(p)),
                 "active": self.active.is_some() && self.active_group(cx) == *p,
                 "section": self.section_of(p).and_then(|s| self.ws.sections.iter().find(|x| x.id == s)).map(|s| s.name.clone()),
             })).collect::<Vec<_>>(),
@@ -1261,9 +1509,10 @@ impl WorkspaceView {
                 Some(Rename::Workspace(..)) => "workspace",
                 None => "",
             },
-            "panel": self.ws.layout.panel, "gitCount": self.git_count,
-            "files": self.explorer.read(cx).row_names(), "git": self.git.read(cx).file_names(),
-            "gitRows": self.git.read(cx).test_rows(), "gitInfo": self.git.read(cx).test_info(cx), "branch": self.branch.read(cx).test_state(),
+            "panel": self.pane.panel, "gitCount": self.git_count, "panes": 1 + self.away.len(),
+            "files": self.pane.explorer.read(cx).row_names(), "selected": self.pane.explorer.read(cx).selected(), "createIn": self.pane.explorer.read(cx).create_dir(),
+            "git": self.pane.git.read(cx).file_names(),
+            "gitRows": self.pane.git.read(cx).test_rows(), "gitInfo": self.pane.git.read(cx).test_info(cx), "branch": self.branch.read(cx).test_state(),
             "tabs": ed.tab_names(), "activeText": ed.active_text(cx), "activeDirty": ed.active_dirty(), "activePatch": ed.active_patch(),
             // The accent as last drawn (a window sets it as it starts drawing).
             "accent": format!("#{:06x}", theme::hex(theme::AMBER)),
@@ -1381,9 +1630,15 @@ impl WorkspaceView {
                 }
                 ok
             }
+            "editor_save_as" => {
+                // Saves the active untitled file to `path`, as Save's dialog would.
+                let path = PathBuf::from(req["path"].as_str().unwrap_or(""));
+                let saved = self.pane.editor.update(cx, |ed, cx| ed.save_active_to(path, window, cx));
+                serde_json::json!({"ok": saved})
+            }
             "editor_set" => {
                 let text = req["text"].as_str().unwrap_or("").to_string();
-                self.editor.update(cx, |ed, cx| ed.set_active_text(text, window, cx));
+                self.pane.editor.update(cx, |ed, cx| ed.set_active_text(text, window, cx));
                 ok
             }
             "git_open" => {
@@ -1393,9 +1648,9 @@ impl WorkspaceView {
                     Some(false) => DiffBase::Unstaged,
                     None => DiffBase::All,
                 };
-                match self.git.read(cx).find(name) {
+                match self.pane.git.read(cx).find(name) {
                     Some((root, file)) => {
-                        self.editor.update(cx, |ed, cx| ed.open_diff(root, file, base, cx));
+                        self.pane.editor.update(cx, |ed, cx| ed.open_diff(root, file, base, cx));
                         ok
                     }
                     None => serde_json::json!({"error": "no such changed file"}),
@@ -1405,7 +1660,7 @@ impl WorkspaceView {
                 // The Git panel: see GitPanel::test_op.
                 let op = req["op"].as_str().unwrap_or("").to_string();
                 let arg = req["value"].clone();
-                self.git.update(cx, |g, cx| g.test_op(&op, &arg, window, cx));
+                self.pane.git.update(cx, |g, cx| g.test_op(&op, &arg, window, cx));
                 ok
             }
             "branch" => {
@@ -1422,17 +1677,18 @@ impl WorkspaceView {
                 ok
             }
             "explorer" => {
-                // The file browser: "search" (text), "new_file" / "new_folder" (dir, default the root), "name" (text).
+                // The file browser: "search" (text), "new_file" / "new_folder" (dir, default where the
+                // header's buttons create), "name" (text).
                 let text = req["text"].as_str().unwrap_or("").to_string();
                 let dir = req["dir"].as_str().map(PathBuf::from);
                 let op = req["op"].as_str().unwrap_or("").to_string();
-                self.explorer.update(cx, |ex, cx| match op.as_str() {
+                self.pane.explorer.update(cx, |ex, cx| match op.as_str() {
                     "search" => ex.set_search_text(&text, window, cx),
-                    "new_file" | "new_folder" => {
-                        if let Some(dir) = dir.or_else(|| ex.root()) {
-                            ex.start_create(dir, op == "new_folder", window, cx);
-                        }
-                    }
+                    // With no folder, as the header's buttons: in the selected folder.
+                    "new_file" | "new_folder" => match dir {
+                        Some(dir) => ex.start_create(dir, op == "new_folder", window, cx),
+                        None => ex.create_here(op == "new_folder", window, cx),
+                    },
                     "name" => ex.set_create_name(&text, window, cx),
                     _ => {}
                 });
@@ -1444,6 +1700,7 @@ impl WorkspaceView {
                 let name = req["name"].as_str().unwrap_or("");
                 match name {
                     "new_terminal" => self.on_new_terminal(&NewTerminal, window, cx),
+                    "new_text_file" => self.on_new_text_file(&NewTextFile, window, cx),
                     "toggle_files" => self.toggle_panel(Panel::Files, window, cx),
                     "toggle_git" => self.toggle_panel(Panel::Git, window, cx),
                     "save" => self.on_save(&SaveFile, window, cx),
@@ -1470,19 +1727,20 @@ impl WorkspaceView {
     }
 
     fn on_save(&mut self, _: &SaveFile, window: &mut Window, cx: &mut Context<Self>) {
-        self.editor.update(cx, |ed, cx| ed.save_active(window, cx));
+        self.pane.editor.update(cx, |ed, cx| ed.save_active(window, cx));
         // Saving settings.json here applies it at once.
         settings::check_file_now(cx);
     }
 
     fn toggle_panel(&mut self, panel: Panel, window: &mut Window, cx: &mut Context<Self>) {
         self.leave_settings(cx);
-        self.ws.layout.panel = if self.ws.layout.panel == Some(panel) { None } else { Some(panel) };
-        let git_open = self.ws.layout.panel == Some(Panel::Git);
-        self.git.update(cx, |g, cx| g.set_visible(git_open, cx));
-        match self.ws.layout.panel {
-            Some(Panel::Files) => self.explorer.update(cx, |ex, cx| ex.refresh(cx)),
-            Some(Panel::Git) => self.git.update(cx, |g, cx| g.refresh(cx)),
+        // Each project has its own side panel open, or none.
+        let open = if self.pane.panel == Some(panel) { None } else { Some(panel) };
+        self.pane.panel = open;
+        self.pane.git.update(cx, |g, cx| g.set_visible(open == Some(Panel::Git), cx));
+        match open {
+            Some(Panel::Files) => self.pane.explorer.update(cx, |ex, cx| ex.refresh(cx)),
+            Some(Panel::Git) => self.pane.git.update(cx, |g, cx| g.refresh(cx)),
             None => {
                 if let Some(t) = self.active.and_then(|i| self.terminals.get(i)) {
                     window.focus(&t.focus_handle(cx), cx);
@@ -1556,18 +1814,18 @@ impl WorkspaceView {
             }
             Rename::Group(gid, input) => {
                 let name = input.read(cx).value().trim().to_string();
-                if let Some(g) = self.ws.groups.iter_mut().find(|g| g.id == gid) {
-                    if !name.is_empty() {
-                        g.name = name;
-                    }
+                if let Some(g) = self.ws.groups.iter_mut().find(|g| g.id == gid)
+                    && !name.is_empty()
+                {
+                    g.name = name;
                 }
             }
             Rename::Section(sid, input) => {
                 let name = input.read(cx).value().trim().to_string();
-                if let Some(s) = self.ws.sections.iter_mut().find(|s| s.id == sid) {
-                    if !name.is_empty() {
-                        s.name = name;
-                    }
+                if let Some(s) = self.ws.sections.iter_mut().find(|s| s.id == sid)
+                    && !name.is_empty()
+                {
+                    s.name = name;
                 }
             }
             Rename::Terminal(id, input) => {
@@ -1594,13 +1852,26 @@ impl WorkspaceView {
     fn snapshot(&mut self, cx: &mut Context<Self>) -> Workspace {
         let terminals: Vec<TerminalState> =
             self.terminals.iter().map(|t| t.update(cx, |t, _| TerminalState { cwd: t.saved_cwd(), ..t.state.clone() })).collect();
-        let ed = self.editor.read(cx);
         let mut ws = self.ws.clone();
         ws.folder = terminals.first().map(|t| t.project.clone()).unwrap_or(ws.folder);
         ws.active_terminal_id = self.active.and_then(|i| terminals.get(i)).map(|t| t.id.clone());
+        // Each project's files and panel. A project that is gone is left to match_panes, which
+        // hands its files on; one not shown since start keeps what was saved.
+        let live: HashSet<Option<String>> = terminals.iter().map(|t| t.group.clone()).collect();
+        for (key, pane) in self.panes().filter(|(k, _)| live.contains(*k)) {
+            let view = pane.view(cx);
+            if view.is_empty() {
+                ws.projects.remove(&project_key(key));
+            } else {
+                ws.projects.insert(project_key(key), view);
+            }
+        }
+        // The shown project's also where older versions look.
+        let shown = self.pane.view(cx);
+        ws.open_files = shown.open_files;
+        ws.active_file = shown.active_file;
+        ws.layout.panel = shown.panel;
         ws.terminals = terminals;
-        ws.open_files = ed.open_files();
-        ws.active_file = ed.active_file();
         ws
     }
 
@@ -1621,7 +1892,7 @@ impl WorkspaceView {
     // ---------- drawing ----------
 
     fn render_titlebar(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let panel = self.ws.layout.panel;
+        let panel = self.pane.panel;
         let name: AnyElement = match &self.rename {
             Some(Rename::Workspace(input)) => div().w(px(220.)).child(Input::new(input).small()).into_any_element(),
             _ => {
@@ -1646,7 +1917,7 @@ impl WorkspaceView {
             }
         };
         let count = self.git_count.filter(|n| *n > 0);
-        TitleBar::new()
+        let bar = TitleBar::new()
             .h(px(40.))
             .bg(c(theme::RAIL))
             .border_b_1()
@@ -1659,6 +1930,11 @@ impl WorkspaceView {
                     .gap(px(4.))
                     .pr(px(10.))
                     .child(self.branch.clone())
+                    .child(
+                        ui::titlebar_button("text-btn", "icons/file-pen-line.svg", "Text", false)
+                            .tooltip(ui::tooltip("New text file, to paste into and read (⌥⌘N)"))
+                            .on_click(cx.listener(|this, _, window, cx| this.on_new_text_file(&NewTextFile, window, cx))),
+                    )
                     .child(
                         ui::titlebar_button("files-btn", "icons/folder.svg", "Files", panel == Some(Panel::Files))
                             .tooltip(ui::tooltip("Files (⌘B)"))
@@ -1690,7 +1966,14 @@ impl WorkspaceView {
                             .on_click(cx.listener(|this, _, window, cx| this.toggle_panel(Panel::Git, window, cx))),
                     )
                     .child(remote::button()),
-            )
+            );
+        // Files dropped from Finder on the title bar open in the editor.
+        div()
+            .flex_none()
+            .w_full()
+            .drag_over::<ExternalPaths>(|s, _, _, _| s.opacity(0.85))
+            .on_drop(cx.listener(|this, p: &ExternalPaths, window, cx| this.open_dropped(p.paths(), window, cx)))
+            .child(bar)
             .into_any_element()
     }
 
@@ -1944,7 +2227,7 @@ impl WorkspaceView {
                             .child(div().truncate().child(b)),
                     )
                 })
-                .when(!running.is_empty(), |d| d.child(div().flex_none().truncate().text_color(c(theme::AMBER)).child(running.join(", "))))
+                .when(!running.is_empty(), |d| d.child(div().flex_none().truncate().text_color(self.project_hue(project)).child(running.join(", "))))
         });
         let (top, bar) = if compact { (5., 7.) } else { (7., 9.) };
         let click_project = project.clone();
@@ -2015,6 +2298,8 @@ impl WorkspaceView {
             .bg(c(theme::RAIL))
             .border_b_1()
             .border_color(c(theme::LINE))
+            .drag_over::<ExternalPaths>(|s, _, _, _| s.bg(c(theme::HOVER)))
+            .on_drop(cx.listener(|this, p: &ExternalPaths, window, cx| this.open_dropped(p.paths(), window, cx)))
             .child(
                 div()
                     .id("tab-strip")
@@ -2148,6 +2433,7 @@ impl WorkspaceView {
         };
         let branch = t.info.branch.clone().filter(|_| list.show_branch);
         let process = t.info.process.clone().filter(|_| list.show_program);
+        let hue = self.project_hue(&t.state.group);
         let folder = list.show_folder.then(|| paths::abbreviate(&t.info.cwd, &home, 2));
         let compact = folder.is_none() && branch.is_none() && process.is_none();
         let meta = (branch.is_some() || process.is_some()).then(|| {
@@ -2169,7 +2455,7 @@ impl WorkspaceView {
                             .child(div().truncate().child(b)),
                     )
                 })
-                .when_some(process, |d, p| d.child(div().flex_none().text_color(c(theme::AMBER)).child(p)))
+                .when_some(process, |d, p| d.child(div().flex_none().text_color(hue).child(p)))
         });
         let guide = group.map(|g| g.color.as_deref().and_then(theme::tab_color).unwrap_or(theme::MUTED));
         let (top, bar) = if compact { (5., 7.) } else { (7., 9.) };
@@ -2341,6 +2627,7 @@ impl Render for WorkspaceView {
             self.tab_drop = None;
         }
         let layout = self.ws.layout.clone();
+        let panel = self.pane.panel;
         let terminal: AnyElement = match self.active.and_then(|i| self.terminals.get(i)) {
             Some(t) => t.clone().into_any_element(),
             None => div()
@@ -2363,7 +2650,8 @@ impl Render for WorkspaceView {
         } else {
             terminal
         };
-        let has_editor = !self.editor.read(cx).is_empty();
+        let editor = self.pane.editor.clone();
+        let has_editor = !editor.read(cx).is_empty();
         let titlebar = self.render_titlebar(cx);
         let rail = self.render_rail(cx);
         div()
@@ -2379,6 +2667,7 @@ impl Render for WorkspaceView {
             .on_action(cx.listener(Self::on_new_terminal))
             .on_action(cx.listener(Self::on_new_terminal_in_folder))
             .on_action(cx.listener(Self::on_new_project))
+            .on_action(cx.listener(Self::on_new_text_file))
             .on_action(cx.listener(Self::on_close_tab))
             .on_action(cx.listener(Self::on_close_window))
             .on_action(cx.listener(Self::on_save))
@@ -2429,10 +2718,10 @@ impl Render for WorkspaceView {
                         .child(
                             ui::splitter("split-rail").on_mouse_down(MouseButton::Left, cx.listener(|this, e, window, _| this.start_drag("rail", e, window))),
                         )
-                        .when(layout.panel.is_some(), |d| {
-                            d.child(div().w(px(layout.panel_width)).h_full().flex_none().bg(c(theme::RAIL)).child(match layout.panel {
-                                Some(Panel::Git) => self.git.clone().into_any_element(),
-                                _ => self.explorer.clone().into_any_element(),
+                        .when(panel.is_some(), |d| {
+                            d.child(div().w(px(layout.panel_width)).h_full().flex_none().bg(c(theme::RAIL)).child(match panel {
+                                Some(Panel::Git) => self.pane.git.clone().into_any_element(),
+                                _ => self.pane.explorer.clone().into_any_element(),
                             }))
                             .child(
                                 ui::splitter("split-panel")
@@ -2444,7 +2733,15 @@ impl Render for WorkspaceView {
                                 ui::splitter("split-editor")
                                     .on_mouse_down(MouseButton::Left, cx.listener(|this, e, window, _| this.start_drag("editor", e, window))),
                             )
-                            .child(div().w(relative(layout.editor_fraction)).min_w(px(240.)).h_full().flex_none().child(self.editor.clone()))
+                            .child(
+                                div()
+                                    .w(relative(layout.editor_fraction))
+                                    .min_w(px(240.))
+                                    .h_full()
+                                    .flex_none()
+                                    .on_drop(cx.listener(|this, p: &ExternalPaths, window, cx| this.open_dropped(p.paths(), window, cx)))
+                                    .child(editor),
+                            )
                         })),
                 )
             })
@@ -2497,8 +2794,11 @@ fn capitalize(s: &str) -> String {
     chars.next().map(|f| f.to_uppercase().chain(chars).collect()).unwrap_or_default()
 }
 
+/// What a colour menu does with the colour picked (None for no colour).
+type PickColor = Rc<dyn Fn(Option<String>, &mut Window, &mut App)>;
+
 /// "None" and each colour, with a swatch; the current one is checked.
-fn color_items(mut menu: PopupMenu, current: Option<String>, pick: Rc<dyn Fn(Option<String>, &mut Window, &mut App)>) -> PopupMenu {
+fn color_items(mut menu: PopupMenu, current: Option<String>, pick: PickColor) -> PopupMenu {
     for name in std::iter::once(None).chain(TAB_COLORS.iter().map(|c| Some(c.to_string()))) {
         let label = name.as_deref().map(capitalize).unwrap_or_else(|| "None".into());
         let shown = name.clone();
@@ -2537,7 +2837,7 @@ fn terminal_menu(ws: WeakEntity<WorkspaceView>, id: String, menu: PopupMenu, win
     menu = menu.item(PopupMenuItem::new("Show in Finder").on_click(on_ws(&ws, move |v, _, cx| v.reveal_terminal(&i, cx)))).separator();
 
     let (w, i) = (ws.clone(), id.clone());
-    let pick: Rc<dyn Fn(Option<String>, &mut Window, &mut App)> = Rc::new(move |color, _, cx| {
+    let pick: PickColor = Rc::new(move |color, _, cx| {
         let _ = w.update(cx, |v, cx| v.set_tab_color(&i, color, cx));
     });
     menu = menu.submenu("Colour", window, cx, move |m, _, _| color_items(m, color.clone(), pick.clone())).separator();
@@ -2583,7 +2883,7 @@ fn project_menu(ws: WeakEntity<WorkspaceView>, project: Option<String>, menu: Po
     let mut menu = menu.item(PopupMenuItem::new("Rename project…").on_click(on_ws(&ws, |v, _, cx| v.rename_project(None, cx))));
     menu = menu.item(PopupMenuItem::new("Copy path").on_click(on_ws(&ws, |v, _, cx| v.copy_project_path(&None, cx))));
     let w = ws.clone();
-    let pick: Rc<dyn Fn(Option<String>, &mut Window, &mut App)> = Rc::new(move |color, _, cx| {
+    let pick: PickColor = Rc::new(move |color, _, cx| {
         let _ = w.update(cx, |v, cx| v.color_project(None, color, cx));
     });
     menu = menu.submenu("Colour", window, cx, move |m, _, _| color_items(m, None, pick.clone()));
@@ -2612,7 +2912,7 @@ fn group_menu(ws: WeakEntity<WorkspaceView>, gid: String, menu: PopupMenu, windo
         menu = menu.item(PopupMenuItem::new("Copy path").on_click(on_ws(&ws, move |v, _, cx| v.copy_project_path(&Some(g.clone()), cx))));
     }
     let (w, g) = (ws.clone(), gid.clone());
-    let pick: Rc<dyn Fn(Option<String>, &mut Window, &mut App)> = Rc::new(move |color, _, cx| {
+    let pick: PickColor = Rc::new(move |color, _, cx| {
         let _ = w.update(cx, |v, cx| v.set_group_color(&g, color, cx));
     });
     menu = menu.submenu("Colour", window, cx, move |m, _, _| color_items(m, color.clone(), pick.clone()));

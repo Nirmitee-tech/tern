@@ -10,6 +10,7 @@ actions!(
         NewTerminal,
         NewTerminalInFolder,
         NewProject,
+        NewTextFile,
         NewWindow,
         OpenFolder,
         SaveFile,

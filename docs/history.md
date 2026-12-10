@@ -129,6 +129,38 @@ Scope rule: few features. A new feature has to serve one of the four above.
     belongs). The sitemap lists the screenshots and drops `priority` and `changefreq`, which Google ignores. The
     share image shows the new page. Lighthouse on a phone, before and after: performance 79 to 100, largest paint
     4.0 s to 1.5 s, 661 KB to 102 KB, accessibility 96 to 100; SEO 100 in both.
+24. **Each project keeps its own files and panels** (2026-12-10). Reported: a file opened in one project, or the Git
+    panel opened there, stayed on screen after switching to another project. The window had one editor, one file
+    browser, one Git panel and one Files/Git choice for every project. Each project now has its own (its pane): its
+    open files, which side panel is open, the file browser's search and the Git panel's commit message, tab and
+    history. Switching projects swaps the panes, and each project's files and panel are saved with it in
+    `state.json`. Profiling the switch found an older cost: every save rebuilt the whole menu bar (about 3 ms,
+    most of it macOS looking up its Writing Tools items), and a save follows every switch, finished command and
+    opened file. The menu bar is now rebuilt only when File → Open recent would change. Measured before and after
+    (three runs each, release builds): `tests/measure.mjs` idle 86–88 MB both, a hidden terminal printing 0.4%
+    both, a burst 14.1–15.6% before and 14.8–15.6% after. Five projects, each with two files, a diff and the Git
+    panel open: 83–131 MB before and 112–132 MB after, nothing used while idle; a switch of project is handled in
+    0.6–0.8 ms instead of 5.5–12.7 ms, and 50 switches use 0.68–1.53 s of CPU before and 0.74–0.91 s after, most
+    of it drawing the files of the project shown.
+25. **The file browser creates where you are, files from Finder open, and a text file to paste into**
+    (2026-12-10). Asked for: the header's New file and New folder create in the selected folder; a right-click on a
+    file or folder offers Show in Finder; a file dropped from Finder on the top of the window (the title bar or the
+    tab bar) or on the editor opens there, while one dropped on a terminal is still typed as a path; and a new text
+    file (the title bar's **Text**, ⌥⌘N) that is untitled until saved. Reported and fixed: each project's row keeps
+    its own colour while another project is shown.
+26. **The day's changes, reviewed** (2026-12-10). Asked to test the performance, look for bugs and check the Rust.
+    Found in the new code and fixed: the shown project's pane was looked up in a map with `expect`, and a release
+    build aborts on a panic, so it is now a field that always exists; an untitled file was told by its path not
+    being absolute, and is now marked as one; the file browser asked the disk on every frame whether the selection
+    was a folder, and now remembers; a window whose last terminal was closed lost its open files when a terminal
+    was opened in it again and over a restart. Clippy over the whole crate went from 33 warnings (one of them in
+    the new code) to none. A new suite, `tests/panes.mjs`, restarts Tern and regroups terminals. Measured before
+    (the last release) and after on release builds, three runs each: idle 81–87 MB before and 80–87 MB after; a
+    hidden terminal printing 0.4% both; a burst 14.6–15.8% and 15.9–16.2%, and the CPU time for the same
+    300,000-line burst 0.84 s and 0.86 s (medians of five). Five projects, each with two files, a diff and the Git
+    panel open: 121–129 MB before and 126–132 MB after, about 1 MB for each project's own panels, and nothing used
+    while idle; a switch of project is handled in 1.0–1.5 ms instead of 6.8–8.7 ms, and 50 switches use 1.21–1.32 s
+    of CPU before and 0.93–0.95 s after.
 
 ## Decisions and why
 
@@ -152,7 +184,10 @@ Scope rule: few features. A new feature has to serve one of the four above.
 | One search box for file names and text in files | Covers both "find a file" and "find where this is used" without a second panel. |
 | Search with the `ignore` crate's parallel walker, skipping gitignored, binary and >1 MB files; 200 names, 1,000 lines | Same rules as ripgrep. Single-threaded on GPUI's background executor took 34 s cold on a 21,000-file folder; parallel takes under 1 s warm. |
 | A dropped path is typed backslash-escaped, as a paste | Matches Terminal.app, so shells read it; as a paste, Claude Code attaches dropped images. |
-| New items: header buttons create in the project, right-click creates in that folder; a name may contain folders | Few controls; `src/new.ts` covers nested folders without extra steps. |
+| New items: header buttons create in the selected folder (or next to the selected file, or in the project with nothing selected), right-click creates in that folder; a name may contain folders | Few controls; `src/new.ts` covers nested folders without extra steps. The header's buttons first always created in the project; asked for (2026-12-10): with a subfolder selected, they should create there. The file last clicked or opened is the selected one, as in VS Code, and a click on the empty part of the list selects nothing. The buttons' tooltips name the folder. |
+| Files from Finder dropped on a terminal are typed as paths; dropped on the title bar, the tab bar or the editor they open in the editor | Asked for (2026-12-10): a text file dropped on Tern should open. Asked where, the user chose to keep dropping on a terminal as it was (Claude Code takes dropped files that way) and to open what is dropped on the top of the window. The editor takes drops too. Folders dropped there are left alone. |
+| A new text file is untitled until saved: ⌘S asks where, closing it with text asks first | Asked for (2026-12-10): somewhere to paste text and read it, as other editors have. Asked whether it should outlive Tern, the user chose "like a new file in other IDEs". It lives in the project's editor, is not written to `state.json`, and counts as unsaved when Tern or the window closes. Saved, it becomes that file, coloured for its name. |
+| What runs in a project is drawn in that project's colour, not the accent | Reported (2026-12-10): with a red project shown, a blue project's row turned red too, because its running program was drawn in the accent, which is the shown project's colour. The accent stays for what belongs to the shown project only (the cursor, the active marker). |
 | History lists every branch, remote branch and tag (not the stash), 300 commits at a time | "See all the commits and branches"; 300 reads in about 0.2 s on a repository with 2,500 commits. |
 | Graph lanes are kept in place (no shifting) and freed slots reused; past 10 lanes they share the last, drawn faint | A real repository needed 38 lanes; folding keeps every commit's dot without a graph wider than the panel. |
 | Each history row is as wide as its own lanes | A fixed width set by the widest row pushed most commit messages far right. |
@@ -186,6 +221,13 @@ Scope rule: few features. A new feature has to serve one of the four above.
 | Open diffs are read again on each change and redrawn only when the diff changed | Remaking the diff view loses its scroll position, so an unchanged diff is left alone. A diff with nothing left says so. |
 | The file browser, Git panel and branch button stay on the project a terminal was opened in; `cd` moves only the shell | Asked for (2026-12-05): they used to follow the shell, so `cd ..` or `cd` into another repository swapped both panels. Each terminal now saves its `project` folder in `state.json` (older files use its folder). The panels show that folder's repository, looked up when the terminal starts and again after each command. A terminal opened from a project (⌘T, a project's "New terminal", the file browser's terminal button) starts in the current folder but stays in that project. **Open terminal in folder…** and a new project start a new one. A terminal's name in the list follows its project; a tab's name follows its shell. Memory and CPU measured the same before and after. |
 | The branch shown in the terminal list is the project's, not that of the folder the shell is in | Asked for (2026-12-05), right after the panels stopped following `cd`: the branch label still did. The lookup after each command now asks git about the project folder (one `git rev-parse`, as before), so `git switch` in the terminal still updates the label and `cd` no longer does. |
+| Each project has its own editor, file browser, Git panel and open side panel, made the first time it is shown | Asked for (2026-12-10): a project's open files and Git panel showed up in every other project. A project is a group, as in the tabs layout's list, so the terminals in no group share one. Panes are made only when a project is first shown, and only the shown one refreshes (a hidden one catches up when shown), so projects never looked at cost nothing. Saved as `projects` in `state.json`, by group id (`""` for no group). `openFiles`, `activeFile` and `layout.panel` keep holding the shown project's, so older versions still read them, and an older file's go to the project that was shown. Changed files as a list or a tree stays one choice for every project. |
+| A project's open files follow its terminals; closing its last terminal closes them, except files with unsaved changes | Making a group of a project's terminals, ungrouping them or dropping a project's only tab on another project moves its files with the terminals, so nothing seems to vanish. Once all its terminals are closed, the project is gone and so are its files, but files with unsaved changes move to the project shown next, so no edit is lost without a prompt. |
+| The menu bar is rebuilt only when the recent workspaces it lists change | Found while profiling project switches: a save rebuilt it every time, about 3 ms each on macOS 27, and a save follows every switch of terminal, finished command and opened file. Settings that the menus show rebuild it themselves, as before. The store says what a save changed (`Put::Relisted` for a workspace added, renamed or opened), so nothing is compared or sorted to find out. |
+| The shown project's pane is a field of the window; the other projects' panes are kept in a map beside it | A pane looked up by project may be missing, and then the code can only panic: a release build aborts on a panic, and every terminal ends with it. As a field there is always one, and switching projects swaps it with the one kept for that project. |
+| A window with no terminal left keeps what it shows for the terminal opened in it next, and over a restart | Its pane is still on screen and may hold files being read. Otherwise closing the last tab of the last project and opening a terminal again would close them, as that terminal starts another project. Saved, they are the legacy `openFiles`, which a file with no `projects` gives to the first terminal. |
+| An older `state.json` is given its `projects` when it is read, not when a workspace is saved | Both went through `normalize`, where a workspace seen between two steps of a change (its shown project just closed) could have its files given to the wrong project. Reading is the only time a file can be an older one. |
+| Clippy reports nothing; two drawing helpers with eight arguments are allowed by name | 32 of its 33 warnings were in older code, nearly all style (nested `if`s, unit `let`s). Kept at none so a new warning is seen. `build_frame` and `dir_row` take one argument more than its limit and are each called from one place: a struct for them would be built only to be taken apart. |
 | Sections: named headings in the tabs layout's list that hold projects | Asked whether "group" meant merging projects into one or sections of projects, the user chose sections. Saved as `sections` in `state.json`, with each group naming its `section`; a section with no projects left is removed, as an empty group is. Made from a project's menu (**Move to section → New section…**); the list layout doesn't show them. |
 | Dragging moves terminals in the saved list; projects and sections are then kept together where each first appears | The order of terminals in `state.json` stays the only record of order, so nothing else had to be saved and both layouts read the same list (`src/arrange.rs`, unit-tested). A project dropped next to another joins that one's section; dropped on a section, it goes in at the end. |
 | Where a drag lands is worked out in one listener per list, from the rows' places as last drawn | One place decides before / after / into for every kind of row, and a row needs no drop code of its own. A line marks before or after, a tint marks into, and the dragged label sits beside the pointer so it doesn't cover the line. The tests read the same places to drag real rows. |
@@ -217,6 +259,13 @@ Measure memory and CPU (`node tests/measure.mjs`) before and after changes: seve
   input at window level, outside any view update.
 - `tern: command not found` after the repo moved: the baked-in path above.
 - Two Terns in Spotlight: the `.noindex` build folder above.
+- A project's open files and Git panel showed up in other projects: the window had one editor and one set of
+  panels for all of them. Each project now has its own (see above).
+- Every save rebuilt the whole menu bar (about 3 ms), so switching terminals and finishing commands cost more
+  than they needed to: it is rebuilt only when the recent workspaces change.
+- A project's row in the list took the shown project's colour for its running program: it keeps its own now.
+- A window whose last terminal was closed lost its open files, when a terminal was opened in it again and over a
+  restart: they stay, for the terminal opened next (`tests/panes.mjs`).
 - Scrolling in Claude Code went wrong: with `"tui": "fullscreen"` Claude Code takes the alternate screen and asks for
   mouse reports (`?1000/1002/1003/1006`). Tern did not support mouse reporting, so the wheel became ↑/↓ keys, which
   Claude Code reads as prompt-history keys. The wheel now sends wheel reports to programs that ask for them

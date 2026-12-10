@@ -80,8 +80,9 @@ node tests/files.mjs                         # file search, new files and folder
 node tests/git.mjs                           # git list and tree, history, branches, live updates, stage/revert/commit/push
 node tests/settings.mjs                      # tinted rows, what the list shows, the light theme, settings.json reloads, the Settings page
 node tests/complete.mjs                      # Tab reaching the shell, path suggestions after cd, cat, ls
-node tests/projects.mjs                      # the tabs layout: projects, tabs, ⌘T, ⌘1…⌘9, a new project, ⇧⌘N
+node tests/projects.mjs                      # the tabs layout: projects, tabs, ⌘T, ⌘1…⌘9, a new project, ⇧⌘N, each project's own files and panels
 node tests/drag.mjs                          # dragging projects, sections and tabs, and terminals into groups, with real drags
+node tests/panes.mjs                         # each project's own files and panels over a restart, from an older state.json, and as groups change
 node tests/update.mjs                        # the updater against a release made on disk: offer, checksum, install, restart
 ```
 
@@ -118,7 +119,10 @@ colours people set in `settings.json` reach every part of the app.
 
 ## Style
 
-- Run `cargo fmt` (the settings are in `rustfmt.toml`). The build should have no warnings.
+- Run `cargo fmt` (the settings are in `rustfmt.toml`). The build should have no warnings, and neither should
+  `cargo clippy --features test-support --all-targets`.
+- Nothing in the app panics on purpose: a release build aborts on a panic, and every terminal ends with it. Shape
+  the data so the case cannot happen (a field rather than a lookup that may fail), or handle it.
 - Comments say why, not what.
 - Text people see is plain and short, in sentence case, and names things the way a user would.
 - Keep macOS-only code in the places listed under Windows and Linux below, so porting stays possible.

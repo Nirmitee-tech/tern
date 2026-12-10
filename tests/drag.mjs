@@ -1,8 +1,8 @@
 // Checks dragging in the terminal list through the control socket (TERN_TEST=1), with real mouse drags: in the
 // "tabs" layout, projects dragged up and down the list, sections that hold projects (a project dragged into one,
 // next to one inside it or out of it, a whole section dragged), tabs dragged along the tab bar, onto another
-// project or past the end of the list; in the "list" layout, a terminal dragged into a group. The order and the
-// sections are saved.
+// project or past the end of the list; in the "list" layout, a terminal dragged into a group, taking its project's
+// open files along. The order and the sections are saved.
 // Build first: cargo build --features test-support   Usage: node tests/drag.mjs [binary]
 // Screenshots go to $TERN_SHOTS (default /tmp).
 import { spawn } from 'node:child_process';
@@ -191,10 +191,18 @@ try {
   await send({ cmd: 'settings', op: 'layout', value: 'list' });
   s = await drawn();
   check(s.rail.some((r) => r.kind === 'group' && r.name === 'notes'), `the list layout shows groups (${s.rail.map((r) => `${r.kind}:${r.name}`)})`);
+  // A file open in web, shown, before its only terminal goes.
+  fs.writeFileSync(path.join(dir('web'), 'index.html'), '<p>web</p>\n');
+  await send({ cmd: 'action', name: `select_terminal:${s.terminals.findIndex((t) => t.id === 'w1')}` });
+  await send({ cmd: 'open', path: path.join(dir('web'), 'index.html') });
+  for (let i = 0; i < 40 && !(await state()).tabs.includes('index.html'); i++) await sleep(100);
+  s = await drawn();
+  check(JSON.stringify(s.tabs) === '["index.html"]', `web has a file open (${JSON.stringify(s.tabs)})`);
   await drag(rect(s, 'term', 'web'), rect(s, 'group', 'blog'), 'into');
   s = await drawn();
   check(s.terminals.find((t) => t.id === 'w1')?.group === 'g3', `a terminal dropped on a group joins it (${s.terminals.find((t) => t.id === 'w1')?.group})`);
   check(!s.groups.some((g) => g.id === 'g2'), 'the group it left, now empty, is gone');
+  check(JSON.stringify(s.tabs) === '["index.html"]', `and its project's open files go with it (${JSON.stringify(s.tabs)})`);
   await shot('drag-6-list.png');
 
   await send({ cmd: 'quit' });

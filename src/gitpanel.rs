@@ -306,6 +306,19 @@ impl GitPanel {
         cx.notify();
     }
 
+    /// Show changed files as a tree or a list, as another project's panel was just set to.
+    pub fn follow_tree(&mut self, tree: bool, cx: &mut Context<Self>) {
+        if self.tree != tree {
+            self.tree = tree;
+            cx.notify();
+        }
+    }
+
+    /// How many files have changes, once the status has been read.
+    pub fn count(&self) -> Option<usize> {
+        self.status.as_ref().map(|s| s.files.len())
+    }
+
     fn set_tree(&mut self, tree: bool, cx: &mut Context<Self>) {
         self.tree = tree;
         cx.emit(GitPanelEvent::TreeView(tree));
@@ -493,11 +506,11 @@ impl GitPanel {
         cx.spawn(async move |this, cx| {
             let files = task.await;
             let _ = this.update(cx, |this, cx| {
-                if let Some((hash, slot)) = this.open_commit.as_mut() {
-                    if this.history.as_ref().and_then(|h| h.commits.get(ix)).is_some_and(|c| c.hash == *hash) {
-                        *slot = Some(files);
-                        cx.notify();
-                    }
+                if let Some((hash, slot)) = this.open_commit.as_mut()
+                    && this.history.as_ref().and_then(|h| h.commits.get(ix)).is_some_and(|c| c.hash == *hash)
+                {
+                    *slot = Some(files);
+                    cx.notify();
                 }
             });
         })
@@ -509,12 +522,12 @@ impl GitPanel {
         let mut rows = Vec::with_capacity(h.commits.len() + 1);
         for (i, commit) in h.commits.iter().enumerate() {
             rows.push(HistoryRow::Commit(i));
-            if let Some((hash, files)) = &self.open_commit {
-                if *hash == commit.hash {
-                    match files {
-                        None => rows.push(HistoryRow::Loading(i)),
-                        Some(files) => rows.extend((0..files.len()).map(|f| HistoryRow::File(i, f))),
-                    }
+            if let Some((hash, files)) = &self.open_commit
+                && *hash == commit.hash
+            {
+                match files {
+                    None => rows.push(HistoryRow::Loading(i)),
+                    Some(files) => rows.extend((0..files.len()).map(|f| HistoryRow::File(i, f))),
                 }
             }
         }
@@ -749,6 +762,8 @@ impl GitPanel {
             .into_any_element()
     }
 
+    // One row's worth of values, used once: a struct for them would only be passed straight through.
+    #[allow(clippy::too_many_arguments)]
     fn dir_row(&self, ix: usize, path: &str, label: &str, depth: usize, open: bool, files: Vec<FileStatus>, cx: &mut Context<Self>) -> AnyElement {
         let path = path.to_string();
         let group: SharedString = format!("git-dir-{ix}").into();

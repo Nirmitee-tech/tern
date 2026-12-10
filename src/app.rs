@@ -8,7 +8,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::settings::{self, ListLayout, Settings, ThemeChoice};
-use crate::store::{Store, Workspace, now_ms};
+use crate::store::{Put, Store, Workspace, now_ms};
 use crate::welcome::WelcomeView;
 use crate::workspace::WorkspaceView;
 
@@ -52,7 +52,7 @@ pub fn schedule_save(cx: &mut App) {
     cx.global_mut::<AppState>().save_pending = true;
     cx.spawn(async move |cx| {
         cx.background_executor().timer(Duration::from_millis(300)).await;
-        let _ = cx.update(|cx| save_now(cx));
+        cx.update(save_now);
     })
     .detach();
 }
@@ -65,11 +65,19 @@ pub fn save_now(cx: &mut App) {
     }
 }
 
-/// Store a workspace's latest state. Returns whether anything changed.
+/// How many workspaces File → Open recent lists.
+const RECENT_IN_MENU: usize = 12;
+
+/// Store a workspace's latest state, and save it shortly if anything changed.
 pub fn put_workspace(ws: Workspace, cx: &mut App) {
-    let changed = cx.global_mut::<AppState>().store.put(ws);
-    if changed {
+    let put = cx.global_mut::<AppState>().store.put(ws);
+    if put != Put::Unchanged {
         schedule_save(cx);
+    }
+    // The menu bar shows the recent workspaces and nothing else of a workspace. Rebuilding it takes
+    // milliseconds (macOS rebuilds its own items too), and a workspace changes on every switch of
+    // terminal and every finished command: it is rebuilt only when that list changes.
+    if put == Put::Relisted {
         set_menus(cx);
     }
 }
@@ -179,7 +187,7 @@ pub fn quit_then_open(app: Option<PathBuf>, cx: &mut App) {
                 if let Some(app) = &app {
                     crate::update::open_after_exit(app);
                 }
-                let _ = cx.update(|cx| cx.quit());
+                cx.update(|cx| cx.quit());
             }
         })
         .detach();
@@ -192,7 +200,7 @@ pub fn open_folder(replace: Option<AnyWindowHandle>, cx: &mut App) {
     cx.spawn(async move |cx| {
         let Ok(Ok(Some(paths))) = picked.await else { return };
         let Some(folder) = paths.into_iter().next() else { return };
-        let _ = cx.update(|cx| {
+        cx.update(|cx| {
             let ws = Workspace::new(&folder);
             let id = ws.id.clone();
             put_workspace(ws, cx);
@@ -207,6 +215,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-t", NewTerminal, None),
         KeyBinding::new("cmd-shift-t", NewTerminalInFolder, None),
         KeyBinding::new("cmd-n", NewProject, None),
+        KeyBinding::new("cmd-alt-n", NewTextFile, None),
         KeyBinding::new("cmd-shift-n", NewWindow, None),
         KeyBinding::new("cmd-o", OpenFolder, None),
         KeyBinding::new("cmd-s", SaveFile, None),
@@ -244,7 +253,7 @@ pub fn bind_keys(cx: &mut App) {
 
 pub fn set_menus(cx: &mut App) {
     let recent: Vec<MenuItem> =
-        cx.global::<AppState>().store.recent().into_iter().take(12).map(|w| MenuItem::action(w.name.clone(), OpenRecent { id: w.id.clone() })).collect();
+        cx.global::<AppState>().store.recent_names(RECENT_IN_MENU).into_iter().map(|(id, name)| MenuItem::action(name, OpenRecent { id })).collect();
     let recent = if recent.is_empty() { vec![MenuItem::action("No recent workspaces", NewWindow).disabled(true)] } else { recent };
     let file = &cx.global::<Settings>().file;
     let theme_item =
@@ -298,6 +307,7 @@ pub fn set_menus(cx: &mut App) {
             MenuItem::action("New terminal", NewTerminal),
             MenuItem::action("New terminal in folder…", NewTerminalInFolder),
             MenuItem::action("New project…", NewProject),
+            MenuItem::action("New text file", NewTextFile),
             MenuItem::separator(),
             MenuItem::action("New window", NewWindow),
             MenuItem::action("Open folder…", OpenFolder),

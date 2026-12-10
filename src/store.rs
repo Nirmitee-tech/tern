@@ -3,6 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -82,6 +83,30 @@ impl Default for Layout {
     }
 }
 
+/// What one project has open beside its terminals: its files and which side panel. Each project
+/// keeps its own, so switching projects never brings another project's files or panel along.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ProjectView {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub open_files: Vec<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub active_file: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub panel: Option<Panel>,
+}
+
+impl ProjectView {
+    pub fn is_empty(&self) -> bool {
+        *self == ProjectView::default()
+    }
+}
+
+/// A project's key in `Workspace::projects`: its group's id, or "" for the terminals in no group.
+pub fn project_key(group: &Option<String>) -> String {
+    group.clone().unwrap_or_default()
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
 pub struct Bounds {
     pub x: f32,
@@ -105,12 +130,17 @@ pub struct Workspace {
     pub sections: Vec<Section>,
     #[serde(default)]
     pub active_terminal_id: Option<String>,
+    /// The shown project's open files, active file and side panel (`layout.panel`), as older
+    /// versions and the Electron version read them. Every project's own are in `projects`.
     #[serde(default)]
     pub open_files: Vec<PathBuf>,
     #[serde(default)]
     pub active_file: Option<PathBuf>,
     #[serde(default)]
     pub layout: Layout,
+    /// Each project's open files and side panel, by `project_key`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub projects: BTreeMap<String, ProjectView>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bounds: Option<Bounds>,
     #[serde(default)]
@@ -145,6 +175,7 @@ impl Workspace {
             open_files: vec![],
             active_file: None,
             layout: Layout::default(),
+            projects: BTreeMap::new(),
             bounds: None,
             created_at: now,
             last_opened_at: now,
@@ -153,10 +184,10 @@ impl Workspace {
 
     /// Repair fields so a hand-edited or older file cannot break the app.
     fn normalize(mut self) -> Self {
-        if self.folder.as_os_str().is_empty() {
-            if let Some(t) = self.terminals.first() {
-                self.folder = t.cwd.clone();
-            }
+        if self.folder.as_os_str().is_empty()
+            && let Some(t) = self.terminals.first()
+        {
+            self.folder = t.cwd.clone();
         }
         if self.name.trim().is_empty() {
             self.name = crate::paths::file_name(&self.folder);
@@ -211,12 +242,46 @@ impl Workspace {
         if !self.active_file.as_ref().is_some_and(|f| self.open_files.contains(f)) {
             self.active_file = self.open_files.first().cloned();
         }
+        let live: std::collections::HashSet<String> = self.terminals.iter().map(|t| project_key(&t.group)).collect();
+        self.projects.retain(|k, _| live.contains(k));
+        for v in self.projects.values_mut() {
+            v.open_files.retain(|f| f.is_absolute());
+            if !v.active_file.as_ref().is_some_and(|f| v.open_files.contains(f)) {
+                v.active_file = v.open_files.first().cloned();
+            }
+        }
+        self.projects.retain(|_, v| !v.is_empty());
         let l = &mut self.layout;
         l.panel_width = l.panel_width.clamp(180., 700.);
         l.rail_width = l.rail_width.clamp(150., 480.);
         l.editor_fraction = l.editor_fraction.clamp(0.15, 0.85);
         self
     }
+
+    /// A file from before each project kept its own files has only what was on screen
+    /// (`open_files`, `active_file`, `layout.panel`): that belongs to the project shown then, the
+    /// active terminal's. So does what a window showed that had no terminal left. For workspaces
+    /// read from disk, after `normalize`; a workspace saved since has `projects` whenever it has
+    /// anything open.
+    fn adopt_legacy_view(mut self) -> Self {
+        if self.projects.is_empty() && (!self.open_files.is_empty() || self.layout.panel.is_some()) {
+            let shown = self.terminals.iter().find(|t| self.active_terminal_id.as_ref() == Some(&t.id)).map(|t| project_key(&t.group)).unwrap_or_default();
+            let view = ProjectView { open_files: self.open_files.clone(), active_file: self.active_file.clone(), panel: self.layout.panel };
+            self.projects.insert(shown, view);
+        }
+        self
+    }
+}
+
+/// What `Store::put` changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Put {
+    /// The workspace was already stored just so.
+    Unchanged,
+    /// The workspace changed, in nothing the list of recent workspaces shows.
+    Changed,
+    /// A workspace was added, renamed or opened: the list of recent workspaces changed with it.
+    Relisted,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -240,7 +305,7 @@ pub fn parse_state(text: &str) -> State {
     let workspaces: Vec<Workspace> = v
         .get("workspaces")
         .and_then(Value::as_array)
-        .map(|arr| arr.iter().filter_map(|w| serde_json::from_value::<Workspace>(w.clone()).ok()).map(Workspace::normalize).collect())
+        .map(|arr| arr.iter().filter_map(|w| serde_json::from_value::<Workspace>(w.clone()).ok()).map(|w| w.normalize().adopt_legacy_view()).collect())
         .unwrap_or_default();
     let open_windows = v
         .get("openWindows")
@@ -282,27 +347,43 @@ impl Store {
     /// Most recently opened first.
     pub fn recent(&self) -> Vec<Workspace> {
         let mut list = self.state.workspaces.clone();
-        list.sort_by(|a, b| b.last_opened_at.cmp(&a.last_opened_at));
+        list.sort_by_key(|w| std::cmp::Reverse(w.last_opened_at));
         list
+    }
+
+    /// The ids and names of the `n` workspaces opened last, in the order of `recent`, without
+    /// copying the workspaces.
+    pub fn recent_names(&self, n: usize) -> Vec<(String, String)> {
+        let mut list: Vec<&Workspace> = self.state.workspaces.iter().collect();
+        list.sort_by_key(|w| std::cmp::Reverse(w.last_opened_at));
+        list.into_iter().take(n).map(|w| (w.id.clone(), w.name.clone())).collect()
     }
 
     pub fn get(&self, id: &str) -> Option<&Workspace> {
         self.state.workspaces.iter().find(|w| w.id == id)
     }
 
-    /// Insert or replace. Returns false when nothing changed.
-    pub fn put(&mut self, ws: Workspace) -> bool {
+    /// Insert or replace, and say what that changed.
+    pub fn put(&mut self, ws: Workspace) -> Put {
         let ws = ws.normalize();
-        match self.state.workspaces.iter_mut().find(|w| w.id == ws.id) {
-            Some(existing) if *existing == ws => return false,
-            Some(existing) => *existing = ws,
-            None => self.state.workspaces.push(ws),
-        }
+        let relisted = match self.state.workspaces.iter_mut().find(|w| w.id == ws.id) {
+            Some(existing) if *existing == ws => return Put::Unchanged,
+            Some(existing) => {
+                // The list of recent workspaces shows their names, in the order they were opened.
+                let relisted = existing.name != ws.name || existing.last_opened_at != ws.last_opened_at;
+                *existing = ws;
+                relisted
+            }
+            None => {
+                self.state.workspaces.push(ws);
+                true
+            }
+        };
         if self.state.workspaces.len() > MAX_WORKSPACES {
             let keep: Vec<String> = self.recent().into_iter().take(MAX_WORKSPACES).map(|w| w.id).collect();
             self.state.workspaces.retain(|w| keep.contains(&w.id));
         }
-        true
+        if relisted { Put::Relisted } else { Put::Changed }
     }
 
     pub fn remove(&mut self, id: &str) {
@@ -379,8 +460,27 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("tern-store-{}", new_id()));
         let mut store = Store::open(&dir);
         let ws = Workspace::new(Path::new("/code/api"));
-        assert!(store.put(ws.clone()));
-        assert!(!store.put(ws.clone()), "unchanged workspace is not a change");
+        assert_eq!(store.put(ws.clone()), Put::Relisted, "a new workspace is one more in the list of recent ones");
+        assert_eq!(store.put(ws.clone()), Put::Unchanged, "unchanged workspace is not a change");
+        // What the list of recent workspaces shows changes only with a name or the time one was opened.
+        let mut ws = ws;
+        ws.layout.rail_width = 300.;
+        assert_eq!(store.put(ws.clone()), Put::Changed, "a wider list of terminals does not change that list");
+        ws.name = "api server".into();
+        assert_eq!(store.put(ws.clone()), Put::Relisted, "a new name does");
+        ws.last_opened_at += 1;
+        assert_eq!(store.put(ws.clone()), Put::Relisted, "and so does opening it");
+        ws.name = "api".into();
+        store.put(ws.clone());
+        let ws = store.get(&ws.id).cloned().unwrap();
+        let older = Workspace { last_opened_at: ws.last_opened_at - 1, ..Workspace::new(Path::new("/code/web")) };
+        assert_eq!(store.put(older.clone()), Put::Relisted);
+        let names = |s: &Store, n| s.recent_names(n).into_iter().map(|(_, name)| name).collect::<Vec<_>>();
+        assert_eq!(names(&store, 12), ["api", "web"], "the one opened last first");
+        assert_eq!(names(&store, 1), ["api"]);
+        let order: Vec<String> = store.recent().into_iter().map(|w| w.id).collect();
+        assert_eq!(store.recent_names(12).into_iter().map(|(id, _)| id).collect::<Vec<_>>(), order, "as recent() orders them");
+        store.remove(&older.id);
         store.save().unwrap();
         let again = Store::open(&dir);
         assert_eq!(again.state.workspaces, vec![ws]);
@@ -421,6 +521,43 @@ mod tests {
         assert_eq!((w.sections[0].name.as_str(), w.sections[0].collapsed), ("Client work", true));
         let old = parse_state(r#"{"workspaces":[{"id":"w","name":"x","terminals":[{"id":"a","cwd":"/p"}]}]}"#);
         assert!(old.workspaces[0].sections.is_empty(), "an older file has no sections");
+    }
+
+    #[test]
+    fn each_project_keeps_its_own_files_and_panel() {
+        let s = parse_state(
+            r#"{"workspaces":[{"id":"w","name":"x","activeTerminalId":"b","terminals":[
+                {"id":"a","cwd":"/p","group":"g1"},{"id":"b","cwd":"/q","group":"g2"},{"id":"c","cwd":"/r"}],
+              "groups":[{"id":"g1","name":"api"},{"id":"g2","name":"web"}],
+              "openFiles":["/q/b.ts"],"activeFile":"/q/b.ts","layout":{"panel":"files"},
+              "projects":{"g1":{"openFiles":["/p/a.rs","rel.rs"],"activeFile":"/elsewhere","panel":"git"},
+                          "g2":{"openFiles":["/q/b.ts"],"activeFile":"/q/b.ts","panel":"files"},
+                          "":{"panel":"files"},"gone":{"openFiles":["/z/z.rs"]}}}]}"#,
+        );
+        let w = &s.workspaces[0];
+        let g1 = &w.projects["g1"];
+        assert_eq!(g1.open_files, vec![PathBuf::from("/p/a.rs")], "a relative path is dropped");
+        assert_eq!(g1.active_file, Some(PathBuf::from("/p/a.rs")), "the active file is one of the open ones");
+        assert_eq!(g1.panel, Some(Panel::Git));
+        assert_eq!(w.projects[""].panel, Some(Panel::Files), "the terminals in no group are a project too");
+        assert!(!w.projects.contains_key("gone"), "a project with no terminals left is dropped");
+
+        // An older file has only the shown project's: they go to that project, and the others start empty.
+        let old = parse_state(
+            r#"{"workspaces":[{"id":"w","name":"x","activeTerminalId":"b","terminals":[
+                {"id":"a","cwd":"/p","group":"g1"},{"id":"b","cwd":"/q","group":"g2"}],
+              "groups":[{"id":"g1","name":"api"},{"id":"g2","name":"web"}],
+              "openFiles":["/q/b.ts"],"layout":{"panel":"git"}}]}"#,
+        );
+        // So does what a window showed that had no terminal left: its files open with the terminal it starts with.
+        let bare = parse_state(r#"{"workspaces":[{"id":"w","name":"x","folder":"/q","terminals":[],"openFiles":["/q/b.ts"]}]}"#);
+        assert_eq!(bare.workspaces[0].projects[""].open_files, vec![PathBuf::from("/q/b.ts")]);
+        let w = &old.workspaces[0];
+        assert_eq!(w.projects.len(), 1);
+        assert_eq!(
+            w.projects["g2"],
+            ProjectView { open_files: vec![PathBuf::from("/q/b.ts")], active_file: Some(PathBuf::from("/q/b.ts")), panel: Some(Panel::Git) }
+        );
     }
 
     #[test]

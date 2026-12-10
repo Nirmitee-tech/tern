@@ -75,12 +75,25 @@ struct Creating {
     _sub: Subscription,
 }
 
+/// The file or folder last clicked or opened.
+struct Selected {
+    path: PathBuf,
+    is_dir: bool,
+}
+
 pub struct Explorer {
     root: Option<PathBuf>,
     expanded: HashSet<PathBuf>,
     cache: HashMap<PathBuf, Result<Vec<Entry>, String>>,
     rows: Vec<Row>,
     active_file: Option<PathBuf>,
+    /// The header's New file and New folder buttons create in the selected folder, or next to the
+    /// selected file. None: in the project's folder.
+    selected: Option<Selected>,
+    /// Those two buttons' tooltips, which name the folder when it is not the project's.
+    new_tips: [SharedString; 2],
+    /// A row took the click under way, so the list around it does not clear the selection.
+    row_clicked: bool,
     scroll: UniformListScrollHandle,
     loading: bool,
     search_input: Entity<InputState>,
@@ -182,6 +195,9 @@ impl Explorer {
             cache: HashMap::new(),
             rows: vec![],
             active_file: None,
+            selected: None,
+            new_tips: ["New file".into(), "New folder".into()],
+            row_clicked: false,
             scroll: UniformListScrollHandle::new(),
             loading: false,
             search_input,
@@ -195,15 +211,13 @@ impl Explorer {
         }
     }
 
-    pub fn root(&self) -> Option<PathBuf> {
-        self.root.clone()
-    }
-
     pub fn set_root(&mut self, root: PathBuf, cx: &mut Context<Self>) {
         if self.root.as_ref() == Some(&root) {
             return;
         }
+        let selected = self.selected.take().filter(|s| s.path.starts_with(&root));
         self.root = Some(root);
+        self.select(selected);
         self.cache.clear();
         self.rows.clear();
         self.creating = None;
@@ -235,9 +249,56 @@ impl Explorer {
 
     pub fn set_active_file(&mut self, path: Option<PathBuf>, cx: &mut Context<Self>) {
         if self.active_file != path {
+            // The file shown in the editor is the one selected, wherever it was opened from.
+            if let Some(path) = &path {
+                self.select(Some(Selected { path: path.clone(), is_dir: false }));
+            }
             self.active_file = path;
             cx.notify();
         }
+    }
+
+    /// Select a file or folder, or nothing. The header's buttons create there from now on, and
+    /// their tooltips say so. (Kept as text: the header is drawn on every frame.)
+    fn select(&mut self, selected: Option<Selected>) {
+        self.selected = selected;
+        let place = self.create_dir().filter(|d| Some(d) != self.root.as_ref()).map(|d| format!(" in {}", paths::file_name(&d))).unwrap_or_default();
+        self.new_tips = [format!("New file{place}").into(), format!("New folder{place}").into()];
+    }
+
+    /// The folder the header's New file and New folder buttons create in: the selected folder, the
+    /// folder of the selected file, or the project's folder.
+    pub fn create_dir(&self) -> Option<PathBuf> {
+        let root = self.root.as_ref()?;
+        let dir = self.selected.as_ref().and_then(|s| if s.is_dir { Some(s.path.as_path()) } else { s.path.parent() });
+        Some(dir.filter(|d| d.starts_with(root)).unwrap_or(root).to_path_buf())
+    }
+
+    /// The selected file or folder (for tests).
+    pub fn selected(&self) -> Option<PathBuf> {
+        self.selected.as_ref().map(|s| s.path.clone())
+    }
+
+    /// Select nothing, so new items go in the project's folder.
+    fn clear_selection(&mut self, cx: &mut Context<Self>) {
+        if self.selected.is_some() {
+            self.select(None);
+            cx.notify();
+        }
+    }
+
+    /// The header's New file or New folder button: a name box in the folder new items go in.
+    pub fn create_here(&mut self, is_dir: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(mut dir) = self.create_dir() else { return };
+        if !dir.is_dir() {
+            // The selected folder was deleted since: back to the project's.
+            self.select(None);
+            match self.root.clone() {
+                Some(root) => dir = root,
+                None => return,
+            }
+        }
+        self.start_create(dir, is_dir, window, cx);
     }
 
     /// Re-read the root and every open folder in the background, keeping what is open. A search
@@ -325,6 +386,7 @@ impl Explorer {
     fn click(&mut self, ix: usize, cx: &mut Context<Self>) {
         let Some(Row::Item { entry, .. }) = self.rows.get(ix) else { return };
         let entry = entry.clone();
+        self.select(Some(Selected { path: entry.path.clone(), is_dir: entry.is_dir }));
         if entry.is_dir {
             if !self.expanded.remove(&entry.path) {
                 self.expanded.insert(entry.path.clone());
@@ -341,6 +403,7 @@ impl Explorer {
     }
 
     fn collapse_all(&mut self, cx: &mut Context<Self>) {
+        self.select(None);
         if let Some(root) = &self.root {
             self.expanded.retain(|p| !p.starts_with(root));
         }
@@ -474,7 +537,11 @@ impl Explorer {
                     d = p.parent();
                 }
                 self.load(dirs, false, cx);
-                if !is_dir {
+                if is_dir {
+                    // The next new item goes inside it, as after clicking it.
+                    self.select(Some(Selected { path, is_dir: true }));
+                } else {
+                    // Opened, it becomes the selected file.
                     cx.emit(ExplorerEvent::OpenFile(path, None));
                 }
             }
@@ -517,6 +584,7 @@ impl Explorer {
                             .gap(px(5.))
                             .pl(px(10. + *depth as f32 * 14.))
                             .pr(px(8.))
+                            .on_click(cx.listener(|this, _, _, _| this.row_clicked = true))
                             .capture_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
                                 if e.keystroke.key == "escape" {
                                     this.cancel_create(cx);
@@ -530,6 +598,7 @@ impl Explorer {
                     Row::Item { entry, depth } => {
                         let open = entry.is_dir && self.expanded.contains(&entry.path);
                         let active = self.active_file.as_ref() == Some(&entry.path);
+                        let selected = self.selected.as_ref().is_some_and(|s| s.path == entry.path);
                         let dotfile = entry.name.starts_with('.');
                         let path = entry.path.clone();
                         let name_color = if active {
@@ -556,9 +625,13 @@ impl Explorer {
                             .gap(px(3.))
                             .pl(px(10. + *depth as f32 * 14.))
                             .pr(px(8.))
-                            .when(active, |d| d.bg(c(theme::RAISED)))
-                            .when(!active, |d| d.hover(|s| s.bg(c(theme::HOVER))))
-                            .on_click(cx.listener(move |this, _, _, cx| this.click(ix, cx)))
+                            .when(active || selected, |d| d.bg(c(theme::RAISED)))
+                            .when(!active && !selected, |d| d.hover(|s| s.bg(c(theme::HOVER))))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                // Not also a click on the list around it, which selects nothing.
+                                this.row_clicked = true;
+                                this.click(ix, cx);
+                            }))
                             .on_drag(DraggedPath(entry.path.clone()), move |_, at, _, cx| cx.new(|_| ui::DragLabel::new(name.clone(), at)))
                             .context_menu(move |menu, _, _| {
                                 let (me2, target2) = (me.clone(), target.clone());
@@ -573,6 +646,10 @@ impl Explorer {
                                 .item(PopupMenuItem::new("Copy path").on_click({
                                     let full = full.clone();
                                     move |_, _, cx| copy_path(&full, cx)
+                                }))
+                                .item(PopupMenuItem::new("Show in Finder").on_click({
+                                    let full = full.clone();
+                                    move |_, _, cx| cx.reveal_path(&full)
                                 }))
                             })
                             .child(
@@ -683,10 +760,26 @@ impl Render for Explorer {
         let root = self.root.clone();
         let root2 = self.root.clone();
         let searching = !self.query.trim().is_empty();
+        let [new_file_tip, new_folder_tip] = self.new_tips.clone();
         let list = if searching {
             uniform_list("hits", self.hits.len(), cx.processor(Self::render_hits)).flex_1().py(px(4.)).into_any_element()
         } else {
-            uniform_list("tree", self.rows.len(), cx.processor(Self::render_rows)).track_scroll(&self.scroll).flex_1().py(px(4.)).into_any_element()
+            // A click on the empty part of the list selects nothing. The list's and a row's handlers
+            // both see a click on a row, in no set order: the row marks it as taken.
+            div()
+                .id("tree-space")
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, _| this.row_clicked = false))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if !std::mem::take(&mut this.row_clicked) {
+                        this.clear_selection(cx);
+                    }
+                }))
+                .child(uniform_list("tree", self.rows.len(), cx.processor(Self::render_rows)).track_scroll(&self.scroll).flex_1().py(px(4.)))
+                .into_any_element()
         };
         div()
             .size_full()
@@ -697,16 +790,14 @@ impl Render for Explorer {
                 div()
                     .flex()
                     .gap(px(1.))
-                    .child(icon_button("ex-new-file", "icons/file-plus.svg", "New file").on_click(cx.listener(|this, _, window, cx| {
-                        if let Some(r) = this.root.clone() {
-                            this.start_create(r, false, window, cx);
-                        }
-                    })))
-                    .child(icon_button("ex-new-folder", "icons/folder-plus.svg", "New folder").on_click(cx.listener(|this, _, window, cx| {
-                        if let Some(r) = this.root.clone() {
-                            this.start_create(r, true, window, cx);
-                        }
-                    })))
+                    .child(
+                        icon_button("ex-new-file", "icons/file-plus.svg", new_file_tip)
+                            .on_click(cx.listener(|this, _, window, cx| this.create_here(false, window, cx))),
+                    )
+                    .child(
+                        icon_button("ex-new-folder", "icons/folder-plus.svg", new_folder_tip)
+                            .on_click(cx.listener(|this, _, window, cx| this.create_here(true, window, cx))),
+                    )
                     .child(icon_button("ex-term", "icons/terminal.svg", "Open a terminal in this folder").on_click(cx.listener(move |_, _, _, cx| {
                         if let Some(r) = &root {
                             cx.emit(ExplorerEvent::NewTerminal(r.clone()));

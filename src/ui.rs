@@ -22,7 +22,7 @@ pub fn tooltip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) 
 }
 
 /// A 26-pixel square icon button with a tooltip.
-pub fn icon_button(id: impl Into<ElementId>, path: &'static str, label: &'static str) -> Stateful<Div> {
+pub fn icon_button(id: impl Into<ElementId>, path: &'static str, label: impl Into<SharedString>) -> Stateful<Div> {
     div()
         .id(id)
         .size(px(26.))

@@ -1,5 +1,6 @@
 // Checks the file browser through the control socket (TERN_TEST=1): search across file names and text,
-// new files and folders, and dragging files onto a terminal (from the browser and from Finder).
+// new files and folders (the header's buttons create in the selected folder), dragging files onto a terminal
+// (from the browser and from Finder), and files from Finder dropped on the title bar opening in the editor.
 // Build first: cargo build --features test-support   Usage: node tests/files.mjs [binary]
 import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -97,6 +98,13 @@ try {
   s = await waitFor((w) => w.files.includes('src'));
   check(s.files.includes('src'), 'clearing the search shows the tree again');
 
+  // The file opened is the one selected, so New file would go next to it; a click on the empty part of the
+  // list selects nothing, and New file goes in the project's folder again.
+  check(s.selected === path.join(proj, 'src/app.ts') && s.createIn === path.join(proj, 'src'), `the open file is selected, so new items go in its folder (${s.selected}, ${s.createIn})`);
+  await send({ cmd: 'mouse', x: LIST_X, y: ROW(s.files.length + 3) });
+  s = await waitFor((w) => w.selected === null);
+  check(s.selected === null && s.createIn === proj, `a click below the rows selects nothing: new items go in the project's folder (${s.selected}, ${s.createIn})`);
+
   // New file in the root, with a folder in its name; it opens in the editor.
   await send({ cmd: 'explorer', op: 'new_file' });
   s = await waitFor((w) => w.files[0] === '[new]');
@@ -108,7 +116,11 @@ try {
   check(fs.statSync(path.join(proj, 'notes/todo.md')).isFile(), 'the file is created, with its folder');
   check(s.tabs.includes('todo.md') && s.files.join().includes('notes,  todo.md'), `the new file opens and shows in the tree (${s.files})`);
 
-  // A name that exists is refused and the box stays; Escape drops it.
+  // The new file is the one selected now, so New file would go in notes/: in the project's folder again, a name
+  // that exists is refused and the box stays; Escape drops it.
+  check(s.createIn === path.join(proj, 'notes'), `the new file is selected, so the next one goes next to it (${s.createIn})`);
+  await send({ cmd: 'mouse', x: LIST_X, y: ROW(s.files.length + 3) });
+  await waitFor((w) => w.selected === null);
   await send({ cmd: 'explorer', op: 'new_file' });
   await waitFor((w) => w.files[0] === '[new]');
   await send({ cmd: 'explorer', op: 'name', text: 'README.md' });
@@ -132,6 +144,36 @@ try {
   await send({ cmd: 'key', key: 'enter' });
   s = await waitFor((w) => w.files.includes('  components'));
   check(fs.statSync(path.join(proj, 'src/components')).isDirectory() && s.files.includes('  components'), 'the folder is created inside it');
+
+  // A click on a subfolder selects it (a real click: the list around it must not take the selection away), and
+  // the header's New file creates inside it.
+  const utilRow = s.files.indexOf('  util');
+  await send({ cmd: 'mouse', x: LIST_X, y: ROW(s.files.length + 3) }); // closes the folder's menu from above
+  await sleep(200);
+  await send({ cmd: 'mouse', x: LIST_X, y: ROW(utilRow) });
+  s = await waitFor((w) => w.selected === path.join(proj, 'src/util'));
+  check(s.selected === path.join(proj, 'src/util') && s.createIn === path.join(proj, 'src/util'), `clicking a subfolder selects it, and new items go in it (${s.selected}, ${s.createIn})`);
+  await send({ cmd: 'explorer', op: 'new_file' });
+  s = await waitFor((w) => w.files.includes('    [new]'));
+  check(s.files[s.files.indexOf('  util') + 1] === '    [new]', `the name box shows inside the selected folder (${s.files})`);
+  await shot('files-4b-new-in-selected.png');
+  await send({ cmd: 'explorer', op: 'name', text: 'format.ts' });
+  await send({ cmd: 'key', key: 'enter' });
+  s = await waitFor((w) => w.tabs.includes('format.ts'));
+  check(fs.existsSync(path.join(proj, 'src/util/format.ts')) && !fs.existsSync(path.join(proj, 'format.ts')), 'the new file is created in the selected folder, not the project\'s');
+
+  // A click in the name box is not a click on the empty part of the list: the selection stays. A new folder
+  // is selected once made, so the next new item goes inside it.
+  await send({ cmd: 'explorer', op: 'new_folder' });
+  s = await waitFor((w) => w.files.includes('    [new]'));
+  await send({ cmd: 'mouse', x: LIST_X, y: ROW(s.files.indexOf('    [new]')) });
+  await sleep(200);
+  s = await state();
+  check(s.selected === path.join(proj, 'src/util/format.ts') && s.files.includes('    [new]'), `a click in the name box keeps the selection (${s.selected})`);
+  await send({ cmd: 'explorer', op: 'name', text: 'parts' });
+  await send({ cmd: 'key', key: 'enter' });
+  s = await waitFor((w) => w.selected === path.join(proj, 'src/util/parts') && w.files.includes('    parts'));
+  check(fs.statSync(path.join(proj, 'src/util/parts')).isDirectory() && s.createIn === path.join(proj, 'src/util/parts'), `a new folder is selected: the next new item goes inside it (${s.selected}, ${s.createIn})`);
 
   // Right-click a file, then Copy path from its menu (a real click on the item): its full path goes on the clipboard.
   execFileSync('pbcopy', { input: '' });
@@ -159,6 +201,19 @@ try {
   check(screen(s).replace(/\n/g, '').includes(both), 'files dropped from Finder are typed too, separated by spaces');
   await shot('files-5-dropped.png');
   await send({ cmd: 'type', text: '\u0015' });
+
+  // Dropped on the title bar instead, a file from Finder opens in the editor and nothing is typed.
+  fs.writeFileSync(path.join(work, 'pasted notes.txt'), 'read me later\n');
+  await send({ cmd: 'mouse', kind: 'file_drop', x: 700, y: 20, paths: [path.join(work, 'pasted notes.txt')] });
+  s = await waitFor((w) => w.tabs.includes('pasted notes.txt'), 4000);
+  check(s.tabs.includes('pasted notes.txt') && s.activeText === 'read me later\n', `a file dropped on the title bar opens in the editor (${s.tabs})`);
+  check(!screen(s).includes('pasted'), 'and is not typed at the prompt');
+
+  // So does one dropped on the editor.
+  fs.writeFileSync(path.join(work, 'second.txt'), 'another one\n');
+  await send({ cmd: 'mouse', kind: 'file_drop', x: 1180, y: 400, paths: [path.join(work, 'second.txt')] });
+  s = await waitFor((w) => w.tabs.includes('second.txt'), 4000);
+  check(s.tabs.includes('second.txt') && s.activeText === 'another one\n' && !screen(s).includes('second.txt'), `a file dropped on the editor opens there (${s.tabs})`);
 
   await send({ cmd: 'quit' });
   close();

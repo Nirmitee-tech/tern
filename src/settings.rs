@@ -277,7 +277,8 @@ fn report(detail: &str, cx: &mut App) {
     cx.defer(move |cx| {
         let Some(window) = cx.active_window().or_else(|| cx.windows().into_iter().next()) else { return };
         let _ = window.update(cx, |_, window, cx| {
-            let _ = window.prompt(gpui_kit::PromptLevel::Warning, "settings.json has a problem", Some(&detail), &["OK"], cx);
+            // Shown at once; with only OK to press, its answer is not waited for.
+            drop(window.prompt(gpui_kit::PromptLevel::Warning, "settings.json has a problem", Some(&detail), &["OK"], cx));
         });
     });
 }

@@ -123,6 +123,12 @@ fn accent_values(color: Option<Token>) -> [u32; 4] {
     }
 }
 
+/// The theme's own accent, whatever project's colour stands in for it now: for something that
+/// belongs to a project with no colour, drawn while another project is shown.
+pub fn own_accent() -> u32 {
+    BASE_ACCENT[0].load(Relaxed)
+}
+
 /// Make `color` (a project's colour token) the accent, or the theme's own accent with None: the
 /// terminal cursor, the active row's marker, the Files and Git buttons and the rest that use it.
 /// Each window calls this as it starts drawing, so each shows its own project's colour; colours

@@ -379,7 +379,7 @@ impl SettingsPage {
         let auto = cx.global::<Settings>().file.check_for_updates;
         let u = cx.global::<Updates>();
         let installed = u.app.is_some();
-        let (state, button): (String, Option<(&'static str, fn(&mut App))>) = match &u.status {
+        let (state, button): (String, Option<update::Action>) = match &u.status {
             _ if !installed => ("This is a development build, not an installed Tern.app, so it doesn't update itself.".into(), None),
             Status::Idle | Status::UpToDate => ("Up to date, as of the last check.".into(), Some(("Check now", |cx| update::check(true, cx)))),
             Status::Checking => ("Checking…".into(), None),
@@ -526,8 +526,12 @@ fn row(title: impl Into<SharedString>, detail: impl Into<SharedString>, control:
         .into_any_element()
 }
 
+/// One choice of a segmented control: its element id, its label, whether it is the one chosen, and
+/// what choosing it does.
+type Segment = (&'static str, &'static str, bool, Box<dyn Fn(&mut App)>);
+
 /// Buttons side by side, one of them chosen.
-fn segmented(options: Vec<(&'static str, &'static str, bool, Box<dyn Fn(&mut App)>)>) -> AnyElement {
+fn segmented(options: Vec<Segment>) -> AnyElement {
     div()
         .flex()
         .p(px(2.))

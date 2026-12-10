@@ -141,13 +141,13 @@ pub fn find_path_candidates(line: &str) -> Vec<PathMatch> {
 
 /// Split `file:12:5`, `file:12` or `file(12,5)` into the path and position.
 fn split_position(token: &str) -> (String, Option<u32>, Option<u32>) {
-    if let Some(open) = token.rfind('(') {
-        if token.ends_with(')') {
-            let inner = &token[open + 1..token.len() - 1];
-            let nums: Vec<&str> = inner.split(',').map(str::trim).collect();
-            if nums.len() == 2 && nums.iter().all(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit())) {
-                return (token[..open].to_string(), nums[0].parse().ok(), nums[1].parse().ok());
-            }
+    if let Some(open) = token.rfind('(')
+        && token.ends_with(')')
+    {
+        let inner = &token[open + 1..token.len() - 1];
+        let nums: Vec<&str> = inner.split(',').map(str::trim).collect();
+        if nums.len() == 2 && nums.iter().all(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit())) {
+            return (token[..open].to_string(), nums[0].parse().ok(), nums[1].parse().ok());
         }
     }
     let t = token.trim_end_matches(':');
