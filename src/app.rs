@@ -226,6 +226,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-j", FocusTerminal, None),
         KeyBinding::new("cmd-shift-]", NextTerminal, None),
         KeyBinding::new("cmd-shift-[", PrevTerminal, None),
+        KeyBinding::new("cmd-shift-p", CommandPalette, None),
+        KeyBinding::new("cmd-p", QuickOpen, None),
         KeyBinding::new("cmd-=", FontBigger, None),
         KeyBinding::new("cmd-+", FontBigger, None),
         KeyBinding::new("cmd--", FontSmaller, None),
@@ -245,8 +247,12 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("tab", NoAction, Some("Terminal")),
         KeyBinding::new("shift-tab", NoAction, Some("Terminal")),
     ];
-    for (i, key) in ["cmd-1", "cmd-2", "cmd-3", "cmd-4", "cmd-5", "cmd-6", "cmd-7", "cmd-8", "cmd-9"].into_iter().enumerate() {
-        keys.push(KeyBinding::new(key, SelectTerminal { index: i }, None));
+    // ⌘1…⌘9: projects in the list on the left; ⌥⌘1…⌥⌘9: the project's tabs (the list layout: terminals).
+    let projects = ["cmd-1", "cmd-2", "cmd-3", "cmd-4", "cmd-5", "cmd-6", "cmd-7", "cmd-8", "cmd-9"];
+    let tabs = ["cmd-alt-1", "cmd-alt-2", "cmd-alt-3", "cmd-alt-4", "cmd-alt-5", "cmd-alt-6", "cmd-alt-7", "cmd-alt-8", "cmd-alt-9"];
+    for (i, (project, tab)) in projects.into_iter().zip(tabs).enumerate() {
+        keys.push(KeyBinding::new(project, SelectProject { index: i }, None));
+        keys.push(KeyBinding::new(tab, SelectTerminal { index: i }, None));
     }
     cx.bind_keys(keys);
 }
@@ -274,6 +280,9 @@ pub fn set_menus(cx: &mut App) {
         |name: &str, value: &str, layout: ListLayout| MenuItem::action(name.to_string(), SetListLayout { layout: value.into() }).checked(list.layout == layout);
     let layouts = vec![layout_item("List on the left", "list", ListLayout::List), layout_item("Tabs on top", "tabs", ListLayout::Tabs)];
     let view = vec![
+        MenuItem::action("Command palette…", CommandPalette),
+        MenuItem::action("Go to file or terminal…", QuickOpen),
+        MenuItem::separator(),
         MenuItem::action("Files", ToggleFiles),
         MenuItem::action("Git status", ToggleGit),
         MenuItem::separator(),
@@ -314,6 +323,7 @@ pub fn set_menus(cx: &mut App) {
             MenuItem::submenu(Menu::new("Open recent").items(recent)),
             MenuItem::separator(),
             MenuItem::action("Save file", SaveFile),
+            MenuItem::action("Format document", FormatDocument),
             MenuItem::action("Rename workspace…", RenameWorkspace),
             MenuItem::separator(),
             MenuItem::action("Close tab", CloseTab),

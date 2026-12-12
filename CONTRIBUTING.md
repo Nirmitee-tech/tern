@@ -54,6 +54,7 @@ checksums, and `--universal` to build one app for Apple silicon and Intel Macs, 
 | `src/gitpanel.rs`, `src/branches.rs`, `src/git.rs` | Git changes (stage, revert, commit, push), history graph, branch switcher, and running git |
 | `src/watch.rs` | Watching a repository for changes (FSEvents), so git, diffs and files follow along |
 | `src/editor.rs` | Open files and diffs |
+| `src/palette.rs`, `src/format.rs` | The command palette and quick open; Format document (finding and running formatters) |
 | `src/store.rs` | Saved workspaces (`state.json`) |
 | `src/settings.rs`, `src/theme.rs` | `settings.json`, and the colours of the dark and light themes |
 | `src/settings_page.rs` | The Settings page shown in place of the terminals |
@@ -89,6 +90,7 @@ node tests/panes.mjs                         # each project's own files and pane
 node tests/update.mjs                        # the updater against a release made on disk: offer, checksum, install, restart
 node tests/paste.mjs                         # ⌘V: text, and an image as Ctrl+V for Claude Code and Codex (uses your clipboard)
 node tests/gitpanel.mjs                      # the Git header: a long branch name, pull and push; reverting a folder
+node tests/palette.mjs                       # ⇧⌘P and ⌘P with real keys, Format document (rustfmt), ⌘1…⌘9 and ⌥⌘1…⌥⌘9
 ```
 
 The end-to-end tests need Node 18 or later. Each starts its own Tern with a temporary data folder and drives it

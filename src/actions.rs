@@ -35,12 +35,22 @@ actions!(
         OpenSettings,
         CloseSettings,
         CheckForUpdates,
+        CommandPalette,
+        QuickOpen,
+        FormatDocument,
     ]
 );
 
 #[derive(Clone, PartialEq, Deserialize, schemars::JsonSchema, Action)]
 #[action(namespace = tern)]
 pub struct SelectTerminal {
+    pub index: usize,
+}
+
+/// ⌘1…⌘9: the nth project in the list on the left.
+#[derive(Clone, PartialEq, Deserialize, schemars::JsonSchema, Action)]
+#[action(namespace = tern)]
+pub struct SelectProject {
     pub index: usize,
 }
 

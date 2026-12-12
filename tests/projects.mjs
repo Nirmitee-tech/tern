@@ -1,5 +1,5 @@
 // Checks the "tabs" layout through the control socket (TERN_TEST=1): projects in the list on the left, the
-// selected project's terminals as tabs on top, ⌘T adding a tab to the project, ⌘1…⌘9 and ⇧⌘[ / ⇧⌘] moving
+// selected project's terminals as tabs on top, ⌘T adding a tab to the project, ⌥⌘1…⌥⌘9 and ⇧⌘[ / ⇧⌘] moving
 // through the project's tabs, a new project (what ⌘N adds after its folder picker), closing a tab, switching
 // back to the list layout, and ⇧⌘N opening a new window. Also that the file browser and Git panel stay on the
 // project a terminal was opened in while its shell moves around with cd, and so does the branch its row shows;
@@ -118,17 +118,26 @@ try {
   check(projects(s) === `${workName}:1 demo-app:3*`, `the project's count follows (${projects(s)})`);
   await shot('projects-1-tabs.png');
 
-  // ⌘1 is the project's first tab, not the list's first terminal; ⇧⌘[ / ⇧⌘] stay in the project.
-  await key('1', 'cmd');
+  // ⌥⌘1 is the project's first tab, not the list's first terminal; ⇧⌘[ / ⇧⌘] stay in the project.
+  await key('1', 'cmd-alt');
   s = await state();
-  check(active(s).id === 'a1', `⌘1 shows the project's first tab (${active(s).id})`);
+  check(active(s).id === 'a1', `⌥⌘1 shows the project's first tab (${active(s).id})`);
   await key('[', 'cmd-shift');
   s = await state();
   check(active(s).id === added.id, `⇧⌘[ wraps to the project's last tab, not to another project (${active(s).id})`);
   await key(']', 'cmd-shift');
   s = await state();
   check(active(s).id === 'a1', `⇧⌘] wraps back to the first tab (${active(s).id})`);
+  await key('2', 'cmd-alt');
+  s = await state();
+  check(active(s).id === 'a2', `⌥⌘2 shows its second tab (${active(s).id})`);
+  // ⌘1…⌘9 are the projects in the list, each at the tab it showed last.
+  await key('1', 'cmd');
+  s = await state();
+  check(active(s).id === 'h1', `⌘1 shows the first project in the list (${active(s).id})`);
   await key('2', 'cmd');
+  s = await state();
+  check(active(s).id === 'a2', `⌘2 shows the second, at the tab it showed last (${active(s).id})`);
 
   // A new project (what ⌘N adds once a folder is picked) goes to the end of the list and is shown.
   await send({ cmd: 'project', op: 'new', path: blog });
@@ -267,14 +276,14 @@ try {
   check(r2.ok && fs.readFileSync(keep, 'utf8') === 'pasted from somewhere\n', 'saving it writes the text where you chose');
   check(s.tabs.includes('kept.md') && !s.tabs.includes('Untitled-1') && !s.activeDirty, `and the tab is that file now (${JSON.stringify(s.tabs)})`);
 
-  // Back to the list layout: no tab bar, and ⌘1 is the list's first terminal again.
+  // Back to the list layout: no tab bar, and ⌘1 is the list's first row (here a group) again.
   const r = await send({ cmd: 'settings', op: 'layout', value: 'list' });
   check(r.file.terminalList.layout === 'list' && JSON.parse(fs.readFileSync(settingsFile, 'utf8')).terminalList.layout === 'list', 'the layout setting is saved');
   s = await state();
   check(s.tabBar.length === 0, 'the list layout has no tab bar');
   await key('1', 'cmd');
   s = await state();
-  check(active(s).group === adopted?.id, `in the list layout ⌘1 is the list's first terminal (${active(s).id})`);
+  check(active(s).group === adopted?.id, `in the list layout ⌘1 is the list's first row (${active(s).id})`);
   await shot('projects-3-list.png');
 
   // ⇧⌘N opens a whole new window.
