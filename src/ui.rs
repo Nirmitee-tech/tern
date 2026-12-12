@@ -158,3 +158,45 @@ impl Render for DragLabel {
         )
     }
 }
+
+/// Up to two letters for a project's square in the collapsed list: the first letters of its first two
+/// words ("demo-app" → "DA"), or the first two of a one-word name ("tern" → "Te").
+pub fn initials(name: &str) -> String {
+    let words: Vec<&str> = name.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    let first = |w: &str| w.chars().next().map(|c| c.to_uppercase().collect::<String>()).unwrap_or_default();
+    match words.as_slice() {
+        [] => "?".into(),
+        [one] => first(one) + &one.chars().nth(1).map(|c| c.to_lowercase().collect::<String>()).unwrap_or_default(),
+        [a, b, ..] => first(a) + &first(b),
+    }
+}
+
+/// The colour of a square whose project has none of its own: picked from the name, so it stays the same.
+pub fn name_color(name: &str) -> theme::Token {
+    const COLORS: [theme::Token; 8] = [theme::BLUE, theme::GREEN, theme::VIOLET, theme::CYAN, theme::PINK, theme::ORANGE, theme::YELLOW, theme::RED];
+    let sum = name.bytes().fold(0usize, |acc, b| acc.wrapping_mul(31).wrapping_add(b as usize));
+    COLORS[sum % COLORS.len()]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{initials, name_color};
+
+    #[test]
+    fn initials_for_squares() {
+        assert_eq!(initials("demo-app"), "DA");
+        assert_eq!(initials("tern"), "Te");
+        assert_eq!(initials("my project notes"), "MP", "two letters at most");
+        assert_eq!(initials("x"), "X");
+        assert_eq!(initials("  _blog_ "), "Bl", "separators around a word are skipped");
+        assert_eq!(initials("ümlaut"), "Üm");
+        assert_eq!(initials("--"), "?");
+    }
+
+    #[test]
+    fn a_name_keeps_its_colour() {
+        assert!(name_color("tern") == name_color("tern"));
+        let all: std::collections::HashSet<usize> = ["api", "web", "docs", "infra", "mobile", "blog"].iter().map(|n| name_color(n) as usize).collect();
+        assert!(all.len() > 2, "different names get different colours");
+    }
+}

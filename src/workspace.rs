@@ -145,6 +145,20 @@ pub struct WorkspaceView {
     _disk: Task<()>,
 }
 
+/// Width of the collapsed list on the left.
+const COLLAPSED_RAIL: f32 = 52.;
+
+/// A project in the list on the left: its row, the terminal it shows, and what its square shows.
+struct RailEntry {
+    target: Target,
+    term: usize,
+    name: String,
+    color: Option<theme::Token>,
+    active: bool,
+    /// Its terminals (tabs).
+    count: usize,
+}
+
 struct OpenPalette {
     view: Entity<Palette>,
     /// Where the keyboard was before it opened, to go back to.
@@ -280,7 +294,8 @@ impl WorkspaceView {
     /// Terminal size before the first layout: the window size divided by a typical cell.
     fn size_hint(&self, window: &Window) -> (u16, u16) {
         let vp = window.viewport_size();
-        let w = f32::from(vp.width) - self.ws.layout.rail_width - 40.;
+        let rail = if self.ws.layout.rail_collapsed { COLLAPSED_RAIL } else { self.ws.layout.rail_width };
+        let w = f32::from(vp.width) - rail - 40.;
         let h = f32::from(vp.height) - 60.;
         (((w / 8.).max(20.)) as u16, ((h / 17.).max(5.)) as u16)
     }
@@ -1116,23 +1131,63 @@ impl WorkspaceView {
         }
     }
 
-    /// The terminal ⌘1…⌘9 show: the nth project in the list on the left, at the tab it showed last.
+    /// The projects in the list on the left, in order: what ⌘1…⌘9 pick and the collapsed list shows.
     /// In the list layout, a terminal in no group has a row of its own, so it counts as a project.
-    fn nth_project(&self, n: usize, cx: &App) -> Option<usize> {
+    fn rail_entries(&self, cx: &App) -> Vec<RailEntry> {
         let tabs = self.tabs_layout(cx);
         let mut seen: Vec<Option<String>> = vec![];
-        let mut found: Vec<usize> = vec![];
+        let mut out = vec![];
         for (ix, t) in self.terminals.iter().enumerate() {
-            let group = t.read(cx).state.group.clone();
-            let grouped = group.as_ref().is_some_and(|g| self.ws.groups.iter().any(|x| &x.id == g));
-            if !tabs && !grouped {
-                found.push(ix);
+            let state = &t.read(cx).state;
+            let group = state.group.clone();
+            let found = group.as_ref().and_then(|g| self.ws.groups.iter().find(|x| &x.id == g));
+            if !tabs && found.is_none() {
+                out.push(RailEntry {
+                    target: Target::Term(state.id.clone()),
+                    term: ix,
+                    name: t.read(cx).display_name(),
+                    color: state.color.as_deref().and_then(theme::tab_color),
+                    active: self.active == Some(ix),
+                    count: 1,
+                });
             } else if !seen.contains(&group) {
-                found.extend(self.project_tab(&group, cx));
-                seen.push(group);
+                seen.push(group.clone());
+                let Some(term) = self.project_tab(&group, cx) else { continue };
+                let members = self.project_members(&group, cx);
+                out.push(RailEntry {
+                    target: if tabs { Target::Project(group.clone()) } else { Target::Group(group.clone().unwrap_or_default()) },
+                    term,
+                    name: self.project_name(&group, cx),
+                    color: found.and_then(|g| g.color.as_deref()).and_then(theme::tab_color),
+                    active: self.active.is_some_and(|a| members.contains(&a)),
+                    count: members.len(),
+                });
             }
         }
-        found.get(n).copied()
+        out
+    }
+
+    /// The terminal ⌘1…⌘9 show: the nth project in the list on the left, at the tab it showed last.
+    fn nth_project(&self, n: usize, cx: &App) -> Option<usize> {
+        self.rail_entries(cx).get(n).map(|e| e.term)
+    }
+
+    /// Collapse the list on the left to its squares, or expand it again. Saved with the workspace.
+    fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let collapsed = !self.ws.layout.rail_collapsed;
+        self.ws.layout.rail_collapsed = collapsed;
+        if collapsed {
+            // A name being edited in the list goes with it, and the keyboard goes to the terminal.
+            if !matches!(self.rename, Some(Rename::Workspace(..)) | None) {
+                self.rename = None;
+            }
+            self.rail_drop = None;
+            if let Some(t) = self.active.and_then(|i| self.terminals.get(i)) {
+                window.focus(&t.focus_handle(cx), cx);
+            }
+        }
+        self.save(cx);
+        cx.notify();
     }
 
     fn select_project_nth(&mut self, n: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -1711,6 +1766,7 @@ impl WorkspaceView {
             "accent": format!("#{:06x}", theme::hex(theme::AMBER)),
             "settingsPage": if self.settings_open { self.settings_page.as_ref().map(|p| p.read(cx).section().key()) } else { None },
             "palette": self.palette.as_ref().map(|p| p.view.read(cx).test_state(cx)),
+            "railCollapsed": self.ws.layout.rail_collapsed,
             "notice": self.notice.as_ref().map(|n| serde_json::json!({"text": n.text, "error": n.error})),
         })
     }
@@ -1931,6 +1987,7 @@ impl WorkspaceView {
                     }
                     "focus_terminal" => self.focus_terminal(&FocusTerminal, window, cx),
                     "format_document" => self.format_document(window, cx),
+                    "toggle_sidebar" => self.toggle_sidebar(window, cx),
                     _ => match (name.strip_prefix("select_terminal:"), name.strip_prefix("select_nth:")) {
                         (Some(n), _) if n.parse::<usize>().is_ok() => self.activate(n.parse().unwrap_or(0), window, cx),
                         (_, Some(n)) if n.parse::<usize>().is_ok() => self.select_nth(n.parse().unwrap_or(0), window, cx),
@@ -2108,6 +2165,14 @@ impl WorkspaceView {
 
     // ---------- drawing ----------
 
+    /// The title bar's button that collapses the list on the left to its squares and expands it again.
+    fn sidebar_button(&self, cx: &mut Context<Self>) -> AnyElement {
+        let tip = if self.ws.layout.rail_collapsed { "Expand sidebar (⌃⌘S)" } else { "Collapse sidebar (⌃⌘S)" };
+        ui::icon_button("sidebar-btn", "icons/panel-left.svg", tip)
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_sidebar(window, cx)))
+            .into_any_element()
+    }
+
     fn render_titlebar(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let panel = self.pane.panel;
         let name: AnyElement = match &self.rename {
@@ -2139,7 +2204,7 @@ impl WorkspaceView {
             .bg(c(theme::RAIL))
             .border_b_1()
             .border_color(c(theme::LINE))
-            .child(div().flex().items_center().min_w_0().pl(px(4.)).child(name))
+            .child(div().flex().items_center().gap(px(2.)).min_w_0().pl(px(4.)).child(self.sidebar_button(cx)).child(name))
             .child(
                 div()
                     .flex()
@@ -2191,6 +2256,123 @@ impl WorkspaceView {
             .drag_over::<ExternalPaths>(|s, _, _, _| s.opacity(0.85))
             .on_drop(cx.listener(|this, p: &ExternalPaths, window, cx| this.open_dropped(p.paths(), window, cx)))
             .child(bar)
+            .into_any_element()
+    }
+
+    /// The list on the left collapsed: a square per project with its initials, in its colour, that
+    /// shows it when clicked; the shown one is filled. Then new terminal (or project) and settings.
+    fn render_rail_collapsed(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let tabs = self.tabs_layout(cx);
+        let entries = self.rail_entries(cx);
+        self.rail_rows = entries.iter().map(|e| e.target.clone()).collect();
+        let squares: Vec<AnyElement> = entries
+            .into_iter()
+            .enumerate()
+            .map(|(n, e)| {
+                let tint = e.color.unwrap_or_else(|| ui::name_color(&e.name));
+                let tip = if n < 9 { format!("{}  (⌘{})", e.name, n + 1) } else { e.name.clone() };
+                let term = e.term;
+                div()
+                    .id(("rail-square", n))
+                    .relative()
+                    .w_full()
+                    .flex()
+                    .justify_center()
+                    .py(px(3.))
+                    .tooltip(ui::tooltip(tip))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.leave_settings(cx);
+                        this.activate(term, window, cx);
+                    }))
+                    // The shown project is marked at the edge, as its row is in the full list.
+                    .when(e.active, |d| d.child(div().absolute().left_0().top(px(9.)).w(px(3.)).h(px(22.)).rounded_r(px(2.)).bg(c(tint))))
+                    .child(
+                        div()
+                            .relative()
+                            .size(px(34.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(9.))
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .when(e.active, |d| d.bg(c(tint)).text_color(c(theme::ON_AMBER)))
+                            .when(!e.active, |d| {
+                                d.bg(theme::ca(tint, 0.18))
+                                    .border_1()
+                                    .border_color(theme::ca(tint, 0.35))
+                                    .text_color(c(tint))
+                                    .hover(|s| s.bg(theme::ca(tint, 0.3)))
+                            })
+                            .child(ui::initials(&e.name))
+                            // How many terminals (tabs) a project has, when it has more than one.
+                            .when(e.count > 1, |d| {
+                                d.child(
+                                    div()
+                                        .absolute()
+                                        .bottom(px(-4.))
+                                        .right(px(-4.))
+                                        .min_w(px(15.))
+                                        .h(px(15.))
+                                        .px(px(3.))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .rounded_full()
+                                        .border_1()
+                                        .border_color(c(theme::RAIL))
+                                        .bg(c(theme::RAISED))
+                                        .text_size(px(9.5))
+                                        .text_color(c(theme::TEXT))
+                                        .child(e.count.min(99).to_string()),
+                                )
+                            }),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+        let update = crate::update::needs_attention(cx);
+        div()
+            .w(px(COLLAPSED_RAIL))
+            .h_full()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .bg(c(theme::RAIL))
+            .child(div().id("rail-list").track_scroll(&self.rail_scroll).flex_1().min_h_0().overflow_y_scroll().py(px(6.)).children(squares))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(4.))
+                    .py(px(8.))
+                    .border_t_1()
+                    .border_color(c(theme::LINE))
+                    .child(ui::icon_button("rail-new", "icons/plus.svg", if tabs { "Add a folder as a project (⌘N)" } else { "New terminal (⌘T)" }).on_click(
+                        cx.listener(
+                            move |this, _, window, cx| {
+                                if tabs { this.on_new_project(&NewProject, window, cx) } else { this.on_new_terminal(&NewTerminal, window, cx) }
+                            },
+                        ),
+                    ))
+                    .child(
+                        ui::icon_button(
+                            "rail-settings",
+                            "icons/settings.svg",
+                            if update { "Settings (⌘,): a new version is available" } else { "Settings (⌘,)" },
+                        )
+                        .relative()
+                        .when(update, |d| d.child(div().absolute().top(px(3.)).right(px(3.)).size(px(7.)).rounded_full().bg(c(theme::AMBER))))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.open_settings_page(window, cx);
+                            if update {
+                                this.show_settings_section(crate::settings_page::Section::Updates, cx);
+                            }
+                        })),
+                    ),
+            )
             .into_any_element()
     }
 
@@ -2870,7 +3052,8 @@ impl Render for WorkspaceView {
         let editor = self.pane.editor.clone();
         let has_editor = !editor.read(cx).is_empty();
         let titlebar = self.render_titlebar(cx);
-        let rail = self.render_rail(cx);
+        let collapsed = self.ws.layout.rail_collapsed;
+        let rail = if collapsed { self.render_rail_collapsed(cx) } else { self.render_rail(cx) };
         let notice = self.render_notice(cx);
         let palette = self.palette.as_ref().map(|p| {
             div()
@@ -2915,6 +3098,7 @@ impl Render for WorkspaceView {
             .on_action(cx.listener(|this, _: &CommandPalette, window, cx| this.open_palette(PaletteMode::Commands, window, cx)))
             .on_action(cx.listener(|this, _: &QuickOpen, window, cx| this.open_palette(PaletteMode::Open, window, cx)))
             .on_action(cx.listener(|this, _: &FormatDocument, window, cx| this.format_document(window, cx)))
+            .on_action(cx.listener(|this, _: &ToggleSidebar, window, cx| this.toggle_sidebar(window, cx)))
             .on_action(cx.listener(|this, _: &ClearTerminal, _, cx| {
                 if let Some(t) = this.active.and_then(|i| this.terminals.get(i)).cloned() {
                     t.update(cx, |t, cx| t.clear(cx));
@@ -2953,9 +3137,14 @@ impl Render for WorkspaceView {
                         .flex_1()
                         .min_h_0()
                         .child(rail)
-                        .child(
-                            ui::splitter("split-rail").on_mouse_down(MouseButton::Left, cx.listener(|this, e, window, _| this.start_drag("rail", e, window))),
-                        )
+                        // The collapsed list has one width; only the full list can be resized.
+                        .when(!collapsed, |d| {
+                            d.child(
+                                ui::splitter("split-rail")
+                                    .on_mouse_down(MouseButton::Left, cx.listener(|this, e, window, _| this.start_drag("rail", e, window))),
+                            )
+                        })
+                        .when(collapsed, |d| d.child(div().w(px(1.)).h_full().flex_none().bg(c(theme::LINE))))
                         .when(panel.is_some(), |d| {
                             d.child(div().w(px(layout.panel_width)).h_full().flex_none().bg(c(theme::RAIL)).child(match panel {
                                 Some(Panel::Git) => self.pane.git.clone().into_any_element(),

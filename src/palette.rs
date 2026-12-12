@@ -68,6 +68,7 @@ fn commands() -> Vec<Cmd> {
         cmd("New text file", &["untitled", "paste"], "icons/file-plus.svg", || Box::new(NewTextFile)),
         cmd("Save file", &["write"], "icons/file.svg", || Box::new(SaveFile)),
         cmd("Close tab", &[], "icons/close.svg", || Box::new(CloseTab)),
+        cmd("Sidebar", &["projects", "terminals", "list", "collapse", "expand", "show", "hide"], "icons/panel-left.svg", || Box::new(ToggleSidebar)),
         cmd("Files", &["explorer", "tree", "browser", "show", "hide"], "icons/folder.svg", || Box::new(ToggleFiles)),
         cmd("Git status", &["changes", "commit", "diff", "show", "hide"], "icons/git-branch.svg", || Box::new(ToggleGit)),
         cmd("Focus terminal", &[], "icons/terminal.svg", || Box::new(FocusTerminal)),
