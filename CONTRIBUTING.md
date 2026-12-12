@@ -87,6 +87,7 @@ node tests/projects.mjs                      # the tabs layout: projects, tabs, 
 node tests/drag.mjs                          # dragging projects, sections and tabs, and terminals into groups, with real drags
 node tests/panes.mjs                         # each project's own files and panels over a restart, from an older state.json, and as groups change
 node tests/update.mjs                        # the updater against a release made on disk: offer, checksum, install, restart
+node tests/paste.mjs                         # ⌘V: text, and an image as Ctrl+V for Claude Code and Codex (uses your clipboard)
 ```
 
 The end-to-end tests need Node 18 or later. Each starts its own Tern with a temporary data folder and drives it
