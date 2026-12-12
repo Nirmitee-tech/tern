@@ -195,6 +195,30 @@ fn file_code(f: &FileStatus) -> Code {
     }
 }
 
+/// Reverting deletes the file: it is in no commit (new, or added and never committed).
+fn is_new(f: &FileStatus, has_commits: bool) -> bool {
+    !has_commits || f.kind == Kind::Untracked || f.index == Code::Added
+}
+
+/// What reverting a folder asks: the question, what will be lost (naming the files it deletes), and
+/// the button that does it.
+fn revert_folder_prompt(dir: &str, files: &[FileStatus], has_commits: bool) -> (String, String, &'static str) {
+    let s = |n: usize| if n == 1 { "" } else { "s" };
+    let new: Vec<&str> = files.iter().filter(|f| is_new(f, has_commits)).map(|f| f.path.rsplit('/').next().unwrap_or(&f.path)).collect();
+    let changed = files.len() - new.len();
+    let mut detail = vec![];
+    if changed > 0 {
+        detail.push(format!("Changes to {changed} file{}, staged or not, will be lost: they will match the last commit again.", s(changed)));
+    }
+    if !new.is_empty() {
+        let shown = new.iter().take(5).copied().collect::<Vec<_>>().join(", ");
+        let more = if new.len() > 5 { format!(" and {} more", new.len() - 5) } else { String::new() };
+        detail.push(format!("{} new file{} will be deleted, and can't be brought back: {shown}{more}.", new.len(), s(new.len())));
+    }
+    let button = if new.is_empty() { "Revert" } else { "Revert and delete" };
+    (format!("Revert {} file{} in {dir}/?", files.len(), s(files.len())), detail.join("\n\n"), button)
+}
+
 /// Some of the file's changes are staged.
 fn is_staged(f: &FileStatus) -> bool {
     f.kind == Kind::Tracked && f.index != Code::Unchanged
@@ -408,6 +432,34 @@ impl GitPanel {
         self.change(None, move |root| git::discard(root, &file, has_commits).map(|_| None), |_, _, _, _| {}, window, cx);
     }
 
+    /// Asks, saying what will be lost and which new files deleted, then reverts every change in a folder.
+    fn confirm_discard_dir(&mut self, dir: String, files: Vec<FileStatus>, window: &mut Window, cx: &mut Context<Self>) {
+        let has_commits = self.status.as_ref().is_some_and(|s| s.commit.is_some());
+        let (message, detail, button) = revert_folder_prompt(&dir, &files, has_commits);
+        let answer = window.prompt(PromptLevel::Warning, &message, Some(&detail), &[button, "Cancel"], cx);
+        cx.spawn_in(window, async move |this, cx| {
+            if answer.await == Ok(0) {
+                let _ = this.update_in(cx, |this, window, cx| this.discard_dir(dir, files, window, cx));
+            }
+        })
+        .detach();
+    }
+
+    fn discard_dir(&mut self, dir: String, files: Vec<FileStatus>, window: &mut Window, cx: &mut Context<Self>) {
+        let has_commits = self.status.as_ref().is_some_and(|s| s.commit.is_some());
+        let n = files.len();
+        self.change(
+            Some("Reverting…"),
+            move |root| {
+                git::discard_many(root, &files, has_commits)?;
+                Ok(Some(format!("Reverted {n} file{} in {dir}/.", if n == 1 { "" } else { "s" })))
+            },
+            |_, _, _, _| {},
+            window,
+            cx,
+        );
+    }
+
     /// Commits the staged changes, or every change when none are staged; then pushes, with `push`.
     fn commit(&mut self, push: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(s) = &self.status else { return };
@@ -450,6 +502,11 @@ impl GitPanel {
 
     fn push(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.change(Some("Pushing…"), |root| git::push(root).map(|to| Some(format!("Pushed to {to}."))), |_, _, _, _| {}, window, cx);
+    }
+
+    /// Pulls the branch from its upstream. A pull brings commits, so the history is read again too.
+    fn pull(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.change(Some("Pulling…"), |root| git::pull(root).map(Some), |_, _, _, _| {}, window, cx);
     }
 
     // ---------- history ----------
@@ -768,6 +825,28 @@ impl GitPanel {
         let path = path.to_string();
         let group: SharedString = format!("git-dir-{ix}").into();
         let unstaged = files.iter().any(has_unstaged);
+        let hover_button = |id: &'static str, icon: &'static str, tip: &'static str| {
+            div()
+                .id((id, ix))
+                .size(px(22.))
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .rounded(px(5.))
+                .invisible()
+                .group_hover(group.clone(), |s| s.visible())
+                .hover(|s| s.bg(c(theme::LINE_STRONG)))
+                .child(svg().path(icon).size(px(14.)).text_color(c(theme::MUTED)))
+                .tooltip(ui::tooltip(tip))
+        };
+        let revert = {
+            let (dir, files) = (path.clone(), files.clone());
+            hover_button("git-dir-revert", "icons/undo-2.svg", "Revert everything in this folder").on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                this.confirm_discard_dir(dir.clone(), files.clone(), window, cx)
+            }))
+        };
         div()
             .id(("git-dir", ix))
             .group(group.clone())
@@ -787,24 +866,17 @@ impl GitPanel {
                     .child(ui::icon(if open { "icons/chevron-down.svg" } else { "icons/chevron-right.svg" }, 12.)),
             )
             .child(div().flex_1().min_w_0().truncate().text_color(c(theme::TEXT_SOFT)).child(label.to_string()))
+            .child(revert)
             .child(
-                div()
-                    .id(("git-dir-stage", ix))
-                    .size(px(22.))
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(5.))
-                    .invisible()
-                    .group_hover(group, |s| s.visible())
-                    .hover(|s| s.bg(c(theme::LINE_STRONG)))
-                    .child(svg().path(if unstaged { "icons/plus.svg" } else { "icons/minus.svg" }).size(px(14.)).text_color(c(theme::MUTED)))
-                    .tooltip(ui::tooltip(if unstaged { "Stage everything in this folder" } else { "Unstage everything in this folder" }))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        cx.stop_propagation();
-                        if unstaged { this.stage(files.clone(), window, cx) } else { this.unstage(files.clone(), window, cx) }
-                    })),
+                hover_button(
+                    "git-dir-stage",
+                    if unstaged { "icons/plus.svg" } else { "icons/minus.svg" },
+                    if unstaged { "Stage everything in this folder" } else { "Unstage everything in this folder" },
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    if unstaged { this.stage(files.clone(), window, cx) } else { this.unstage(files.clone(), window, cx) }
+                })),
             )
             .into_any_element()
     }
@@ -829,10 +901,61 @@ impl GitPanel {
             .collect()
     }
 
+    /// ↓ Pull and ↑ Push beside the branch, with the commits to pull and to push as of the last fetch.
+    /// A branch with no upstream gets only ↑, which publishes it; a detached HEAD gets neither.
+    fn sync_buttons(&self, s: &Status, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if s.branch.is_none() || s.detached {
+            return None;
+        }
+        let busy = self.busy.is_some();
+        let commits = |n: u32| format!("{n} commit{}", if n == 1 { "" } else { "s" });
+        let button = |id: &'static str, icon: &'static str, count: Option<u32>, tip: String| {
+            let lit = count.is_some_and(|n| n > 0);
+            div()
+                .id(id)
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(2.))
+                .h(px(22.))
+                .px(px(5.))
+                .rounded(px(5.))
+                .text_size(px(12.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(if lit { c(theme::TEXT) } else { c(theme::FAINT) })
+                .when(!busy, |d| d.hover(|s| s.bg(c(theme::HOVER)).text_color(c(theme::TEXT))))
+                .when(busy, |d| d.opacity(0.55).cursor_default())
+                .tooltip(ui::tooltip(tip))
+                .child(svg().path(icon).size(px(13.)).text_color(if lit { c(theme::AMBER) } else { c(theme::MUTED) }))
+                .when_some(count, |d, n| d.child(n.to_string()))
+        };
+        let push = match &s.upstream {
+            Some(up) if s.ahead > 0 => format!("Push {} to {up}", commits(s.ahead)),
+            Some(up) => format!("Push to {up}: nothing to push"),
+            None => "Publish this branch: push it and track it".to_string(),
+        };
+        Some(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(1.))
+                .when_some(s.upstream.clone(), |d, up| {
+                    let tip = if s.behind > 0 { format!("Pull {} from {up} (as of the last fetch)", commits(s.behind)) } else { format!("Pull from {up}") };
+                    d.child(button("git-pull", "icons/arrow-down.svg", Some(s.behind), tip).on_click(cx.listener(|this, _, window, cx| this.pull(window, cx))))
+                })
+                .child(
+                    button("git-push-head", "icons/arrow-up.svg", s.upstream.as_ref().map(|_| s.ahead), push)
+                        .on_click(cx.listener(|this, _, window, cx| this.push(window, cx))),
+                )
+                .into_any_element(),
+        )
+    }
+
     /// The message box and the Commit, Commit & Push (or Push) buttons.
     fn commit_box(&self, s: &Status, cx: &mut Context<Self>) -> Option<AnyElement> {
         let changes = !s.files.is_empty();
-        if !changes && s.ahead == 0 && self.error.is_none() && self.done.is_none() {
+        if !changes && s.ahead == 0 && self.busy.is_none() && self.error.is_none() && self.done.is_none() {
             return None;
         }
         let staged = s.files.iter().filter(|f| is_staged(f)).count();
@@ -969,7 +1092,11 @@ impl GitPanel {
 
     /// The commit box's state (for tests).
     pub fn test_info(&self, cx: &App) -> serde_json::Value {
-        serde_json::json!({ "message": self.message.read(cx).value().to_string(), "busy": self.busy, "error": self.error, "done": self.done })
+        let s = self.status.as_ref();
+        serde_json::json!({
+            "message": self.message.read(cx).value().to_string(), "busy": self.busy, "error": self.error, "done": self.done,
+            "upstream": s.and_then(|s| s.upstream.clone()), "ahead": s.map(|s| s.ahead), "behind": s.map(|s| s.behind),
+        })
     }
 
     /// Test hooks: "tab" ("changes"/"history"), "tree" (true/false), "dir" (folder path), "commit"
@@ -985,6 +1112,15 @@ impl GitPanel {
             "stage" => file().into_iter().for_each(|f| self.stage(vec![f], window, cx)),
             "unstage" => file().into_iter().for_each(|f| self.unstage(vec![f], window, cx)),
             "discard" => file().into_iter().for_each(|f| self.discard(f, window, cx)),
+            // A folder of the tree, as its revert button does once you confirm.
+            "discard_dir" => {
+                let dir = arg.as_str().unwrap_or("").trim_end_matches('/').to_string();
+                let prefix = format!("{dir}/");
+                let files: Vec<FileStatus> =
+                    self.status.as_ref().map(|s| s.files.iter().filter(|f| f.path.starts_with(&prefix)).cloned().collect()).unwrap_or_default();
+                self.discard_dir(dir, files, window, cx);
+            }
+            "pull" => self.pull(window, cx),
             "stage_all" => self.stage_all(window, cx),
             "unstage_all" => self.unstage_all(window, cx),
             "message" => {
@@ -1152,25 +1288,24 @@ impl Render for GitPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let in_repo = self.status.is_some();
         let (title, sync) = match &self.status {
-            None => (div().child("Git").into_any_element(), String::new()),
+            None => (div().child("Git").into_any_element(), None),
             Some(s) => {
-                let mut sync = vec![];
-                if s.ahead > 0 {
-                    sync.push(format!("{} to push", s.ahead));
-                }
-                if s.behind > 0 {
-                    sync.push(format!("{} to pull", s.behind));
-                }
+                // A long branch name is cut with an ellipsis (the full name in its tooltip), so the
+                // buttons beside it stay visible and clickable.
+                let label = head_label(s);
                 (
                     div()
+                        .id("git-head")
+                        .min_w_0()
                         .flex()
                         .items_center()
                         .gap(px(6.))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(ui::icon("icons/git-branch.svg", 14.).text_color(c(theme::AMBER)))
-                        .child(div().truncate().child(head_label(s)))
+                        .tooltip(ui::tooltip(label.clone()))
+                        .child(ui::icon("icons/git-branch.svg", 14.).flex_none().text_color(c(theme::AMBER)))
+                        .child(div().min_w_0().truncate().child(label))
                         .into_any_element(),
-                    sync.join(", "),
+                    self.sync_buttons(s, cx),
                 )
             }
         };
@@ -1263,14 +1398,10 @@ impl Render for GitPanel {
             .flex()
             .flex_col()
             .child(ui::panel_header(
+                div().min_w_0().flex().items_center().gap(px(10.)).child(title).children(sync),
                 div()
                     .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .child(title)
-                    .when(!sync.is_empty(), |d| d.child(div().text_size(px(12.)).text_color(c(theme::MUTED)).child(sync))),
-                div()
-                    .flex()
+                    .flex_none()
                     .gap(px(1.))
                     .when(in_repo && self.tab == Tab::Changes, |d| {
                         d.child(
@@ -1313,6 +1444,31 @@ mod tests {
 
     fn file(path: &str) -> FileStatus {
         FileStatus { path: path.into(), orig_path: None, index: Code::Modified, worktree: Code::Unchanged, kind: Kind::Tracked }
+    }
+
+    #[test]
+    fn revert_folder_prompt_names_the_files_it_deletes() {
+        use super::revert_folder_prompt;
+        let untracked = |p: &str| FileStatus { kind: Kind::Untracked, index: Code::Untracked, worktree: Code::Untracked, ..file(p) };
+        let added = |p: &str| FileStatus { index: Code::Added, ..file(p) };
+
+        let (q, detail, button) = revert_folder_prompt("src", &[file("src/a.rs"), file("src/b.rs")], true);
+        assert_eq!(q, "Revert 2 files in src/?");
+        assert_eq!(detail, "Changes to 2 files, staged or not, will be lost: they will match the last commit again.");
+        assert_eq!(button, "Revert");
+
+        let (q, detail, button) = revert_folder_prompt("src/util", &[file("src/util/a.rs"), untracked("src/util/new.rs"), added("src/util/x/added.rs")], true);
+        assert_eq!(q, "Revert 3 files in src/util/?");
+        assert!(detail.starts_with("Changes to 1 file, staged or not"), "{detail}");
+        assert!(detail.ends_with("2 new files will be deleted, and can't be brought back: new.rs, added.rs."), "{detail}");
+        assert_eq!(button, "Revert and delete");
+
+        let many: Vec<FileStatus> = (0..7).map(|i| untracked(&format!("d/f{i}"))).collect();
+        let (_, detail, _) = revert_folder_prompt("d", &many, true);
+        assert!(detail.ends_with("f0, f1, f2, f3, f4 and 2 more."), "{detail}");
+        // Before the first commit, every file is new.
+        let (_, detail, _) = revert_folder_prompt("d", &[file("d/a")], false);
+        assert!(detail.starts_with("1 new file will be deleted"), "{detail}");
     }
 
     #[test]

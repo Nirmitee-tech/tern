@@ -124,9 +124,14 @@ their history. How both comparisons were measured, and how to run them yourself,
 ![The Git panel's history: a branch graph with tags and branch labels, one commit opened to show its changed file, its diff, and the branch list](docs/images/git-history.png)
 
 - **Changes** (⇧⌘G): every changed file in one list or folder tree, with side-by-side diffs. Hover a file to
-  stage it (+), unstage it (−) or revert it (asks first). Write a message and click **Commit** (⌘↵) or **Commit &
-  Push**. When nothing is staged, the button reads **Commit all** and commits every change. When commits are
-  waiting and nothing is left to commit, a **Push** button sends them.
+  stage it (+), unstage it (−) or revert it (asks first). In the tree, hover a folder to stage or revert everything
+  in it; reverting asks first and names any new files it would delete. Write a message and click **Commit** (⌘↵) or
+  **Commit & Push**. When nothing is staged, the button reads **Commit all** and commits every change. When commits
+  are waiting and nothing is left to commit, a **Push** button sends them.
+- **Pull and push** beside the branch at the top of the panel: **↓ 2** pulls the two commits waiting on the remote
+  (as of the last fetch), **↑ 1** pushes the one made here. A branch with no remote branch yet gets only **↑**, which
+  publishes it. When a pull stops on conflicts, or both sides have changed, the panel says what to do next. A long
+  branch name is cut short, with the whole name in its tooltip.
 - **Live**: changes an agent, a build or a git command in a terminal makes show up within a second in the list,
   in open diffs and in the file browser, with no refresh. Paths .gitignore leaves out (such as `target/` or
   `node_modules/`) are skipped, so a build costs nothing.

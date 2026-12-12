@@ -289,6 +289,66 @@ pub fn discard(root: &Path, file: &FileStatus, has_commits: bool) -> Result<(), 
     run(root, &["restore", "--source=HEAD", "--staged", "--worktree"], &paths_of(std::slice::from_ref(file))).map(drop)
 }
 
+/// Throw away the changes to several files (a folder's) as `discard` does for one: one `git restore`
+/// for the files the last commit has, and new files deleted.
+pub fn discard_many(root: &Path, files: &[FileStatus], has_commits: bool) -> Result<(), String> {
+    if !has_commits {
+        return files.iter().try_for_each(|f| discard(root, f, false));
+    }
+    let (new, tracked): (Vec<FileStatus>, Vec<FileStatus>) = files.iter().cloned().partition(|f| f.kind == Kind::Untracked);
+    if !tracked.is_empty() {
+        run(root, &["restore", "--source=HEAD", "--staged", "--worktree"], &paths_of(&tracked))?;
+    }
+    new.iter().try_for_each(|f| discard(root, f, true))
+}
+
+/// The checked-out branch's upstream, such as `origin/main`, or None when it has none.
+fn upstream(root: &Path) -> Option<String> {
+    run(root, &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"], &[]).ok().map(|s| s.trim().to_string()).filter(|u| !u.is_empty())
+}
+
+fn head_commit(root: &Path) -> Option<String> {
+    run(root, &["rev-parse", "-q", "--verify", "HEAD"], &[]).ok().map(|s| s.trim().to_string())
+}
+
+/// Pull the checked-out branch from its upstream: fetch, then merge or rebase as the user's git is
+/// set up to. Returns what happened, such as "Pulled 2 commits from origin/main."
+pub fn pull(root: &Path) -> Result<String, String> {
+    let up = upstream(root).ok_or("This branch doesn't track a remote branch yet. Push it first, then you can pull.")?;
+    let before = head_commit(root);
+    if let Err(e) = run(root, &["pull", "--no-edit"], &[]) {
+        let unmerged = run(root, &["diff", "--name-only", "--diff-filter=U"], &[]).unwrap_or_default();
+        let n = unmerged.lines().filter(|l| !l.trim().is_empty()).count();
+        if n > 0 {
+            // --git-path answers relative to the repository, or absolute in a worktree.
+            let rebasing =
+                ["rebase-merge", "rebase-apply"].iter().any(|d| run(root, &["rev-parse", "--git-path", d], &[]).is_ok_and(|p| root.join(p.trim()).exists()));
+            let finish = if rebasing { "git rebase --continue" } else { "git commit" };
+            return Err(format!(
+                "The pull from {up} stopped on conflicts in {n} file{} (marked ! in the list). Fix and stage them, then run {finish} in a terminal.",
+                plural(n)
+            ));
+        }
+        if e.contains("divergent") || e.contains("reconcile") || e.contains("Not possible to fast-forward") {
+            return Err(format!(
+                "Your branch and {up} have both changed. Run git pull --rebase or git pull --no-rebase in a terminal to choose how to combine them."
+            ));
+        }
+        return Err(e);
+    }
+    let after = head_commit(root);
+    let n = match (&before, &after) {
+        (Some(b), Some(a)) if a != b => run(root, &["rev-list", "--count", &format!("{b}..{a}")], &[]).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0),
+        (None, Some(_)) => 1,
+        _ => 0,
+    };
+    Ok(if n == 0 { format!("Already up to date with {up}.") } else { format!("Pulled {n} commit{} from {up}.", plural(n)) })
+}
+
+fn plural(n: usize) -> &'static str {
+    if n == 1 { "" } else { "s" }
+}
+
 /// Commit what is staged; with `all`, stage every change first. Returns git's one-line summary.
 pub fn commit(root: &Path, message: &str, all: bool) -> Result<String, String> {
     if all {
@@ -301,8 +361,7 @@ pub fn commit(root: &Path, message: &str, all: bool) -> Result<String, String> {
 /// Push the checked-out branch. A branch without an upstream is pushed to `origin` (or the only
 /// remote) and set to track it. Returns where it went, such as `origin/main`.
 pub fn push(root: &Path) -> Result<String, String> {
-    let upstream = run(root, &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"], &[]).ok().map(|s| s.trim().to_string());
-    if let Some(up) = upstream.filter(|u| !u.is_empty()) {
+    if let Some(up) = upstream(root) {
         run(root, &["push", "-q"], &[])?;
         return Ok(up);
     }
@@ -785,6 +844,83 @@ mod tests {
         assert!(super::commit(&dir, "nothing", true).is_err());
         assert!(push(&dir).unwrap_err().contains("no remote"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Reverting a folder's files at once, and pulling: no upstream, up to date, new commits,
+    /// branches that both changed, and a conflict.
+    #[test]
+    fn reverts_folders_and_pulls() {
+        let base = std::env::temp_dir().join(format!("tern-git-pull-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (dir, other, origin) = (base.join("work"), base.join("other"), base.join("origin.git"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sh = |at: &Path, args: &[&str]| {
+            let out = Command::new("git").arg("-C").arg(at).args(["-c", "user.email=t@t", "-c", "user.name=T"]).args(args).output().unwrap();
+            assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        };
+        let write = |at: &Path, name: &str, text: &str| {
+            std::fs::create_dir_all(at.join(name).parent().unwrap()).unwrap();
+            std::fs::write(at.join(name), text).unwrap()
+        };
+        sh(&dir, &["init", "-q", "-b", "main"]);
+        sh(&dir, &["config", "user.email", "t@t"]);
+        sh(&dir, &["config", "user.name", "T"]);
+        write(&dir, "src/a.txt", "a\n");
+        write(&dir, "src/deep/b.txt", "b\n");
+        write(&dir, "top.txt", "t\n");
+        sh(&dir, &["add", "."]);
+        sh(&dir, &["commit", "-q", "-m", "first"]);
+
+        // A folder: a change, a staged change, a new file and a staged new file; outside it, a change.
+        write(&dir, "src/a.txt", "a2\n");
+        write(&dir, "src/deep/b.txt", "b2\n");
+        sh(&dir, &["add", "src/deep/b.txt"]);
+        write(&dir, "src/deep/new.txt", "n\n");
+        write(&dir, "src/added.txt", "x\n");
+        sh(&dir, &["add", "src/added.txt"]);
+        write(&dir, "top.txt", "t2\n");
+        let inside: Vec<FileStatus> = status(&dir).unwrap().files.into_iter().filter(|f| f.path.starts_with("src/")).collect();
+        assert_eq!(inside.len(), 4);
+        discard_many(&dir, &inside, true).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("src/a.txt")).unwrap(), "a\n");
+        assert_eq!(std::fs::read_to_string(dir.join("src/deep/b.txt")).unwrap(), "b\n", "a staged change is reverted too");
+        assert!(!dir.join("src/deep/new.txt").exists() && !dir.join("src/added.txt").exists(), "new files in the folder are deleted");
+        let left: Vec<String> = status(&dir).unwrap().files.into_iter().map(|f| f.path).collect();
+        assert_eq!(left, vec!["top.txt"], "a change outside the folder is kept");
+        sh(&dir, &["checkout", "-q", "--", "top.txt"]);
+
+        assert!(pull(&dir).unwrap_err().contains("doesn't track"), "a branch with no upstream can't pull");
+        sh(&base, &["clone", "-q", "--bare", dir.to_str().unwrap(), origin.to_str().unwrap()]);
+        sh(&dir, &["remote", "add", "origin", origin.to_str().unwrap()]);
+        sh(&dir, &["fetch", "-q", "origin"]);
+        sh(&dir, &["branch", "-q", "-u", "origin/main"]);
+        assert_eq!(pull(&dir).unwrap(), "Already up to date with origin/main.");
+
+        // Two commits pushed from another clone.
+        sh(&base, &["clone", "-q", origin.to_str().unwrap(), other.to_str().unwrap()]);
+        write(&other, "top.txt", "theirs\n");
+        sh(&other, &["commit", "-q", "-am", "theirs 1"]);
+        sh(&other, &["commit", "-q", "--allow-empty", "-m", "theirs 2"]);
+        sh(&other, &["push", "-q"]);
+        assert_eq!(pull(&dir).unwrap(), "Pulled 2 commits from origin/main.");
+
+        // Both sides change: with no pull.rebase or pull.ff set, git won't choose how to combine them.
+        write(&other, "top.txt", "theirs again\n");
+        sh(&other, &["commit", "-q", "-am", "theirs 3"]);
+        sh(&other, &["push", "-q"]);
+        write(&dir, "top.txt", "mine\n");
+        sh(&dir, &["commit", "-q", "-am", "mine"]);
+        // Set here, so your own git settings don't change what happens.
+        sh(&dir, &["config", "pull.rebase", "false"]);
+        sh(&dir, &["config", "pull.ff", "only"]);
+        let err = pull(&dir).unwrap_err();
+        assert!(err.contains("have both changed"), "divergent branches: {err}");
+
+        // Allowed to merge, the same line changed on both sides conflicts.
+        sh(&dir, &["config", "pull.ff", "true"]);
+        let err = pull(&dir).unwrap_err();
+        assert!(err.contains("conflicts in 1 file") && err.contains("git commit"), "a conflict: {err}");
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     /// Lane use on a real repository: TERN_GIT_DIR=… cargo test --release git::tests::lanes -- --ignored --nocapture
