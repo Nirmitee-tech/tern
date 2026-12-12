@@ -8,8 +8,10 @@ mod branches;
 mod control;
 mod editor;
 mod explorer;
+mod format;
 mod git;
 mod gitpanel;
+mod palette;
 mod paths;
 mod procinfo;
 mod remote;
@@ -45,7 +47,8 @@ gpui_kit::assets::icon_assets!(
         CircleArrowUp,
         Download,
         RefreshCw,
-        ScreenShare
+        ScreenShare,
+        WandSparkles
     ]
 );
 

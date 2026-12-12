@@ -118,6 +118,17 @@ their history. How both comparisons were measured, and how to run them yourself,
   untitled until you save it: ⌘S asks where, and closing it with text in it asks whether to save it first.
 - Files changed on disk by another program (an agent, a formatter, a build) reload by themselves. If you have unsaved
   edits, Tern asks first.
+- **Format document** (from the command palette or **File → Format document**) runs the formatter for the file's
+  type on its text: rustfmt, prettier, ruff or black, gofmt, shfmt, taplo or clang-format. Tern uses the project's own
+  copy (`node_modules/.bin/prettier`) or one on your shell's PATH, and says how to install it when it is missing. The
+  result stays unsaved until ⌘S.
+
+### Command palette and quick open
+
+- **⇧⌘P** opens the command palette: type part of a command's name, move with ↑ ↓ and press Enter. It lists what
+  the menus do, with their shortcuts, and Format document.
+- **⌘P** finds a file in the project by name, or a terminal by its name or folder; terminals are listed first and
+  marked. Enter opens the file or shows the terminal. Escape or a click outside closes either.
 
 ### Git
 
@@ -233,7 +244,10 @@ without warnings.
 | ⌘T | New terminal, in the current terminal's folder and group (with tabs: a new tab in the project) |
 | ⇧⌘T | New terminal in a folder you choose |
 | ⌘N | Add a folder as a project (a new group; with tabs, a new project in the list) |
-| ⌘1 … ⌘9, ⇧⌘[ / ⇧⌘] | Switch terminals (with tabs: the project's tabs) |
+| ⌘1 … ⌘9 | Show the project at that place in the list on the left (in the list layout, a terminal in no group counts as a project) |
+| ⌥⌘1 … ⌥⌘9, ⇧⌘[ / ⇧⌘] | Switch terminals (with tabs: the project's tabs) |
+| ⇧⌘P | Command palette |
+| ⌘P | Go to a file or a terminal by name |
 | ⌘J | Focus the terminal |
 | ⌘K | Clear the terminal |
 | Tab, ↑ ↓, Escape | In the path suggestion list: type the highlighted entry, move, close |

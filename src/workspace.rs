@@ -22,6 +22,7 @@ use crate::editor::{DISK_CHECK, EditorArea, EditorEvent};
 use crate::explorer::{Explorer, ExplorerEvent};
 use crate::git::{self, DiffBase};
 use crate::gitpanel::{GitPanel, GitPanelEvent};
+use crate::palette::{Mode as PaletteMode, Palette, PaletteEvent, TerminalEntry};
 use crate::paths;
 use crate::remote;
 use crate::settings::{self, ListLayout, Settings};
@@ -135,8 +136,25 @@ pub struct WorkspaceView {
     watch_folder: Option<PathBuf>,
     watch_seq: u64,
     _watch: Option<Task<()>>,
+    /// The command palette or quick open, while shown.
+    palette: Option<OpenPalette>,
+    /// A short message at the bottom of the window, such as what Format document did.
+    notice: Option<Notice>,
+    notice_seq: u64,
     _subs: Vec<Subscription>,
     _disk: Task<()>,
+}
+
+struct OpenPalette {
+    view: Entity<Palette>,
+    /// Where the keyboard was before it opened, to go back to.
+    prev_focus: Option<FocusHandle>,
+    _sub: Subscription,
+}
+
+struct Notice {
+    text: String,
+    error: bool,
 }
 
 impl WorkspaceView {
@@ -228,6 +246,9 @@ impl WorkspaceView {
             watch_folder: None,
             watch_seq: 0,
             _watch: None,
+            palette: None,
+            notice: None,
+            notice_seq: 0,
             _subs: vec![],
             _disk: disk,
             ws,
@@ -1095,6 +1116,178 @@ impl WorkspaceView {
         }
     }
 
+    /// The terminal ⌘1…⌘9 show: the nth project in the list on the left, at the tab it showed last.
+    /// In the list layout, a terminal in no group has a row of its own, so it counts as a project.
+    fn nth_project(&self, n: usize, cx: &App) -> Option<usize> {
+        let tabs = self.tabs_layout(cx);
+        let mut seen: Vec<Option<String>> = vec![];
+        let mut found: Vec<usize> = vec![];
+        for (ix, t) in self.terminals.iter().enumerate() {
+            let group = t.read(cx).state.group.clone();
+            let grouped = group.as_ref().is_some_and(|g| self.ws.groups.iter().any(|x| &x.id == g));
+            if !tabs && !grouped {
+                found.push(ix);
+            } else if !seen.contains(&group) {
+                found.extend(self.project_tab(&group, cx));
+                seen.push(group);
+            }
+        }
+        found.get(n).copied()
+    }
+
+    fn select_project_nth(&mut self, n: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_settings(cx);
+        if let Some(ix) = self.nth_project(n, cx) {
+            self.activate(ix, window, cx);
+        }
+    }
+
+    // ---------- the command palette and quick open ----------
+
+    fn open_palette(&mut self, mode: PaletteMode, window: &mut Window, cx: &mut Context<Self>) {
+        // ⇧⌘P again (or ⌘P in quick open) closes it, as in other editors.
+        if self.palette.as_ref().is_some_and(|p| p.view.read(cx).mode() == mode) {
+            self.close_palette(window, cx);
+            return;
+        }
+        let prev_focus = match self.palette.take() {
+            Some(open) => open.prev_focus,
+            None => window.focused(cx),
+        };
+        let root = match self.active.and_then(|i| self.terminals.get(i)) {
+            Some(t) => t.read(cx).root(),
+            None => self.current_dir(cx),
+        };
+        let home = paths::home();
+        let terminals = self
+            .terminals
+            .iter()
+            .map(|t| {
+                let t = t.read(cx);
+                TerminalEntry { id: t.state.id.clone(), name: t.display_name(), folder: paths::abbreviate(&t.info.cwd, &home, 3) }
+            })
+            .collect();
+        let view = cx.new(|cx| Palette::new(mode, root, terminals, window, cx));
+        let sub = cx.subscribe_in(&view, window, |this, palette, e: &PaletteEvent, window, cx| {
+            // A palette replaced by another (the palette's "Go to file…") may still report closing.
+            if this.palette.as_ref().is_none_or(|p| &p.view != palette) {
+                return;
+            }
+            match e {
+                PaletteEvent::Close => this.close_palette(window, cx),
+                PaletteEvent::OpenFile(path) => this.open_file(path.clone(), None, cx),
+                PaletteEvent::Terminal(id) => {
+                    if let Some(ix) = this.term_ix(id, cx) {
+                        this.leave_settings(cx);
+                        this.activate(ix, window, cx);
+                    }
+                }
+            }
+        });
+        view.update(cx, |p, cx| p.focus_query(window, cx));
+        self.palette = Some(OpenPalette { view, prev_focus, _sub: sub });
+        cx.notify();
+    }
+
+    fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = self.palette.take() else { return };
+        // Back to where the keyboard was, unless what was picked moved it (to a terminal, say).
+        if open.view.read(cx).has_focus(window, cx)
+            && let Some(prev) = open.prev_focus
+        {
+            window.focus(&prev, cx);
+        }
+        cx.notify();
+    }
+
+    // ---------- formatting ----------
+
+    /// Runs the formatter for the open file's type on its text, which stays unsaved until ⌘S.
+    fn format_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let editor = self.pane.editor.clone();
+        let (file, text) = {
+            let ed = editor.read(cx);
+            (ed.active_file(), ed.active_text(cx))
+        };
+        let (Some(file), Some(text)) = (file, text) else {
+            self.show_notice("Open a file to format it. Tern picks the formatter from the file's type, so save a new file first.", true, cx);
+            return;
+        };
+        let name = paths::file_name(&file);
+        let task = cx.background_spawn({
+            let (file, text) = (file.clone(), text.clone());
+            async move { crate::format::format(&file, &text) }
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let (formatted, tool) = match result {
+                    Ok(done) => done,
+                    Err(e) => return this.show_notice(e, true, cx),
+                };
+                // Only if the file is still the one in front, unchanged since formatting began.
+                let ed = editor.read(cx);
+                if ed.active_file().as_ref() != Some(&file) || ed.active_text(cx).as_ref() != Some(&text) {
+                    return this.show_notice(format!("{name} changed while it was being formatted. Format it again."), true, cx);
+                }
+                if formatted == text {
+                    return this.show_notice(format!("{name} is already formatted ({tool})."), false, cx);
+                }
+                editor.update(cx, |ed, cx| ed.set_active_text(formatted, window, cx));
+                this.show_notice(format!("Formatted {name} with {tool}. Save it with ⌘S."), false, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// A message at the bottom of the window for a few seconds (an error for longer); a click closes it.
+    fn show_notice(&mut self, text: impl Into<String>, error: bool, cx: &mut Context<Self>) {
+        self.notice_seq += 1;
+        let seq = self.notice_seq;
+        self.notice = Some(Notice { text: text.into(), error });
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(if error { 10 } else { 4 })).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.notice_seq == seq {
+                    this.notice = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn render_notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let n = self.notice.as_ref()?;
+        let tint = if n.error { theme::RED } else { theme::GREEN };
+        Some(
+            div()
+                .id("notice")
+                .absolute()
+                .bottom(px(16.))
+                .right(px(16.))
+                .max_w(px(460.))
+                .flex()
+                .gap(px(9.))
+                .px(px(12.))
+                .py(px(10.))
+                .rounded(px(8.))
+                .border_1()
+                .border_color(theme::ca(tint, 0.45))
+                .bg(c(theme::RAISED))
+                .shadow_lg()
+                .text_size(px(12.5))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.notice = None;
+                    cx.notify();
+                }))
+                .child(div().pt(px(1.)).child(ui::icon(if n.error { "icons/circle-alert.svg" } else { "icons/circle-check.svg" }, 15.).text_color(c(tint))))
+                .child(div().flex_1().min_w_0().text_color(c(theme::TEXT)).child(n.text.clone()))
+                .into_any_element(),
+        )
+    }
+
     // ---------- sections: headings that hold projects in the "tabs" layout's list ----------
 
     /// The section a project is filed under.
@@ -1517,6 +1710,8 @@ impl WorkspaceView {
             // The accent as last drawn (a window sets it as it starts drawing).
             "accent": format!("#{:06x}", theme::hex(theme::AMBER)),
             "settingsPage": if self.settings_open { self.settings_page.as_ref().map(|p| p.read(cx).section().key()) } else { None },
+            "palette": self.palette.as_ref().map(|p| p.view.read(cx).test_state(cx)),
+            "notice": self.notice.as_ref().map(|n| serde_json::json!({"text": n.text, "error": n.error})),
         })
     }
 
@@ -1616,6 +1811,27 @@ impl WorkspaceView {
                 }
                 ok
             }
+            // The command palette and quick open: "open" ("commands" or "open"), "query" (as if typed), "close".
+            "palette" => {
+                match req["op"].as_str().unwrap_or("") {
+                    "open" => {
+                        let mode = if req["value"] == "open" { PaletteMode::Open } else { PaletteMode::Commands };
+                        if self.palette.as_ref().is_none_or(|p| p.view.read(cx).mode() != mode) {
+                            self.open_palette(mode, window, cx);
+                        }
+                    }
+                    "query" => {
+                        let q = req["value"].as_str().unwrap_or("").to_string();
+                        if let Some(p) = &self.palette {
+                            p.view.update(cx, |p, cx| p.test_set_query(q, window, cx));
+                        }
+                    }
+                    "close" => self.close_palette(window, cx),
+                    "focus" => {}
+                    _ => return serde_json::json!({"error": "unknown palette op"}),
+                }
+                serde_json::json!({"ok": true, "focused": self.palette.as_ref().map(|p| p.view.read(cx).has_focus(window, cx))})
+            }
             "settings_page" => {
                 // The Settings page: "open", "close", or one of SettingsPage::test_op's.
                 let op = req["op"].as_str().unwrap_or("").to_string();
@@ -1714,6 +1930,7 @@ impl WorkspaceView {
                         }
                     }
                     "focus_terminal" => self.focus_terminal(&FocusTerminal, window, cx),
+                    "format_document" => self.format_document(window, cx),
                     _ => match (name.strip_prefix("select_terminal:"), name.strip_prefix("select_nth:")) {
                         (Some(n), _) if n.parse::<usize>().is_ok() => self.activate(n.parse().unwrap_or(0), window, cx),
                         (_, Some(n)) if n.parse::<usize>().is_ok() => self.select_nth(n.parse().unwrap_or(0), window, cx),
@@ -2654,10 +2871,27 @@ impl Render for WorkspaceView {
         let has_editor = !editor.read(cx).is_empty();
         let titlebar = self.render_titlebar(cx);
         let rail = self.render_rail(cx);
+        let notice = self.render_notice(cx);
+        let palette = self.palette.as_ref().map(|p| {
+            div()
+                .id("palette-backdrop")
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .flex()
+                .justify_center()
+                .pt(px(64.))
+                .bg(hsla(0., 0., 0., 0.3))
+                .occlude()
+                .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.close_palette(window, cx)))
+                .child(div().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(p.view.clone()))
+        });
         div()
             .id("workspace")
             .key_context("Workspace")
             .track_focus(&self.focus)
+            .relative()
             .size_full()
             .flex()
             .flex_col()
@@ -2677,6 +2911,10 @@ impl Render for WorkspaceView {
             .on_action(cx.listener(|this, _: &NextTerminal, window, cx| this.cycle(1, window, cx)))
             .on_action(cx.listener(|this, _: &PrevTerminal, window, cx| this.cycle(-1, window, cx)))
             .on_action(cx.listener(|this, a: &SelectTerminal, window, cx| this.select_nth(a.index, window, cx)))
+            .on_action(cx.listener(|this, a: &SelectProject, window, cx| this.select_project_nth(a.index, window, cx)))
+            .on_action(cx.listener(|this, _: &CommandPalette, window, cx| this.open_palette(PaletteMode::Commands, window, cx)))
+            .on_action(cx.listener(|this, _: &QuickOpen, window, cx| this.open_palette(PaletteMode::Open, window, cx)))
+            .on_action(cx.listener(|this, _: &FormatDocument, window, cx| this.format_document(window, cx)))
             .on_action(cx.listener(|this, _: &ClearTerminal, _, cx| {
                 if let Some(t) = this.active.and_then(|i| this.terminals.get(i)).cloned() {
                     t.update(cx, |t, cx| t.clear(cx));
@@ -2745,6 +2983,8 @@ impl Render for WorkspaceView {
                         })),
                 )
             })
+            .children(notice)
+            .children(palette)
     }
 }
 
