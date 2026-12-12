@@ -78,11 +78,11 @@
       "applicationCategory": "DeveloperApplication",
       "applicationSubCategory": "Terminal",
       "operatingSystem": "macOS 13 or later",
-      "processorRequirements": "Apple silicon (arm64)",
+      "processorRequirements": "Apple silicon (arm64) or Intel (x86_64)",
       "softwareVersion": "0.3.3",
       "dateModified": "2026-12-06",
       "releaseNotes": "https://github.com/Nirmitee-tech/tern/releases/tag/v0.3.3",
-      "downloadUrl": "https://github.com/Nirmitee-tech/tern/releases/latest",
+      "downloadUrl": "https://github.com/Nirmitee-tech/tern/releases/latest/download/Tern.dmg",
       "installUrl": "https://nirmitee-tech.github.io/tern/#install",
       "license": "https://opensource.org/licenses/MIT",
       "isAccessibleForFree": true,
@@ -133,7 +133,7 @@
     </nav>
     <div class="nav__end">
       <a class="nav__gh" href="https://github.com/Nirmitee-tech/tern">GitHub</a>
-      <a class="btn btn--primary btn--sm" href="#install">Install Tern</a>
+      <a class="btn btn--primary btn--sm" href="https://github.com/Nirmitee-tech/tern/releases/latest/download/Tern.dmg">Download</a>
       <button class="nav__toggle" type="button" aria-expanded="false" aria-controls="nav-links" aria-label="Menu">
         <svg viewBox="0 0 18 18" aria-hidden="true"><path class="t1" d="M2 5h14" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><path class="t2" d="M2 13h14" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
       </button>
@@ -148,10 +148,10 @@
       <div class="hero__side">
         <p class="lead">Run Claude Code, Codex or aider in a terminal for each project, with files, search, an editor and git beside it. With three projects open, Tern takes 189&nbsp;MB; VS Code, Cursor and Antigravity take 2.2 to 3.6&nbsp;GB.</p>
         <div class="actions">
-          <a class="btn btn--primary" href="#install">Install Tern</a>
-          <a class="btn btn--quiet" href="https://github.com/Nirmitee-tech/tern">Source on GitHub</a>
+          <a class="btn btn--primary" href="https://github.com/Nirmitee-tech/tern/releases/latest/download/Tern.dmg">Download for Mac</a>
+          <a class="btn btn--quiet" href="#install">Other ways to install</a>
         </div>
-        <p class="note">Free and open source. Version 0.3.3, for macOS 13 or later on Apple silicon.</p>
+        <p class="note">Free and <a class="link" href="https://github.com/Nirmitee-tech/tern">open source</a>. For macOS 13 or later, on Apple silicon and Intel Macs.</p>
       </div>
     </div>
   </section>
@@ -318,33 +318,63 @@
   <section class="section" id="install" aria-labelledby="install-h">
     <div class="wrap install">
       <div class="install__text">
-        <h2 id="install-h">Install Tern with one line</h2>
-        <p class="muted">Paste it into Terminal. It downloads the latest release, checks it against its SHA-256 checksum, puts Tern in Applications and opens it.</p>
+        <h2 id="install-h">Install Tern</h2>
+        <p class="muted">Download the app, or install it with Homebrew or one line in Terminal. Each way gets the same app, and Tern then updates itself from GitHub releases.</p>
         <ul class="facts">
-          <li>macOS 13 or later, on Apple silicon</li>
-          <li>Updates itself from GitHub releases</li>
+          <li>macOS 13 or later</li>
+          <li>Apple silicon and Intel Macs</li>
+          <li>Windows is coming, with Chocolatey</li>
         </ul>
+        <div class="actions">
+          <a class="btn btn--primary" href="https://github.com/Nirmitee-tech/tern/releases/latest/download/Tern.dmg">Download for Mac</a>
+        </div>
+        <p class="install__hint">Open Tern.dmg and drag Tern to Applications. Tern isn&rsquo;t notarized by Apple yet, so the first time you open it macOS asks: click <b>Open Anyway</b> in System Settings &rarr; Privacy &amp; Security. Homebrew and the Terminal line skip that step.</p>
         <p class="install__links">
           <a class="link" href="https://github.com/Nirmitee-tech/tern#build-from-source">Build it from source</a>
           <a class="link" href="https://github.com/Nirmitee-tech/tern/releases">All releases</a>
         </p>
       </div>
-      <div class="term">
-        <div class="term__bar">
-          <span>zsh</span>
-          <button class="btn btn--dark copy" type="button" data-copy="#install-cmd">
+      <div class="install__ways">
+        <div class="term">
+          <div class="term__bar">
+            <span>Homebrew</span>
+          <button class="btn btn--dark copy" type="button" data-copy="#brew-cmd .term__cmd" aria-label="Copy the Homebrew command">
             <span class="copy__icons" aria-hidden="true">
               <svg class="clip" viewBox="0 0 16 16" fill="none"><rect x="5" y="5" width="8.5" height="8.5" rx="1.5" stroke="currentColor" stroke-width="1.4"/><path d="M3 10.5V4a1.5 1.5 0 0 1 1.5-1.5H10" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
               <svg class="ok" viewBox="0 0 16 16" fill="none"><path d="m3.5 8.4 2.8 2.8 6.2-6.4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
             </span>
             <span class="copy__label">Copy</span>
           </button>
+          </div>
+<pre class="term__screen" id="brew-cmd"><code><span class="term__prompt">~ % </span><span class="term__cmd">brew tap nirmitee-tech/tern https://github.com/Nirmitee-tech/tern</span>
+<span class="term__prompt">~ % </span><span class="term__cmd">brew install --cask nirmitee-tech/tern/tern</span></code></pre>
+          <span class="sr-only" role="status" data-copy-status></span>
         </div>
+        <div class="term">
+          <div class="term__bar">
+            <span>Terminal, one line</span>
+          <button class="btn btn--dark copy" type="button" data-copy="#install-cmd" aria-label="Copy the install command">
+            <span class="copy__icons" aria-hidden="true">
+              <svg class="clip" viewBox="0 0 16 16" fill="none"><rect x="5" y="5" width="8.5" height="8.5" rx="1.5" stroke="currentColor" stroke-width="1.4"/><path d="M3 10.5V4a1.5 1.5 0 0 1 1.5-1.5H10" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+              <svg class="ok" viewBox="0 0 16 16" fill="none"><path d="m3.5 8.4 2.8 2.8 6.2-6.4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </span>
+            <span class="copy__label">Copy</span>
+          </button>
+          </div>
 <pre class="term__screen"><code><span class="term__prompt">~ % </span><span class="term__cmd" id="install-cmd">curl -fsSL https://raw.githubusercontent.com/Nirmitee-tech/tern/main/scripts/install.sh | sh</span>
 <span class="term__out">Downloading Tern…
-Installed Tern 0.3.3 in /Applications.</span>
+Installed Tern in /Applications.</span>
 <span class="term__prompt">~ % </span><span class="caret" aria-hidden="true"></span></code></pre>
-        <span class="sr-only" role="status" data-copy-status></span>
+          <span class="sr-only" role="status" data-copy-status></span>
+        </div>
+        <div class="term term--soon">
+          <div class="term__bar">
+            <span>Windows, with Chocolatey</span>
+            <span class="soon">Coming soon</span>
+          </div>
+<pre class="term__screen"><code><span class="term__prompt">PS&gt; </span><span class="term__cmd">choco install tern</span></code></pre>
+          <p class="term__foot">Tern doesn&rsquo;t build for Windows yet. Follow the port in <a href="https://github.com/Nirmitee-tech/tern/issues/5">issue #5</a>.</p>
+        </div>
       </div>
     </div>
   </section>
@@ -360,7 +390,8 @@ Installed Tern 0.3.3 in /Applications.</span>
         <div><h3>Is Tern free?</h3><p>Yes. Tern is open source under the MIT licence, and every release is on GitHub.</p></div>
         <div><h3>Does Tern replace my editor?</h3><p>For reading, searching and small edits, yes. For a refactor across many files, keep your editor and open it when you need it.</p></div>
         <div><h3>Which AI agents run in Tern?</h3><p>Any agent that runs in a terminal: Claude Code, Codex, aider, Gemini CLI. Claude Code&rsquo;s full-screen mode scrolls as it should.</p></div>
-        <div><h3>Does Tern run on Windows or Linux?</h3><p>Not yet. Tern runs on macOS 13 or later on Apple silicon; the macOS-only parts are kept apart for a later port.</p></div>
+        <div><h3>Does Tern run on Intel Macs?</h3><p>Yes. One app runs on Macs with Apple silicon and on Intel Macs, with macOS 13 or later.</p></div>
+        <div><h3>Does Tern run on Windows or Linux?</h3><p>Not yet. Windows is next: it will install with Chocolatey, and the port is tracked in <a class="link" href="https://github.com/Nirmitee-tech/tern/issues/5">issue #5</a>. Linux comes after.</p></div>
         <div><h3>Why does Tern use so little memory?</h3><p>It is one native process drawn on the GPU, with no bundled browser. Hidden terminals keep their output but are not drawn.</p></div>
       </div>
     </div>
@@ -372,8 +403,8 @@ Installed Tern 0.3.3 in /Applications.</span>
     <div class="wrap closing__inner">
       <h2 id="close-h">Keep the editor closed while the agent works</h2>
       <div class="actions">
-        <a class="btn btn--primary" href="#install">Install Tern</a>
-        <a class="btn btn--quiet" href="https://github.com/Nirmitee-tech/tern">Source on GitHub</a>
+        <a class="btn btn--primary" href="https://github.com/Nirmitee-tech/tern/releases/latest/download/Tern.dmg">Download for Mac</a>
+        <a class="btn btn--quiet" href="#install">Other ways to install</a>
       </div>
     </div>
   </section>

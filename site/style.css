@@ -459,17 +459,26 @@ h3 { font: 600 1.0625rem/1.35 var(--font-text); letter-spacing: -0.005em; }
 }
 
 /* ------------------------------------------------------------------ install */
-.install { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); column-gap: var(--s-6); row-gap: var(--s-12); align-items: center; }
+.install { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); column-gap: var(--s-6); row-gap: var(--s-12); align-items: start; }
 .install__text { grid-column: 1 / span 5; display: grid; gap: var(--s-6); }
 .install__text .muted { max-width: 44ch; }
 .facts { display: grid; gap: var(--s-2); }
 .facts li { display: flex; gap: var(--s-3); align-items: baseline; }
 .facts li::before { content: ""; flex: none; width: 6px; height: 10px; border-radius: 1px; background: var(--muted); transform: translateY(1px); }
+.install__hint { color: var(--muted); font-size: 0.9375rem; max-width: 46ch; }
+.install__hint b { color: var(--ink); font-weight: 600; }
 .install__links { display: flex; flex-wrap: wrap; gap: var(--s-6); }
-.term { grid-column: 7 / -1; border-radius: var(--r-3); overflow: hidden; background: var(--night); color: var(--night-ink); box-shadow: var(--window-shadow); }
+.install__ways { grid-column: 7 / -1; display: grid; gap: var(--s-6); }
+.term { border-radius: var(--r-3); overflow: hidden; background: var(--night); color: var(--night-ink); box-shadow: var(--window-shadow); }
 @media (max-width: 1023px) {
-  .install__text, .term { grid-column: 1 / -1; }
+  .install__text, .install__ways { grid-column: 1 / -1; }
 }
+/* Windows: shown, but plainly not ready yet */
+.term--soon { background: var(--night-raised); box-shadow: none; border: 1px dashed var(--night-line); }
+.term--soon .term__screen { padding-bottom: var(--s-4); }
+.soon { display: inline-flex; align-items: center; height: 30px; padding: 0 10px; border-radius: 6px; border: 1px solid var(--night-line); font-size: 0.8125rem; color: var(--night-muted); }
+.term__foot { padding: 0 var(--s-6) var(--s-6); font-size: 0.875rem; color: var(--night-muted); }
+.term__foot a { color: var(--night-focus); }
 .term__bar {
   display: flex; align-items: center; justify-content: space-between; gap: var(--s-4);
   padding: 9px 10px 9px 16px; border-bottom: 1px solid var(--night-line);

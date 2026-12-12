@@ -162,18 +162,48 @@ their history. How both comparisons were measured, and how to run them yourself,
 
 ## Install
 
-Tern runs on macOS 13 or later on Macs with Apple silicon. To install the latest release (or update to it), paste
-this into Terminal:
+Tern runs on macOS 13 or later, on Macs with Apple silicon and on Intel Macs: one app for both. Pick any of these
+ways; they all install the same app, and Tern then updates itself (see [Themes and settings](#themes-and-settings)).
+
+### Homebrew
+
+```sh
+brew tap nirmitee-tech/tern https://github.com/Nirmitee-tech/tern
+brew install --cask nirmitee-tech/tern/tern
+```
+
+Use the full name `nirmitee-tech/tern/tern`: Homebrew's own `tern` is an unrelated package. `brew uninstall --cask
+nirmitee-tech/tern/tern` removes Tern; add `--zap` to remove its settings and saved workspaces too.
+
+### Download the app
+
+**[Download Tern.dmg](https://github.com/Nirmitee-tech/tern/releases/latest/download/Tern.dmg)**, open it and drag
+Tern onto Applications.
+
+Tern is signed only ad hoc, not with an Apple Developer ID, so the first time you open a copy downloaded in a
+browser, macOS says it can't check it. Open **System Settings → Privacy & Security**, scroll down and click **Open
+Anyway** (on macOS 13 and 14, right-clicking Tern.app and choosing **Open** works too). Homebrew and the install
+script below don't need this step.
+
+### One line in Terminal
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/Nirmitee-tech/tern/main/scripts/install.sh | sh
 ```
 
-It downloads the release, checks it against its checksum, puts Tern.app in /Applications and opens it. After that,
-Tern updates itself (see [Themes and settings](#themes-and-settings)). Releases are signed only ad hoc, not with an
-Apple Developer ID: installed this way macOS opens Tern without asking, but if you download the zip from the
-[releases page](https://github.com/Nirmitee-tech/tern/releases) in a browser, macOS asks once (right-click Tern.app →
-**Open**, or allow it in **System Settings → Privacy & Security**).
+It downloads the latest release, checks it against its checksum, puts Tern.app in /Applications and opens it. Run
+it again at any time to reinstall the latest version.
+
+### Windows
+
+Coming soon, with Chocolatey:
+
+```powershell
+choco install tern
+```
+
+Tern doesn't build for Windows yet, so this doesn't work today. The port is tracked in
+[issue #5](https://github.com/Nirmitee-tech/tern/issues/5).
 
 ### Build from source
 
@@ -337,10 +367,11 @@ Every change is measured before and after; [docs/history.md](docs/history.md) re
 
 ## Roadmap
 
-- **Windows and Linux.** GPUI and the terminal engine already run there. The macOS-only parts are small: reading a
-  terminal's folder and running program (`src/procinfo.rs`), the local socket (`src/control.rs`) and the app bundle
-  script. Help is very welcome.
-- **Notarized downloads** (an Apple Developer ID), so a zip downloaded in a browser opens without a prompt.
+- **Windows**, installed with Chocolatey ([issue #5](https://github.com/Nirmitee-tech/tern/issues/5)), then
+  **Linux**. GPUI and the terminal engine already run there. The macOS-only parts are listed in
+  [CONTRIBUTING.md](CONTRIBUTING.md#windows-and-linux), and the Chocolatey package is ready in
+  `packaging/chocolatey`. Help is very welcome.
+- **Notarized downloads** (an Apple Developer ID), so the disk image opens without the Open Anyway step.
 - Ideas that keep the IDE closed without making Tern heavy: open an issue.
 
 ## Contributing

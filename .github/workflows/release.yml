@@ -1,7 +1,9 @@
 name: Release
 
-# Pushing a version tag (scripts/release.sh does it) builds Tern.app and publishes it as a GitHub
-# release. Installed copies of Tern find it within six hours, or at once from Check for Updates…
+# Pushing a version tag (scripts/release.sh does it) builds Tern.app for Apple silicon and Intel Macs
+# (one universal app) and publishes it as a GitHub release: a zip for the updater, the install script and
+# Homebrew, and a disk image for the website's download button. Installed copies of Tern find it within
+# six hours, or at once from Check for Updates…
 on:
   push:
     tags: ['v*']
@@ -15,6 +17,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
       - uses: Swatinem/rust-cache@v2
       - name: The tag matches Cargo.toml
         run: |
@@ -25,12 +29,18 @@ jobs:
           fi
       - name: Unit tests
         run: cargo test --locked
-      - name: Build Tern.app
-        run: scripts/bundle.sh --zip --locked
+      - name: Build Tern.app, its zip and its disk image
+        run: scripts/bundle.sh --universal --zip --dmg --locked
+      - name: The app holds both architectures
+        run: |
+          archs=$(lipo -archs target/app.noindex/Tern.app/Contents/MacOS/Tern)
+          echo "Architectures: $archs"
+          case "$archs" in *x86_64*arm64*|*arm64*x86_64*) ;; *) echo "Not a universal app" >&2; exit 1 ;; esac
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "$GITHUB_REF_NAME" \
             target/app.noindex/Tern-macos.zip target/app.noindex/Tern-macos.zip.sha256 \
+            target/app.noindex/Tern.dmg target/app.noindex/Tern.dmg.sha256 \
             --title "Tern ${GITHUB_REF_NAME#v}" --generate-notes

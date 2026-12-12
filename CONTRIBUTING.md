@@ -36,7 +36,8 @@ The first build compiles GPUI and takes a few minutes; later builds take seconds
 build doesn't share state with a Tern you have installed. `TERN_FRESH=1` starts without reopening the last windows.
 
 To build the app bundle: `./scripts/bundle.sh` (it lands in `target/app.noindex/Tern.app`; add `--install` to copy
-it to /Applications, `--zip` to also make the zip and checksum a release carries).
+it to /Applications, `--zip` and `--dmg` to also make the zip and the disk image a release carries, with their
+checksums, and `--universal` to build one app for Apple silicon and Intel Macs, as releases are).
 
 ## How the code is laid out
 
@@ -61,6 +62,8 @@ it to /Applications, `--zip` to also make the zip and checksum a release carries
 | `src/procinfo.rs`, `src/paths.rs`, `src/ui.rs` | Helpers |
 | `bin/tern` | The `tern <file>` shell command |
 | `scripts/` | `bundle.sh` builds Tern.app, `release.sh` publishes a version, `install.sh` installs the latest release |
+| `Casks/tern.rb` | The Homebrew cask: this repository is also its tap |
+| `packaging/chocolatey/` | The Chocolatey package for Windows, not published until Tern builds there |
 | `site/` | The website (one static page), published to GitHub Pages by `.github/workflows/pages.yml` |
 | `tests/` | End-to-end tests and benchmarks (Node scripts) |
 | `docs/history.md` | The decision log: what was built, why, and what was tried |
@@ -89,6 +92,11 @@ node tests/update.mjs                        # the updater against a release mad
 The end-to-end tests need Node 18 or later. Each starts its own Tern with a temporary data folder and drives it
 through the control socket, so they don't touch your workspaces. A window appears while they run. Set `TERN_SHOTS`
 to a folder to keep their screenshots, and `TERN_KEEP=1` to keep their temporary files.
+
+To check the Intel build on an Apple silicon Mac, build it with `cargo build --features test-support --target
+x86_64-apple-darwin` and pass `target/x86_64-apple-darwin/debug/tern` to a test: it runs under Rosetta. On macOS 27,
+Rosetta can't start Apple's `/usr/bin/git` (its command line tools are arm64 only), so for tests that use git put a
+`git` first in `PATH` that runs `exec arch -arm64 /usr/bin/git "$@"`.
 
 The control socket accepts test commands only when Tern was started with `TERN_TEST=1`: `state` (what's on screen),
 `type`, `key` (with `mods` such as `"cmd-shift"`), `mouse` (click, move, scroll, drag, file drop), `action`, `tab`,
@@ -146,14 +154,18 @@ scripts/release.sh 0.3.1
 ```
 
 It sets the version in `Cargo.toml`, commits, tags `v0.3.1` and pushes. The Release workflow
-(`.github/workflows/release.yml`) then runs the unit tests, builds Tern.app with `scripts/bundle.sh --zip` and
-publishes `Tern-macos.zip` and `Tern-macos.zip.sha256` as the release, with notes from the commits since the last one.
+(`.github/workflows/release.yml`) then runs the unit tests, builds one Tern.app for Apple silicon and Intel Macs
+with `scripts/bundle.sh --universal --zip --dmg` and publishes `Tern-macos.zip` (for the updater, the install script
+and Homebrew) and `Tern.dmg` (for the website's download button), each with its `.sha256`, as the release, with
+notes from the commits since the last one. The Homebrew cask always installs the latest release, so it needs no
+change.
 It refuses a tag that doesn't match `Cargo.toml`. A version only ever goes up: Tern offers a release only when its
 version is newer than its own.
 
 The app is signed ad hoc. Tern's updater and `scripts/install.sh` download with curl, which doesn't quarantine
-files, so macOS opens the app without asking; a zip downloaded in a browser needs right-click → **Open** once.
-Signing with a Developer ID and notarizing would remove that step.
+files, and the Homebrew cask clears the quarantine flag after installing, so macOS opens the app without asking.
+The disk image downloaded in a browser needs **Open Anyway** in System Settings → Privacy & Security once (on
+macOS 13 and 14, right-click → **Open**). Signing with a Developer ID and notarizing would remove that step.
 
 ## Windows and Linux
 
@@ -163,9 +175,14 @@ macOS-specific parts are:
 - `src/procinfo.rs`: reading a terminal's folder and running program (`proc_pidinfo`, `tcgetpgrp`). Linux can read
   `/proc`; Windows needs the shell to report its folder.
 - `src/control.rs`: a Unix socket for the `tern` command and tests (a named pipe on Windows).
+- `src/terminal/mod.rs`: the shell runs on a Unix pty, `$SHELL` with `-l`, and `PATH` is joined with `:`.
+- `src/update.rs`: the updater runs `curl`, `ditto`, `shasum`, `plutil` and `codesign`, and reopens the app with `open`.
+- `src/app.rs`: shortcuts are `cmd-…` (`secondary-…` would be ⌘ on macOS and Ctrl elsewhere).
 - `scripts/bundle.sh`: the `.app` bundle.
 
-If you want to work on a port, open an issue so we can plan it together.
+The Windows port is tracked in [issue #5](https://github.com/Nirmitee-tech/tern/issues/5), which lists these in
+more detail. Its Chocolatey package is ready in `packaging/chocolatey`; see its README for what it expects from a
+release. If you want to work on a port, comment there or open an issue so we can plan it together.
 
 ## Code of conduct
 
