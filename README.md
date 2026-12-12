@@ -74,9 +74,10 @@ their history. How both comparisons were measured, and how to run them yourself,
   with the selected project's terminals as tabs above the terminal. ⌘N adds a folder as a project, ⌘T adds a tab
   to the project you're in, in the same folder, ⌘1 … ⌘9 pick a project and ⌥⌘1 … ⌥⌘9 its tabs. Right-click a project (or its **⋯**) to
   rename or colour it, copy its folder's path, add a terminal to it, file it under a section, or close its terminals.
-- **Collapse the list** with the button at the left of the title bar, ⌃⌘S or **View → Sidebar**, and the terminals
-  take the whole width; the same again brings it back. Each workspace remembers it. ⌘1…⌘9 and ⌘P still switch
-  while it is collapsed.
+- **Collapse the list to squares** with the button at the left of the title bar, ⌃⌘S or **View → Sidebar**. Each
+  project (or, in the list layout, each group and each terminal in no group) becomes a square with its initials in
+  its colour, and the terminals take the room. Click a square to switch to it; the shown one is filled, and a
+  number says how many terminals a project has. The same keys expand it again. Each workspace remembers it.
 - **Drag to sort and group.** Drag projects up and down the list, and tabs along the tab bar. Sections are named
   headings that hold projects ("Move to section → New section…" in a project's menu): drop a project on a section to
   file it there, next to a project to put it in that project's section, and drag a section to move it with its
@@ -254,7 +255,7 @@ without warnings.
 | ⌘J | Focus the terminal |
 | ⌘K | Clear the terminal |
 | Tab, ↑ ↓, Escape | In the path suggestion list: type the highlighted entry, move, close |
-| ⌃⌘S | Collapse or expand the list on the left |
+| ⌃⌘S | Collapse the list on the left to project squares, or expand it |
 | ⌘B | Files |
 | ⇧⌘G | Git |
 | ⌘O | Open a folder as a new workspace |

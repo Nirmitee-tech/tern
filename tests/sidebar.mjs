@@ -1,6 +1,7 @@
-// Checks collapsing and expanding the list on the left through the control socket (TERN_TEST=1): ⌃⌘S hides it and
-// the terminal takes the room, shortcuts still switch terminals while it is hidden, it comes back the same way,
-// and a collapsed list stays collapsed after a restart.
+// Checks collapsing the list on the left to a strip of squares, through the control socket (TERN_TEST=1) with real
+// clicks: ⌃⌘S collapses it, each project gets a square (a terminal in no group, or a group, in the list layout; a
+// project with tabs on top), a click on a square shows that project, ⌘1…⌘9 follow the same order, the terminal takes
+// the room the list left, the same keys expand it again, and a collapsed list stays collapsed after a restart.
 // Build first: cargo build --features test-support   Usage: node tests/sidebar.mjs [binary]
 // Screenshots go to $TERN_SHOTS (default /tmp).
 import { spawn } from 'node:child_process';
@@ -17,10 +18,17 @@ fs.mkdirSync(shots, { recursive: true });
 const work = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'tern-sidebar-'));
 const ud = path.join(work, 'ud');
 const zdot = path.join(work, 'zdot');
-for (const d of [ud, zdot, path.join(work, 'a'), path.join(work, 'b')]) fs.mkdirSync(d, { recursive: true });
+for (const d of [ud, zdot, path.join(work, 'notes'), path.join(work, 'blog'), path.join(work, 'demo-api')]) fs.mkdirSync(d, { recursive: true });
 const layout = { panel: null, panelWidth: 280, railWidth: 220, editorFraction: 0.5 };
-const terms = [{ id: 't1', cwd: path.join(work, 'a') }, { id: 't2', cwd: path.join(work, 'b') }];
-fs.writeFileSync(path.join(ud, 'state.json'), JSON.stringify({ version: 1, openWindows: ['w'], workspaces: [{ id: 'w', name: 'sidebar', folder: work, terminals: terms, activeTerminalId: 't1', openFiles: [], layout }] }));
+// Two terminals in no group, then a coloured group of two.
+const terms = [
+  { id: 't1', cwd: path.join(work, 'notes') },
+  { id: 't2', cwd: path.join(work, 'blog') },
+  { id: 'g1a', cwd: path.join(work, 'demo-api'), group: 'g1' },
+  { id: 'g1b', cwd: path.join(work, 'demo-api'), group: 'g1' },
+];
+const groups = [{ id: 'g1', name: 'demo-api', color: 'green' }];
+fs.writeFileSync(path.join(ud, 'state.json'), JSON.stringify({ version: 1, openWindows: ['w'], workspaces: [{ id: 'w', name: 'sidebar', folder: work, terminals: terms, groups, activeTerminalId: 't1', openFiles: [], layout }] }));
 
 const failures = [];
 const check = (ok, what) => {
@@ -62,40 +70,60 @@ try {
   const active = (s) => s.terminals.find((t) => t.active)?.id;
   // Where the active terminal's text starts, from the left of the window.
   const left = (s) => s.terminals.find((t) => t.active)?.grid?.[0];
+  const squares = (s) => s.rail.map((r) => `${r.kind}:${r.name}`).join(' ');
+  const click = (r) => send({ cmd: 'mouse', kind: 'click', x: r.x + r.w / 2, y: r.y + r.h / 2 });
 
-  let s = await waitFor((s) => s.terminals.length === 2 && s.rail.length === 2);
-  check(!s.railHidden && s.rail.length === 2, `the list shows both terminals (${s.rail.length} rows)`);
-  await shot('sidebar-1-shown.png');
-  const before = left(s);
+  let s = await waitFor((s) => s.terminals.length === 4 && s.rail.length > 0);
+  const fullLeft = left(s);
+  check(!s.railCollapsed && fullLeft > 200, `the full list is shown (text starts at x=${Math.round(fullLeft)})`);
 
+  // Collapsed: a square per project, in the list's order.
   await key('s', 'ctrl-cmd');
-  s = await waitFor((s) => s.railHidden);
-  await shot('sidebar-2-hidden.png');
+  s = await waitFor((s) => s.railCollapsed && s.rail.length === 3);
+  await shot('sidebar-1-collapsed.png');
   s = await state();
-  check(s.railHidden && s.rail.length === 0, `⌃⌘S collapses the list (${s.rail.length} rows drawn)`);
-  s = await waitFor((s) => left(s) < 40, 4000);
-  check(before > 200 && left(s) < 40, `the terminal moves into the room the list left: its text starts at x=${Math.round(left(s))}, not ${Math.round(before)}`);
+  check(squares(s) === 'term:notes term:blog group:demo-api', `⌃⌘S collapses it to a square per project (${squares(s)})`);
+  check(s.rail.every((r) => r.w < 60), `the squares are in a narrow strip (${s.rail.map((r) => Math.round(r.w))})`);
+  s = await waitFor((s) => left(s) < 100, 4000);
+  check(left(s) < 100, `the terminal takes the room the list left (text starts at x=${Math.round(left(s))}, was ${Math.round(fullLeft)})`);
 
-  await key('2', 'cmd');
+  // A click on a square shows that project; on the group, the terminal it showed last.
+  await click(s.rail[1]);
   s = await waitFor((s) => active(s) === 't2');
-  check(active(s) === 't2', `⌘2 still switches with the list collapsed (${active(s)})`);
+  check(active(s) === 't2', `a click on a square shows it (${active(s)})`);
+  await click(s.rail[2]);
+  s = await waitFor((s) => s.terminals.find((t) => t.active)?.group === 'g1');
+  check(s.terminals.find((t) => t.active)?.group === 'g1', `a click on the group's square shows one of its terminals (${active(s)})`);
+  await shot('sidebar-2-group-shown.png');
+  await key('1', 'cmd');
+  s = await waitFor((s) => active(s) === 't1');
+  check(active(s) === 't1', `⌘1 picks the first square (${active(s)})`);
 
+  // With tabs on top, a square per project: the two terminals in no group are one project there.
+  await send({ cmd: 'settings', op: 'layout', value: 'tabs' });
+  s = await waitFor((s) => s.rail.length === 2);
+  check(s.rail.map((r) => r.kind).join(' ') === 'project project' && s.rail[1].name === 'demo-api', `with tabs on top, a square per project (${squares(s)})`);
+  await shot('sidebar-3-tabs.png');
+  await click(s.rail[1]);
+  s = await waitFor((s) => s.terminals.find((t) => t.active)?.group === 'g1');
+  check(s.terminals.find((t) => t.active)?.group === 'g1', 'a click on a project\'s square shows it');
+  await send({ cmd: 'settings', op: 'layout', value: 'list' });
+
+  // Expanded again, then collapsed and quit: it opens collapsed.
   await key('s', 'ctrl-cmd');
-  s = await waitFor((s) => !s.railHidden && s.rail.length === 2);
-  check(!s.railHidden && s.rail.length === 2, 'pressed again, it comes back');
-
-  // Collapsed, then quit: it opens collapsed.
+  s = await waitFor((s) => !s.railCollapsed && left(s) > 200);
+  check(!s.railCollapsed && left(s) > 200, 'pressed again, the full list comes back');
   await send({ cmd: 'action', name: 'toggle_sidebar' });
-  await waitFor((s) => s.railHidden);
+  await waitFor((s) => s.railCollapsed);
   await send({ cmd: 'quit' });
   close();
   await new Promise((r) => child.once('exit', r));
   const saved = JSON.parse(fs.readFileSync(path.join(ud, 'state.json'), 'utf8')).workspaces[0];
-  check(saved.layout.railHidden === true, 'the collapsed list is saved with the workspace');
+  check(saved.layout.railCollapsed === true, 'the collapsed list is saved with the workspace');
   child = launch();
   ({ send, close } = await connect());
-  s = await waitFor((s) => s.terminals.length === 2);
-  check(s.railHidden === true, 'and opens collapsed after a restart');
+  s = await waitFor((s) => s.terminals.length === 4 && s.rail.length === 3);
+  check(s.railCollapsed === true && s.rail.length === 3, 'and opens collapsed after a restart');
   await send({ cmd: 'quit' });
   close();
 } catch (e) {
