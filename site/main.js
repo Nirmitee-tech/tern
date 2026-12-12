@@ -90,27 +90,28 @@ if (flow) {
   steps.forEach((s) => io.observe(s));
 }
 
-// Copy the install line.
+// Copy an install command: every element data-copy matches, one per line (Homebrew's is two).
 for (const btn of document.querySelectorAll('[data-copy]')) {
-  const source = document.querySelector(btn.dataset.copy);
+  const sources = [...document.querySelectorAll(btn.dataset.copy)];
   const label = btn.querySelector('.copy__label');
   const status = btn.closest('.term')?.querySelector('[data-copy-status]');
   let timer = 0;
   btn.addEventListener('click', async () => {
     try {
-      await navigator.clipboard.writeText(source.textContent.trim());
+      await navigator.clipboard.writeText(sources.map((s) => s.textContent.trim()).join('\n'));
       btn.classList.add('is-copied');
       label.textContent = 'Copied';
-      if (status) status.textContent = 'Copied the install line.';
+      if (status) status.textContent = 'Copied the install command.';
     } catch {
-      // No clipboard access (an http page, or permission refused): select the line so ⌘C copies it.
+      // No clipboard access (an http page, or permission refused): select the command so ⌘C copies it.
       const range = document.createRange();
-      range.selectNodeContents(source);
+      range.setStartBefore(sources[0]);
+      range.setEndAfter(sources.at(-1));
       const sel = getSelection();
       sel.removeAllRanges();
       sel.addRange(range);
       label.textContent = 'Press ⌘C';
-      if (status) status.textContent = 'The install line is selected. Press Command C to copy it.';
+      if (status) status.textContent = 'The install command is selected. Press Command C to copy it.';
     }
     clearTimeout(timer);
     timer = setTimeout(() => {

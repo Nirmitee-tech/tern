@@ -247,6 +247,10 @@ Scope rule: few features. A new feature has to serve one of the four above.
 | Settings is a page in place of the terminals, with its sections listed on the left, not a menu | Asked for. Built from Tern's colour tokens rather than gpui-component's Settings component, so it looks like the rest of the app. The View menu keeps its theme and layout items. |
 | Release build: thin LTO, stripped, abort on panic | Smaller, faster binary. |
 | Keep macOS-only code in `procinfo.rs`, `control.rs` (Unix socket) and `scripts/bundle.sh` | Keeps the Windows port contained. |
+| Releases are one universal app for Apple silicon and Intel Macs, not one download per kind of Mac | Asked for (issue #1, 2026-12-12), which reverses the Apple-silicon-only release above. One app means one disk image behind the website's button (a browser can't reliably tell an Intel Mac from an Apple silicon one), one zip for the updater, the install script and Homebrew, and no change to the updater, which already looks for `Tern-macos.zip`. The zip grew from 8.6 MB to 17 MB; memory doesn't change, since a Mac loads only its own half. Nothing in Tern's code needed changing for Intel. Checked under Rosetta on an Apple silicon Mac: the end-to-end tests pass, except where Tern runs `/usr/bin/git`, which can't start under Rosetta on macOS 27 because the command line tools there hold only arm64 (`libxcrun`); with an arm64 git first in `PATH`, the git tests pass too. A real Intel Mac runs macOS 26 or earlier, with Intel tools. |
+| Three ways to install on a Mac: Homebrew, a disk image and the install script | Asked for (issue #2: the website's **Install Tern** button only scrolled to the install line). The website's main button now downloads `Tern.dmg`, and **Other ways to install** scrolls. The cask lives in this repository (`Casks/tern.rb`), so there is no tap repository to keep: installing takes `brew tap` with this repository's URL, then the cask's full name, since Homebrew's own `tern` is an unrelated formula. The cask installs the latest release (`version :latest`) and says Tern updates itself (`auto_updates`), so it needs no change per release. Homebrew quarantines what it downloads, and a quarantined app signed ad hoc won't open, so the cask clears the flag after installing, which matches the install script's curl. Checked with Homebrew 7.0: `brew style` passes, installing the cask trusts it without a separate `brew trust`, and without the step the installed app is quarantined. |
+| The disk image is made blank, filled while mounted, then compressed | `hdiutil create -srcfolder` failed with "Resource busy" on every try on macOS 27; the three steps work there and on older macOS. |
+| Windows: the Chocolatey package is written but not published | Asked for, with Windows marked "coming soon" on the website and in the README: Tern doesn't build for Windows yet (issue #5), so there is nothing to install. `packaging/chocolatey` expects a release file `Tern-windows-x64.zip` with `Tern.exe` in it. |
 
 Measure memory and CPU (`node tests/measure.mjs`) before and after changes: several obvious choices measured worse.
 
@@ -295,4 +299,6 @@ Measure memory and CPU (`node tests/measure.mjs`) before and after changes: seve
 
 ## Still open
 
-- Windows: reading a terminal's folder needs the shell to report it there, and the app needs a Windows package.
+- Windows (issue #5): reading a terminal's folder needs the shell to report it there, and the release needs a
+  Windows build for the Chocolatey package in `packaging/chocolatey` to install.
+- Notarization with an Apple Developer ID, so the disk image opens without **Open Anyway**.

@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Tern's Chocolatey package. Not published yet: it waits for a Windows build (issue #5). See README.md. -->
+<package xmlns="http://schemas.microsoft.com/packaging/2015/06/nuspec.xsd">
+  <metadata>
+    <id>tern</id>
+    <version>0.0.0</version>
+    <title>Tern</title>
+    <authors>Nirmitee</authors>
+    <owners>Nirmitee</owners>
+    <projectUrl>https://nirmitee-tech.github.io/tern/</projectUrl>
+    <projectSourceUrl>https://github.com/Nirmitee-tech/tern</projectSourceUrl>
+    <packageSourceUrl>https://github.com/Nirmitee-tech/tern/tree/main/packaging/chocolatey</packageSourceUrl>
+    <bugTrackerUrl>https://github.com/Nirmitee-tech/tern/issues</bugTrackerUrl>
+    <docsUrl>https://github.com/Nirmitee-tech/tern#readme</docsUrl>
+    <licenseUrl>https://github.com/Nirmitee-tech/tern/blob/main/LICENSE</licenseUrl>
+    <requireLicenseAcceptance>false</requireLicenseAcceptance>
+    <iconUrl>https://nirmitee-tech.github.io/tern/img/icon-180.png</iconUrl>
+    <tags>terminal ai claude-code codex git developer-tools foss</tags>
+    <summary>A lightweight terminal for AI coding agents, with files, search, an editor and git beside it.</summary>
+    <description>Run Claude Code, Codex or aider in a terminal for each project, with the parts of an IDE you still use beside it: files, search, an editor, git changes, history and branches. One native app drawn on the GPU, with no bundled browser.</description>
+    <releaseNotes>https://github.com/Nirmitee-tech/tern/releases</releaseNotes>
+  </metadata>
+  <files>
+    <file src="tools\**" target="tools" />
+  </files>
+</package>
