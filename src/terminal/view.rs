@@ -658,11 +658,18 @@ impl TerminalView {
     }
 
     fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) else { return };
+        let Some(item) = cx.read_from_clipboard() else { return };
         let Some(session) = &self.session else { return };
-        let bracketed = session.term.lock().mode().contains(TermMode::BRACKETED_PASTE);
+        let bytes = match item.text() {
+            Some(text) => keys::paste_bytes(&text, session.term.lock().mode().contains(TermMode::BRACKETED_PASTE)),
+            // An image (a screenshot) has no text to type. Claude Code, Codex and other agents take an
+            // image from the clipboard on Ctrl+V, so ⌘V sends that to a program; at the shell's prompt
+            // Ctrl+V would only wait for a key to insert literally, so it sends nothing there.
+            None if item.entries().iter().any(|e| matches!(e, ClipboardEntry::Image(_))) && session.foreground().is_some() => keys::IMAGE_PASTE.to_vec(),
+            None => return,
+        };
         session.term.lock().scroll_display(Scroll::Bottom);
-        self.write(keys::paste_bytes(&text, bracketed));
+        self.write(bytes);
     }
 
     /// Files dropped from the file browser or Finder: their paths are typed at the prompt (as a paste, so

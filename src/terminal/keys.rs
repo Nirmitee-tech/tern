@@ -111,6 +111,9 @@ pub fn to_bytes(key: &str, text: Option<&str>, m: Mods, app_cursor: bool) -> Opt
     Some(text.as_bytes().to_vec())
 }
 
+/// Ctrl+V: the key terminal agents (Claude Code, Codex) read an image from the clipboard on.
+pub const IMAGE_PASTE: &[u8] = b"\x16";
+
 /// Wrap pasted text as the program asked (bracketed paste), or turn line breaks into returns.
 pub fn paste_bytes(text: &str, bracketed: bool) -> Vec<u8> {
     if bracketed {
