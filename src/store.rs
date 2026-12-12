@@ -75,11 +75,13 @@ pub struct Layout {
     pub editor_fraction: f32,
     /// The Git panel shows changed files as a folder tree rather than a list.
     pub git_tree: bool,
+    /// The list on the left (terminals, or projects) is collapsed, leaving the window to the terminals.
+    pub rail_hidden: bool,
 }
 
 impl Default for Layout {
     fn default() -> Self {
-        Layout { panel: None, panel_width: 280., rail_width: 220., editor_fraction: 0.5, git_tree: false }
+        Layout { panel: None, panel_width: 280., rail_width: 220., editor_fraction: 0.5, git_tree: false, rail_hidden: false }
     }
 }
 

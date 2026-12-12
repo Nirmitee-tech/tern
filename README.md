@@ -72,8 +72,11 @@ their history. How both comparisons were measured, and how to run them yourself,
 - **A list, or projects and tabs.** By default every terminal is in the list on the left. Choose **Tabs on top**
   (**Settings → Terminal list**, or **View → Show terminals as**) and the list shows your projects instead,
   with the selected project's terminals as tabs above the terminal. ⌘N adds a folder as a project, ⌘T adds a tab
-  to the project you're in, in the same folder, and ⌘1 … ⌘9 pick its tabs. Right-click a project (or its **⋯**) to
+  to the project you're in, in the same folder, ⌘1 … ⌘9 pick a project and ⌥⌘1 … ⌥⌘9 its tabs. Right-click a project (or its **⋯**) to
   rename or colour it, copy its folder's path, add a terminal to it, file it under a section, or close its terminals.
+- **Collapse the list** with the button at the left of the title bar, ⌃⌘S or **View → Sidebar**, and the terminals
+  take the whole width; the same again brings it back. Each workspace remembers it. ⌘1…⌘9 and ⌘P still switch
+  while it is collapsed.
 - **Drag to sort and group.** Drag projects up and down the list, and tabs along the tab bar. Sections are named
   headings that hold projects ("Move to section → New section…" in a project's menu): drop a project on a section to
   file it there, next to a project to put it in that project's section, and drag a section to move it with its
@@ -251,6 +254,7 @@ without warnings.
 | ⌘J | Focus the terminal |
 | ⌘K | Clear the terminal |
 | Tab, ↑ ↓, Escape | In the path suggestion list: type the highlighted entry, move, close |
+| ⌃⌘S | Collapse or expand the list on the left |
 | ⌘B | Files |
 | ⇧⌘G | Git |
 | ⌘O | Open a folder as a new workspace |

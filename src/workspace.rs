@@ -280,7 +280,8 @@ impl WorkspaceView {
     /// Terminal size before the first layout: the window size divided by a typical cell.
     fn size_hint(&self, window: &Window) -> (u16, u16) {
         let vp = window.viewport_size();
-        let w = f32::from(vp.width) - self.ws.layout.rail_width - 40.;
+        let rail = if self.ws.layout.rail_hidden { 0. } else { self.ws.layout.rail_width };
+        let w = f32::from(vp.width) - rail - 40.;
         let h = f32::from(vp.height) - 60.;
         (((w / 8.).max(20.)) as u16, ((h / 17.).max(5.)) as u16)
     }
@@ -1135,6 +1136,22 @@ impl WorkspaceView {
         found.get(n).copied()
     }
 
+    /// Collapse or expand the list on the left. Saved with the workspace.
+    fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let hidden = !self.ws.layout.rail_hidden;
+        self.ws.layout.rail_hidden = hidden;
+        if hidden {
+            // What was being renamed or dragged in the list goes with it; the keyboard goes to the terminal.
+            self.rail_rows.clear();
+            self.rail_drop = None;
+            if let Some(t) = self.active.and_then(|i| self.terminals.get(i)) {
+                window.focus(&t.focus_handle(cx), cx);
+            }
+        }
+        self.save(cx);
+        cx.notify();
+    }
+
     fn select_project_nth(&mut self, n: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.leave_settings(cx);
         if let Some(ix) = self.nth_project(n, cx) {
@@ -1711,6 +1728,7 @@ impl WorkspaceView {
             "accent": format!("#{:06x}", theme::hex(theme::AMBER)),
             "settingsPage": if self.settings_open { self.settings_page.as_ref().map(|p| p.read(cx).section().key()) } else { None },
             "palette": self.palette.as_ref().map(|p| p.view.read(cx).test_state(cx)),
+            "railHidden": self.ws.layout.rail_hidden,
             "notice": self.notice.as_ref().map(|n| serde_json::json!({"text": n.text, "error": n.error})),
         })
     }
@@ -1931,6 +1949,7 @@ impl WorkspaceView {
                     }
                     "focus_terminal" => self.focus_terminal(&FocusTerminal, window, cx),
                     "format_document" => self.format_document(window, cx),
+                    "toggle_sidebar" => self.toggle_sidebar(window, cx),
                     _ => match (name.strip_prefix("select_terminal:"), name.strip_prefix("select_nth:")) {
                         (Some(n), _) if n.parse::<usize>().is_ok() => self.activate(n.parse().unwrap_or(0), window, cx),
                         (_, Some(n)) if n.parse::<usize>().is_ok() => self.select_nth(n.parse().unwrap_or(0), window, cx),
@@ -2108,6 +2127,23 @@ impl WorkspaceView {
 
     // ---------- drawing ----------
 
+    /// The title bar's button that collapses and expands the list on the left. The update card is at
+    /// the bottom of the list, so while it is collapsed a dot here says an update is waiting.
+    fn sidebar_button(&self, cx: &mut Context<Self>) -> AnyElement {
+        let hidden = self.ws.layout.rail_hidden;
+        let update = hidden && crate::update::needs_attention(cx);
+        let tip = match (hidden, update) {
+            (true, true) => "Show sidebar (⌃⌘S): an update is waiting",
+            (true, false) => "Show sidebar (⌃⌘S)",
+            _ => "Hide sidebar (⌃⌘S)",
+        };
+        ui::icon_button("sidebar-btn", "icons/panel-left.svg", tip)
+            .relative()
+            .when(update, |d| d.child(div().absolute().top(px(4.)).right(px(4.)).size(px(6.)).rounded_full().bg(c(theme::AMBER))))
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_sidebar(window, cx)))
+            .into_any_element()
+    }
+
     fn render_titlebar(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let panel = self.pane.panel;
         let name: AnyElement = match &self.rename {
@@ -2139,7 +2175,7 @@ impl WorkspaceView {
             .bg(c(theme::RAIL))
             .border_b_1()
             .border_color(c(theme::LINE))
-            .child(div().flex().items_center().min_w_0().pl(px(4.)).child(name))
+            .child(div().flex().items_center().gap(px(2.)).min_w_0().pl(px(4.)).child(self.sidebar_button(cx)).child(name))
             .child(
                 div()
                     .flex()
@@ -2870,7 +2906,8 @@ impl Render for WorkspaceView {
         let editor = self.pane.editor.clone();
         let has_editor = !editor.read(cx).is_empty();
         let titlebar = self.render_titlebar(cx);
-        let rail = self.render_rail(cx);
+        // A collapsed list isn't drawn at all, so it costs nothing while hidden.
+        let rail = (!self.ws.layout.rail_hidden).then(|| self.render_rail(cx));
         let notice = self.render_notice(cx);
         let palette = self.palette.as_ref().map(|p| {
             div()
@@ -2915,6 +2952,7 @@ impl Render for WorkspaceView {
             .on_action(cx.listener(|this, _: &CommandPalette, window, cx| this.open_palette(PaletteMode::Commands, window, cx)))
             .on_action(cx.listener(|this, _: &QuickOpen, window, cx| this.open_palette(PaletteMode::Open, window, cx)))
             .on_action(cx.listener(|this, _: &FormatDocument, window, cx| this.format_document(window, cx)))
+            .on_action(cx.listener(|this, _: &ToggleSidebar, window, cx| this.toggle_sidebar(window, cx)))
             .on_action(cx.listener(|this, _: &ClearTerminal, _, cx| {
                 if let Some(t) = this.active.and_then(|i| this.terminals.get(i)).cloned() {
                     t.update(cx, |t, cx| t.clear(cx));
@@ -2952,10 +2990,12 @@ impl Render for WorkspaceView {
                         .flex()
                         .flex_1()
                         .min_h_0()
-                        .child(rail)
-                        .child(
-                            ui::splitter("split-rail").on_mouse_down(MouseButton::Left, cx.listener(|this, e, window, _| this.start_drag("rail", e, window))),
-                        )
+                        .when_some(rail, |d, rail| {
+                            d.child(rail).child(
+                                ui::splitter("split-rail")
+                                    .on_mouse_down(MouseButton::Left, cx.listener(|this, e, window, _| this.start_drag("rail", e, window))),
+                            )
+                        })
                         .when(panel.is_some(), |d| {
                             d.child(div().w(px(layout.panel_width)).h_full().flex_none().bg(c(theme::RAIL)).child(match panel {
                                 Some(Panel::Git) => self.pane.git.clone().into_any_element(),
