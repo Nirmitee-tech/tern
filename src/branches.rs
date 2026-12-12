@@ -14,6 +14,9 @@ use crate::git::{self, Branch};
 use crate::theme::{self, c};
 use crate::ui;
 
+/// The most characters of a branch name the title bar's button shows.
+const BUTTON_CHARS: usize = 36;
+
 pub enum BranchEvent {
     /// Tern switched branches; files, git status and terminals' branch labels need reading again.
     Switched,
@@ -199,6 +202,11 @@ impl BranchPicker {
 impl Render for BranchPicker {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(label) = self.label.clone() else { return div().into_any_element() };
+        // A long name is cut so the title bar's other buttons keep their place; the tooltip has it whole.
+        let (shown, tip) = match label.char_indices().nth(BUTTON_CHARS) {
+            Some((end, _)) => (format!("{}…", &label[..end]), format!("Switch branch (on {label})")),
+            None => (label.clone(), "Switch branch".to_string()),
+        };
         let me = cx.entity();
         let me2 = me.clone();
         Popover::new("branch-popover")
@@ -206,13 +214,7 @@ impl Render for BranchPicker {
             .open(self.open)
             .on_open_change(move |open, window, cx| me.update(cx, |this, cx| this.set_open(*open, window, cx)))
             .trigger(
-                Button::new("branch-btn")
-                    .ghost()
-                    .compact()
-                    .icon(Icon::default().path("icons/git-branch.svg"))
-                    .label(label)
-                    .dropdown_caret(true)
-                    .tooltip("Switch branch"),
+                Button::new("branch-btn").ghost().compact().icon(Icon::default().path("icons/git-branch.svg")).label(shown).dropdown_caret(true).tooltip(tip),
             )
             .content(move |_, _, cx| {
                 let this = me2.read(cx);
