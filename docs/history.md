@@ -170,7 +170,9 @@ Scope rule: few features. A new feature has to serve one of the four above.
     Pro (release build, six runs): startup 0.5–1.1 s, idle 83–85 MB and 0–0.3% CPU, every project's files, diff and
     Git panel open 116 MB, four hidden projects printing 0.5–0.6%, a 300,000-line burst 0.5–1.1 s of CPU, settled
     94–131 MB. Memory is the median of one reading a second: single readings jumped by up to 100 MB for a second or
-    two (once while settled, at 1.5% CPU), which would fail a check at random.
+    two (once while settled, at 1.5% CPU), which would fail a check at random. The first run on CircleCI's virtual
+    M4 Pro (macOS 26.6.2) took 3 min 54 s, 1 min 56 s of it building from nothing: startup 0.95 s, idle 54 MB and
+    0.2% CPU, every project open 69 MB, four hidden projects printing 0.7%, the burst 0.44 s, settled 86 MB.
     Also asked for: no AI attribution in commits (36 of the 40 commits on `main` then ended with `Co-Authored-By:
     Claude`). `.claude/settings.json` turns Claude Code's off; `.githooks/commit-msg` removes any AI tool's
     trailer or "Generated with" line from every commit; `scripts/check-commits.mjs` refuses them in a pull request's

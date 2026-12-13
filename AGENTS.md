@@ -64,7 +64,7 @@ Build and run a development copy without touching your own Tern: `TERN_USER_DATA
 | --- | --- | --- |
 | PR rules / Issue, branch and commits | GitHub Actions | the branch isn't `<type>/<issue>-…`, the issue is missing or closed, the description doesn't close it, or a commit or the description carries AI attribution |
 | CI / check | GitHub Actions | `cargo fmt --check`, `cargo test` or the release build fails |
-| CircleCI: five-projects | CircleCI (an M4 Pro Mac) | memory or CPU with five projects open goes over `tests/bench-budget.json` |
+| ci/circleci: five-projects | CircleCI (an M4 Pro Mac) | memory or CPU with five projects open goes over `tests/bench-budget.json` |
 
 A pull request's branch can't be renamed. If the name is wrong, rename the branch (`git branch -m <new-name>`), push
 it and open a new pull request.

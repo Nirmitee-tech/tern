@@ -32,7 +32,7 @@ What runs on every pull request:
 | --- | --- | --- |
 | PR rules / Issue, branch and commits | GitHub Actions (`.github/workflows/pr-rules.yml`) | the branch isn't `<type>/<issue>-…`, the issue is missing or closed, the description doesn't close it, or a commit or the description carries AI attribution |
 | CI / check | GitHub Actions (`.github/workflows/ci.yml`) | `cargo fmt --check`, `cargo test` or the release build fails |
-| CircleCI: five-projects | CircleCI (`.circleci/config.yml`), an M4 Pro Mac | memory or CPU with five projects open goes over `tests/bench-budget.json` (see [Keep it small and fast](#keep-it-small-and-fast)) |
+| ci/circleci: five-projects | CircleCI (`.circleci/config.yml`), an M4 Pro Mac | memory or CPU with five projects open goes over `tests/bench-budget.json` (see [Keep it small and fast](#keep-it-small-and-fast)) |
 
 A pull request's branch can't be renamed: if the name is wrong, rename the branch (`git branch -m <new-name>`), push
 it and open a new pull request.
