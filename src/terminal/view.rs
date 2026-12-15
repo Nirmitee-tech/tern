@@ -86,7 +86,7 @@ pub struct TerminalView {
     pub state: TerminalState,
     session: Option<Session>,
     pub info: TermInfo,
-    /// What the program says it is doing. It goes when the program does.
+    /// What the program says it is doing, or how what it did ended.
     pub status: Status,
     /// The project folder (`state.project`, or the folder the shell started in while that is
     /// missing) and its repository's top folder once looked up.
@@ -289,6 +289,14 @@ impl TerminalView {
         }
     }
 
+    /// A program that has ended no longer works or waits, though it may not have said so (it was
+    /// killed). That it finished or failed stays for the user to find, as the protocol asks.
+    fn program_ended(&mut self, cx: &mut Context<Self>) {
+        if !self.status.is_over() {
+            self.set_status(Status::Idle, cx);
+        }
+    }
+
     /// The suggestion list's entries and the highlighted one (for tests).
     pub fn suggestions(&self) -> (Vec<String>, Option<usize>) {
         match &self.suggest {
@@ -391,8 +399,7 @@ impl TerminalView {
         let process = session.foreground();
         if process != self.info.process && (process.is_some() || quiet) {
             if self.info.process.is_some() {
-                // The program that said what it was doing has ended, perhaps without taking it back.
-                self.set_status(Status::Idle, cx);
+                self.program_ended(cx);
             }
             self.info.process = process.clone();
             cx.emit(TerminalEvent::Info);
@@ -406,8 +413,8 @@ impl TerminalView {
         // The shell is at its prompt and output has paused. Reading its folder is a system call,
         // so do it every time; git is asked only when the folder changed or a command finished.
         let cwd = self.session.as_ref().and_then(Session::cwd).unwrap_or_else(|| self.info.cwd.clone());
-        // Also for a program too short-lived to be seen above, such as `cat` of a recorded report.
-        self.set_status(Status::Idle, cx);
+        // Also one too short-lived to be seen above, such as `cat` of a recorded report.
+        self.program_ended(cx);
         let moved = cwd != self.info.cwd;
         let after_command = self.command_pending && self.last_output > self.enter_at;
         let confirm = self.recheck && self.last_output > self.last_full_check;

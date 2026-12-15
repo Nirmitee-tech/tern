@@ -167,6 +167,8 @@ try {
   await show('web');
   await a3.says(WAITING);
   await is(() => dots('api'), '1 Waiting', 'waiting in a hidden project');
+  // Tern looks at what runs once output pauses, and has to have seen it to tell that something else does.
+  await until(async () => term(await state(), 'a1').process === 'node');
   process.kill(a3.pid, 'SIGKILL');
   await is(() => dots('api'), '', 'kill -9 clears it when another program follows');
   check((await until(async () => term(await state(), 'a1').process === 'sleep')) !== null, 'which is running');
@@ -181,12 +183,35 @@ try {
   a2.quit();
   await is(() => dots('api'), '', 'and need not');
 
+  // One that says it is done and ends leaves that to be found; one killed while it works leaves nothing.
+  await show('api', 2);
+  const a4 = await agent();
+  await show('web');
+  await a4.says(WORKING);
+  await a4.says(DONE);
+  await is(() => dots('api'), '1 Done', 'done in a hidden project');
+  a4.quit();
+  await until(async () => term(await state(), 'a2').process === null);
+  await sleep(1000);
+  check(term(await state(), 'a2').process === null && await dots('api') === '1 Done', 'and still there once it has ended and the shell is back');
+  await show('api', 2);
+  await is(() => dots('api'), '', 'until its terminal is shown');
+  const a5 = await agent();
+  await show('web');
+  await a5.says(DONE);
+  await a5.says(WORKING);
+  await is(() => dots('api'), '1 Working', 'working in a hidden project');
+  process.kill(a5.pid, 'SIGKILL');
+  await is(() => dots('api'), '', 'kill -9 leaves nothing');
+
   // Closing the terminal.
   await show('docs', 2);
   const d2 = await agent();
   await d2.says(WORKING);
   await is(() => dots('docs'), '1 Working', 'working in a terminal of docs');
+  await until(async () => term(await state(), 'd2').process === 'node');
   await send({ cmd: 'key', key: 'w', mods: 'cmd' });
+  await until(async () => (await send({ cmd: 'prompt', answer: 'Close terminal' })).ok);
   await is(() => dots('docs'), '', 'closing the terminal clears it');
   check((await state()).terminals.length === 5, 'the terminal is gone');
   check((await until(() => { try { process.kill(d2.pid, 0); return false; } catch { return true; } })) === true, 'and its program was hung up');
