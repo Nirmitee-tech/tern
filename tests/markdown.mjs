@@ -2,7 +2,8 @@
 // palette offers it for Markdown files only; it follows unsaved edits and changes on disk, keeps its place, and going
 // back to the source keeps the edits; a relative link opens its file, a heading link scrolls, a web link is the
 // browser's (noted, not opened, in tests) and a javascript: link does nothing; no picture is fetched from a server
-// (one here counts requests); a document the parser panics on is refused, with Tern still running.
+// (one here counts requests); a document the parser panics on is refused, with Tern still running; and a preview
+// moved to another project's editor keeps its links.
 // Build first: cargo build --features test-support   Usage: node tests/markdown.mjs [binary]
 // Uses your clipboard (its text is put back). Screenshots go to $TERN_SHOTS (default /tmp).
 import { execFileSync, spawn } from 'node:child_process';
@@ -263,6 +264,28 @@ try {
   await key('w', 'cmd');
   s = await waitFor((s) => !s.tabs.includes('links.md'));
   check(!s.tabs.includes('links.md') && s.terminals.length === 1, `also after a click on text since scrolled away (${s.tabs})`);
+  // A second project, emptied into the first: its preview moves to the first one's editor, and its links open there.
+  const other = path.join(work, 'other');
+  fs.mkdirSync(other);
+  fs.writeFileSync(path.join(other, 'moved.md'), '[To the next](next.md)\n\nMore.\n');
+  fs.writeFileSync(path.join(other, 'next.md'), '# Next\n');
+  await send({ cmd: 'project', op: 'new', path: other });
+  s = await waitFor((s) => s.terminals.length === 2 && s.terminals[1].active);
+  if (s.renaming) await key('enter');
+  await open(path.join(other, 'moved.md'));
+  await palette(true);
+  await drawn((r) => r.text.includes('To the next'));
+  await send({ cmd: 'action', name: 'select_terminal:0' });
+  s = await waitFor((s) => s.terminals[0].active && !s.tabs.includes('moved.md'));
+  check(s.panes === 2 && !s.tabs.includes('moved.md'), `each project has its own files (${s.tabs}; ${s.panes} panes)`);
+  await send({ cmd: 'tab', op: 'move', index: 1, value: null });
+  s = await waitFor((s) => s.panes === 1 && s.tabs.includes('moved.md'));
+  await open(path.join(other, 'moved.md'));
+  s = await drawn((r) => r.text.includes('To the next'));
+  check(s.panes === 1 && s.rendered?.text.includes('To the next'), `the preview moves with its tab (${s.tabs}; ${s.panes} pane)`);
+  await clickBlock(0);
+  s = await waitFor((s) => s.tabs.includes('next.md'));
+  check(s.tabs.includes('next.md') && s.activeText === '# Next\n', `and its link opens a file in the editor it moved to (${s.tabs})`);
   check(requests.length === 0, `still nothing asked for from the server (${requests})`);
 
   await send({ cmd: 'quit' });
