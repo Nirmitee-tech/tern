@@ -36,7 +36,8 @@ enum Body {
         is_new: bool,
         _sub: Subscription,
     },
-    Image,
+    /// The picture goes from memory with its tab: GPUI's own cache keeps every image ever shown.
+    Image(Entity<RetainAllImageCache>),
     Message(String),
     /// Changes to a file (`base` says which), or (`commit`: short hash and subject) made by a
     /// commit. `patch` is the diff on display, to tell when it changes.
@@ -303,7 +304,7 @@ impl EditorArea {
                 let body = match load(&path) {
                     Loaded::Text(text) => self.text_body(&path, text, false, wraps(&path), window, cx),
                     Loaded::Missing => self.text_body(&path, String::new(), true, wraps(&path), window, cx),
-                    Loaded::Image => Body::Image,
+                    Loaded::Image => Body::Image(RetainAllImageCache::new(cx)),
                     Loaded::Message(m) => Body::Message(m),
                 };
                 let tab = Tab { mtime: mtime(&path), path, untitled: false, preview, body, notice: None, dismissed: None, error: None };
@@ -893,13 +894,13 @@ impl EditorArea {
                 div().size_full().flex().items_center().justify_center().text_color(c(theme::MUTED)).child("No changes left to show here.").into_any_element()
             }
             Body::Diff { state, .. } => Diff::new(state).into_any_element(),
-            Body::Image => div()
+            Body::Image(cache) => div()
                 .size_full()
                 .flex()
                 .items_center()
                 .justify_center()
                 .p(px(24.))
-                .child(img(tab.path.clone()).max_w_full().max_h_full().object_fit(ObjectFit::Contain))
+                .child(img(tab.path.clone()).image_cache(cache).max_w_full().max_h_full().object_fit(ObjectFit::Contain))
                 .into_any_element(),
             Body::Message(msg) => {
                 let path = tab.path.clone();
