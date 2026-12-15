@@ -2132,6 +2132,11 @@ impl WorkspaceView {
                 // The file browser: "search" (text), "new_file" / "new_folder" (dir, default where the
                 // header's buttons create), "name" (text), "terminal" (dir, as a folder's "Open a
                 // terminal here").
+                // "reveal" (path) shows a file or folder in the tree, opening the panel.
+                if req["op"] == "reveal" {
+                    let shown = self.reveal_in_files(std::path::Path::new(req["path"].as_str().unwrap_or("")), window, cx);
+                    return serde_json::json!({"ok": shown});
+                }
                 let text = req["text"].as_str().unwrap_or("").to_string();
                 let dir = req["dir"].as_str().map(PathBuf::from);
                 let op = req["op"].as_str().unwrap_or("").to_string();
@@ -2208,6 +2213,22 @@ impl WorkspaceView {
         }
         self.save(cx);
         cx.notify();
+    }
+
+    /// Show `path` in the file browser, opening its panel. False when it is outside the folders the
+    /// browser shows: there is no row for it, so nothing changes.
+    fn reveal_in_files(&mut self, path: &std::path::Path, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.pane.explorer.update(cx, |ex, cx| ex.reveal(path, window, cx)) {
+            return false;
+        }
+        self.leave_settings(cx);
+        if self.pane.panel != Some(Panel::Files) {
+            self.pane.panel = Some(Panel::Files);
+            self.pane.git.update(cx, |g, cx| g.set_visible(false, cx));
+            self.save(cx);
+        }
+        cx.notify();
+        true
     }
 
     fn focus_terminal(&mut self, _: &FocusTerminal, window: &mut Window, cx: &mut Context<Self>) {
