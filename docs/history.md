@@ -433,6 +433,11 @@ Measure memory and CPU (`node tests/measure.mjs`) before and after changes: seve
   it never showed; in tests, questions are now drawn in the window and answered through the socket
   (`tests/update.mjs`).
 
+- Closing a file with unsaved changes could close a diff of the same file instead and leave the file open, when the
+  diff's tab came first: the answer to "Save changes?" looked the tab up by its path, which both have. For the same
+  reason **Replace**, when another program had changed the file, wrote nothing. Both now look it up by the tab's key
+  (`tests/filetabs.mjs`).
+
 ## Left out on purpose
 
 - Search across the editor tabs on the right: declined.

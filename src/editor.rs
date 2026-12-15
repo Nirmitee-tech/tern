@@ -532,11 +532,12 @@ impl EditorArea {
                 &["Save", "Don't save", "Cancel"],
                 cx,
             );
-            let path = tab.path.clone();
+            // Not by its path: a diff of the same file has that too.
+            let key = tab.key();
             cx.spawn_in(window, async move |this, cx| {
                 let Ok(choice) = answer.await else { return };
                 let _ = this.update_in(cx, |this, window, cx| {
-                    let Some(ix) = this.tabs.iter().position(|t| t.path == path) else { return };
+                    let Some(ix) = this.tabs.iter().position(|t| t.key() == key) else { return };
                     match choice {
                         0 if this.tabs[ix].untitled => this.save_as(ix, true, window, cx),
                         0 => {
@@ -598,11 +599,11 @@ impl EditorArea {
                 (format!("{name} changed on disk."), "Another program changed this file after you opened it. Replace it with your version?")
             };
             let answer = window.prompt(PromptLevel::Warning, &message, Some(detail), &["Replace", "Cancel"], cx);
-            let path = tab.path.clone();
+            let key = tab.key();
             cx.spawn_in(window, async move |this, cx| {
                 if answer.await == Ok(0) {
                     let _ = this.update_in(cx, |this, window, cx| {
-                        if let Some(ix) = this.tabs.iter().position(|t| t.path == path) {
+                        if let Some(ix) = this.tabs.iter().position(|t| t.key() == key) {
                             this.save(ix, true, window, cx);
                         }
                     });
