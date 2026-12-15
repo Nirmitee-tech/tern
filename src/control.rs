@@ -184,6 +184,12 @@ fn handle(req: &Value, testing: bool, cx: &mut App) -> Value {
                 })
                 .unwrap_or(json!({"error": "window closed"}))
         }
+        // As macOS hands over what is dropped on the Dock icon: `urls`, file:// ones.
+        "open_urls" => {
+            let urls: Vec<String> = req["urls"].as_array().into_iter().flatten().filter_map(|u| u.as_str().map(String::from)).collect();
+            app::open_urls(&urls, cx);
+            json!({"ok": true})
+        }
         "open_workspace" => {
             let id = req["id"].as_str().unwrap_or("").to_string();
             app::open_workspace(&id, None, cx);
