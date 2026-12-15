@@ -402,6 +402,12 @@ Measure memory and CPU (`node tests/measure.mjs`) before and after changes: seve
   workspace's title bar pads by 9 instead, so the sidebar button sits over the collapsed project list
   (`tests/fullscreen.mjs`).
 
+- The welcome window stayed open after a recent workspace was clicked in it (issue #27), and ⌘W, ⇧⌘W and Close
+  window in the menu closed nothing: each asked to remove the window from inside that window's own click or key
+  handling, where GPUI can't update it, and the error was dropped. Tern stopped listing the window but it stayed
+  on screen. `close_window` now removes it once the event is handled (`cx.defer`). `tests/welcome.mjs` counts
+  the windows GPUI has open, not Tern's list of them.
+
 - Caps Lock typed lower case in a terminal (issue #30), on every Mac, not only Intel ones: GPUI's macOS keystroke
   works out the character a key types from Shift and Option only, and the terminal sends that character. The
   editor wasn't affected because it gets its text from macOS. The terminal now capitalises a single letter while
