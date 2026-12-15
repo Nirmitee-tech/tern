@@ -112,6 +112,7 @@ node tests/smoke.mjs                         # terminals, files, editor and git 
 node tests/tabs.mjs                          # the terminal menu, colours and groups, with real clicks
 node tests/mouse.mjs                         # the mouse wheel in full-screen programs and the shell
 node tests/files.mjs                         # file search, new files and folders, dragging onto a terminal
+node tests/preview-tabs.mjs                  # the preview tab: clicks, double-clicks, typing, search results, each project's own, a restart
 node tests/git.mjs                           # git list and tree, history, branches, live updates, stage/revert/commit/push
 node tests/settings.mjs                      # tinted rows, what the list shows, the light theme, settings.json reloads, the Settings page
 node tests/complete.mjs                      # Tab reaching the shell, path suggestions after cd, cat, ls
