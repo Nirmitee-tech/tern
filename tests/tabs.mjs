@@ -107,6 +107,15 @@ try {
   check(added?.group === g1.id && s.terminals.findIndex((t) => t.id === added.id) === 2, `⌘T adds a tab at the end of the project (${ids(s)})`);
   check(ids(s).startsWith('a1,a2,') && added?.active, 'the tabs already open keep their order, and the new one is shown');
 
+  // New terminal in folder, from a project's tab: the new terminal is in no group, so it goes after the last
+  // terminal in no group, and the projects keep their order. The test gives the folder its picker would return.
+  await send({ cmd: 'action', name: 'new_terminal_in_folder', path: blog });
+  s = await waitFor(send, (w) => w.terminals.length === 7 && w.terminals[6]?.active);
+  const loose = s.terminals.find((t) => !terms.some((x) => x.id === t.id) && t.id !== added.id);
+  check(!loose?.group && ids(s) === `a1,a2,${added.id},b1,b2,h1,${loose?.id}`, `New terminal in folder goes after the last terminal in no group (${ids(s)})`);
+  await send({ cmd: 'action', name: 'close_terminal' });
+  s = await waitFor(send, (w) => w.terminals.length === 6);
+
   await send({ cmd: 'tab', op: 'move', index: s.terminals.findIndex((t) => t.id === 'h1'), value: s.groups[1].id });
   s = await state(send);
   check(ids(s).endsWith('b1,b2,h1') && s.terminals.at(-1).group === s.groups[1].id, 'Move to project puts the terminal with that project');

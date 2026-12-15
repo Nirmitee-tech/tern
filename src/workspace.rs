@@ -2154,6 +2154,8 @@ impl WorkspaceView {
                 let name = req["name"].as_str().unwrap_or("");
                 match name {
                     "new_terminal" => self.on_new_terminal(&NewTerminal, window, cx),
+                    // New terminal in folder, with `path` as the folder its picker would return.
+                    "new_terminal_in_folder" => self.new_terminal_at(PathBuf::from(req["path"].as_str().unwrap_or("")), cx),
                     "new_text_file" => self.on_new_text_file(&NewTextFile, window, cx),
                     "toggle_files" => self.toggle_panel(Panel::Files, window, cx),
                     "toggle_git" => self.toggle_panel(Panel::Git, window, cx),
