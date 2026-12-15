@@ -101,9 +101,11 @@ impl News {
 const START: &[u8] = b"\x1b]7501;";
 const ESC: u8 = 0x1b;
 const BEL: u8 = 0x07;
-/// The longest sequence read. Those of Claude Code and Codex are under 100 bytes; a longer one is
-/// dropped, so that what a terminal keeps of an unfinished one stays small.
-const LONGEST: usize = 256;
+/// The longest sequence the protocol allows. A longer one is dropped, so output that begins like a
+/// report and never ends isn't kept.
+const LONGEST: usize = 4096;
+/// Room kept for the next report: most are under 100 bytes, and one with a message can be thousands.
+const KEPT: usize = 128;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Report {
@@ -116,23 +118,19 @@ enum Report {
 const ANSWER: &str = "\x1b]7501;?\x1b\\";
 
 /// Finds reports in a terminal's output, also when one is split between two reads.
+#[derive(Default)]
 struct Scanner {
-    /// The sequence under way: `held[..len]`.
-    held: [u8; LONGEST],
-    len: usize,
+    /// The sequence under way. Nothing is allocated for it until one begins.
+    held: Vec<u8>,
 }
 
 impl Scanner {
-    fn new() -> Self {
-        Scanner { held: [0; LONGEST], len: 0 }
-    }
-
     /// Every byte a terminal prints comes through here, so output with no report in it costs one
     /// search and is neither copied nor looked at byte by byte.
     fn feed(&mut self, bytes: &[u8], mut on: impl FnMut(Report)) {
         let mut rest = bytes;
         loop {
-            if self.len == 0 {
+            if self.held.is_empty() {
                 // To the next report, or to the end, where one may have begun.
                 let next = memmem::find(rest, START).unwrap_or_else(|| rest.len() - begun(rest));
                 rest = &rest[next..];
@@ -144,24 +142,25 @@ impl Scanner {
     }
 
     fn push(&mut self, byte: u8, on: &mut impl FnMut(Report)) {
-        let goes_on = match START.get(self.len) {
+        let goes_on = match START.get(self.held.len()) {
             Some(&expected) => byte == expected,
-            None => byte >= b' ',
+            None => byte >= b' ' && self.held.len() < LONGEST,
         };
-        if goes_on && let Some(slot) = self.held.get_mut(self.len) {
-            *slot = byte;
-            self.len += 1;
+        if goes_on {
+            self.held.push(byte);
             return;
         }
         // BEL ends it, or ESC \.
-        if self.len >= START.len() && matches!(byte, BEL | ESC) {
-            parse(&self.held[START.len()..self.len]).into_iter().for_each(on);
+        if matches!(byte, BEL | ESC)
+            && let Some(body) = self.held.get(START.len()..)
+        {
+            parse(body).into_iter().for_each(on);
         }
-        self.len = 0;
+        self.held.clear();
+        self.held.shrink_to(KEPT);
         if byte == ESC {
             // It may begin the next one.
-            self.held[0] = byte;
-            self.len = 1;
+            self.held.push(byte);
         }
     }
 }
@@ -211,7 +210,7 @@ pub struct ReportingPty {
 
 impl ReportingPty {
     pub fn new(pty: Pty, news: News, listener: Listener) -> Self {
-        ReportingPty { pty, scanner: Scanner::new(), news, listener }
+        ReportingPty { pty, scanner: Scanner::default(), news, listener }
     }
 }
 
@@ -271,7 +270,7 @@ mod tests {
     use super::*;
 
     fn reports(reads: &[&[u8]]) -> Vec<Report> {
-        let mut scanner = Scanner::new();
+        let mut scanner = Scanner::default();
         let mut found = vec![];
         for read in reads {
             scanner.feed(read, |r| found.push(r));
@@ -335,14 +334,17 @@ mod tests {
 
     #[test]
     fn an_unfinished_report_is_dropped() {
-        let mut scanner = Scanner::new();
+        let mut scanner = Scanner::default();
         let mut found = vec![];
+        scanner.feed(b"plain output\r\n", |r| found.push(r));
+        assert_eq!(scanner.held.capacity(), 0, "nothing is kept until one begins");
         scanner.feed(b"\x1b]7501;state=working:msg=", |r| found.push(r));
         let more = vec![b'A'; 1 << 20];
         for _ in 0..4 {
             scanner.feed(&more, |r| found.push(r));
         }
-        assert_eq!((scanner.len, found.len()), (0, 0));
+        assert_eq!((scanner.held.len(), found.len()), (0, 0));
+        assert!(scanner.held.capacity() <= KEPT, "{}", scanner.held.capacity());
         scanner.feed(b"\x07\x1b]7501;state=done\x07", |r| found.push(r));
         assert_eq!(found, [Report::Status(Status::Done)], "and the next one is read");
         // A program stopped in the middle of one: what is printed next is not part of it.
@@ -351,10 +353,24 @@ mod tests {
     }
 
     #[test]
-    fn the_longest_report_read() {
-        let of = |len: usize| [b"\x1b]7501;state=done:msg=".as_slice(), &vec![b'A'; len - 22], b"\x07"].concat();
-        assert_eq!(statuses(&of(LONGEST)), [Status::Done]);
-        assert_eq!(statuses(&of(LONGEST + 1)), []);
+    fn a_long_report_is_read_and_its_room_given_back() {
+        /// A report that the user is waited for, `len` bytes long before its end.
+        fn blocked(len: usize, end: &[u8]) -> Vec<u8> {
+            let start = b"\x1b]7501;state=blocked:kind=permission:msg=";
+            [start.as_slice(), &vec![b'A'; len - start.len()], end].concat()
+        }
+        for end in [b"\x07".as_slice(), b"\x1b\\"] {
+            let report = blocked(3300, end);
+            for at in 0..=report.len() {
+                let (a, b) = report.split_at(at);
+                assert_eq!(reports(&[a, b]), [Report::Status(Status::Waiting)], "split at {at}");
+            }
+        }
+        assert_eq!(statuses(&blocked(LONGEST, b"\x07")), [Status::Waiting]);
+        assert_eq!(statuses(&blocked(LONGEST + 1, b"\x07")), []);
+        let mut scanner = Scanner::default();
+        scanner.feed(&blocked(3300, b"\x07"), |_| ());
+        assert!(scanner.held.capacity() <= KEPT, "{}", scanner.held.capacity());
     }
 
     #[test]
