@@ -2450,9 +2450,10 @@ impl WorkspaceView {
         div()
             .flex_none()
             .w_full()
-            .drag_over::<ExternalPaths>(|s, _, _, _| s.opacity(0.85))
+            .relative()
             .on_drop(cx.listener(|this, p: &ExternalPaths, window, cx| this.open_dropped(p.paths(), window, cx)))
             .child(bar)
+            .children(ui::drop_light(cx))
             .into_any_element()
     }
 
@@ -3112,7 +3113,7 @@ impl WorkspaceView {
             .bg(c(theme::RAIL))
             .border_b_1()
             .border_color(c(theme::LINE))
-            .drag_over::<ExternalPaths>(|s, _, _, _| s.bg(c(theme::HOVER)))
+            .relative()
             .on_drop(cx.listener(|this, p: &ExternalPaths, window, cx| this.open_dropped(p.paths(), window, cx)))
             .child(
                 div()
@@ -3133,6 +3134,7 @@ impl WorkspaceView {
                     })),
             )
             .child(new_button)
+            .children(ui::drop_light(cx))
             .into_any_element()
     }
 
@@ -3412,8 +3414,10 @@ impl Render for WorkspaceView {
                                     .min_w(px(240.))
                                     .h_full()
                                     .flex_none()
+                                    .relative()
                                     .on_drop(cx.listener(|this, p: &ExternalPaths, window, cx| this.open_dropped(p.paths(), window, cx)))
-                                    .child(editor),
+                                    .child(editor)
+                                    .children(ui::drop_light(cx)),
                             )
                         })),
                 )
