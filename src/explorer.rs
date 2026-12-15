@@ -1025,8 +1025,8 @@ impl Render for Explorer {
     }
 }
 
-/// Puts a file's or folder's full path on the clipboard, as the item's "Copy path" does.
-fn copy_path(path: &Path, cx: &mut App) {
+/// Puts a path on the clipboard, as an item's "Copy path" does with its full path.
+pub fn copy_path(path: &Path, cx: &mut App) {
     cx.write_to_clipboard(ClipboardItem::new_string(path.display().to_string()));
 }
 

@@ -5,9 +5,11 @@ use std::time::{Duration, SystemTime};
 
 use gpui_kit::component::diff::{Diff, DiffFile, DiffMode, DiffState};
 use gpui_kit::component::input::{Editor, EditorState, InputEvent, Position};
+use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use crate::explorer::{DraggedPath, copy_path};
 use crate::git::{DiffBase, FileStatus};
 use crate::paths;
 use crate::theme::{self, c};
@@ -20,6 +22,8 @@ pub enum EditorEvent {
     /// Tabs opened, closed or switched: the workspace saves and lays out again.
     Changed,
     ActiveFile(Option<PathBuf>),
+    /// A tab's menu asks for its file in the file browser.
+    ShowInFiles(PathBuf),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -56,6 +60,8 @@ struct Tab {
     /// somewhere.
     untitled: bool,
     body: Body,
+    /// When the file on disk last changed, as last read. For a diff, only whether there is a file:
+    /// None once it is deleted.
     mtime: Option<SystemTime>,
     notice: Option<Notice>,
     /// A disk version you chose to ignore with "Keep mine".
@@ -75,6 +81,12 @@ impl Tab {
     fn is_dirty(&self) -> bool {
         matches!(self.body, Body::Text { dirty: true, .. })
     }
+
+    /// Whether the tab stands for a file whose path is of use: not an untitled one's, nor that of a
+    /// deleted file a diff is about.
+    fn has_path(&self) -> bool {
+        !self.untitled && (self.mtime.is_some() || !matches!(self.body, Body::Diff { .. }))
+    }
 }
 
 pub struct EditorArea {
@@ -83,6 +95,8 @@ pub struct EditorArea {
     focus: FocusHandle,
     /// The project's folder, where Save asks to put an untitled file.
     folder: Option<PathBuf>,
+    /// The folders beside the editor: the project's, or each of a workspace's projects'.
+    folders: Vec<PathBuf>,
 }
 
 impl EventEmitter<EditorEvent> for EditorArea {}
@@ -184,11 +198,14 @@ fn size_label(n: u64) -> String {
 
 impl EditorArea {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        EditorArea { tabs: vec![], active: None, focus: cx.focus_handle(), folder: None }
+        EditorArea { tabs: vec![], active: None, focus: cx.focus_handle(), folder: None, folders: vec![] }
     }
 
-    pub fn set_folder(&mut self, folder: PathBuf) {
+    pub fn set_folders(&mut self, folder: PathBuf, folders: &[PathBuf]) {
         self.folder = Some(folder);
+        if self.folders != folders {
+            self.folders = folders.to_vec();
+        }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -421,6 +438,9 @@ impl EditorArea {
     /// Read the open diffs of changed files again, and show the ones that changed. A diff whose
     /// file has no changes left stays open, empty, until closed.
     pub fn refresh_diffs(&mut self, cx: &mut Context<Self>) {
+        for tab in self.tabs.iter_mut().filter(|t| matches!(t.body, Body::Diff { .. })) {
+            tab.mtime = mtime(&tab.path);
+        }
         let jobs: Vec<(String, PathBuf, FileStatus, DiffBase)> = self
             .tabs
             .iter()
@@ -476,15 +496,16 @@ impl EditorArea {
         let ix = match self.tabs.iter().position(|t| t.key() == key) {
             Some(ix) => {
                 // Opening it again shows the latest changes.
+                self.tabs[ix].mtime = mtime(&path);
                 self.tabs[ix].body = Body::Diff { state, base, root, file, commit, patch };
                 ix
             }
             None => {
                 let tab = Tab {
+                    mtime: mtime(&path),
                     path,
                     untitled: false,
                     body: Body::Diff { state, base, root, file, commit, patch },
-                    mtime: None,
                     notice: None,
                     dismissed: None,
                     error: None,
@@ -763,6 +784,10 @@ impl EditorArea {
                                     .into_any_element()
                             }),
                     )
+                    .when(tab.has_path(), |d| {
+                        d.on_drag(DraggedPath(tab.path.clone()), |p, at, _, cx| cx.new(|_| ui::DragLabel::new(paths::file_name(&p.0), at)))
+                    })
+                    .context_menu(tab_menu(cx.weak_entity(), ix))
             }))
             .into_any_element()
     }
@@ -899,3 +924,47 @@ impl Render for EditorArea {
 
 /// Seconds between checks for changes other programs made to open files.
 pub const DISK_CHECK: Duration = Duration::from_secs(2);
+
+/// What a tab's menu item does, given the tab's place now and its path.
+type TabAction = fn(&mut EditorArea, usize, &Path, &mut Window, &mut Context<EditorArea>);
+
+/// The menu of the tab at `ix`, made when it opens. Tabs may open and close while it is up, so its
+/// items look the tab up by its key, and do nothing once it is closed.
+fn tab_menu(editor: WeakEntity<EditorArea>, ix: usize) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu {
+    move |mut menu, _, cx| {
+        let Some(view) = editor.upgrade() else { return menu };
+        let ed = view.read(cx);
+        let Some(tab) = ed.tabs.get(ix) else { return menu };
+        let key = SharedString::from(tab.key());
+        let item = |label: &'static str, action: TabAction| {
+            let (editor, key) = (editor.clone(), key.clone());
+            PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                let _ = editor.update(cx, |ed, cx| {
+                    let found = ed.tabs.iter().enumerate().find(|(_, t)| t.key() == key).map(|(ix, t)| (ix, t.path.clone()));
+                    if let Some((ix, path)) = found {
+                        action(ed, ix, &path, window, cx);
+                    }
+                });
+            })
+        };
+        if tab.has_path() {
+            let on_disk = tab.path.is_file();
+            let in_project = paths::relative(&tab.path, &ed.folders).is_some();
+            menu = menu
+                .item(item("Show in Finder", |_, _, path, _, cx| cx.reveal_path(path)).disabled(!on_disk))
+                .item(item("Show in Files", |_, _, path, _, cx| cx.emit(EditorEvent::ShowInFiles(path.to_path_buf()))).disabled(!on_disk || !in_project))
+                .separator()
+                .item(item("Copy path", |_, _, path, _, cx| copy_path(path, cx)))
+                .item(
+                    item("Copy relative path", |ed, _, path, _, cx| {
+                        if let Some(rel) = paths::relative(path, &ed.folders) {
+                            copy_path(rel, cx);
+                        }
+                    })
+                    .disabled(!in_project),
+                )
+                .separator();
+        }
+        menu.item(item("Close tab", |ed, ix, _, window, cx| ed.close(ix, window, cx)))
+    }
+}

@@ -538,6 +538,12 @@ impl WorkspaceView {
                     let p = p.clone();
                     let _ = ex.update(cx, |ex, cx| ex.set_active_file(p, cx));
                 }
+                EditorEvent::ShowInFiles(p) => {
+                    let p = p.clone();
+                    this.later(cx, move |this, window, cx| {
+                        this.reveal_in_files(&p, window, cx);
+                    });
+                }
             }),
         ]
     }
@@ -747,7 +753,7 @@ impl WorkspaceView {
     fn sync_panels(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(PaneRoots { folders, active: root, workspace }) = self.pane_roots(cx) else { return };
         let folders: Vec<PathBuf> = folders.into_iter().map(|(r, _)| r).collect();
-        self.pane.editor.update(cx, |ed, _| ed.set_folder(root.clone()));
+        self.pane.editor.update(cx, |ed, _| ed.set_folders(root.clone(), &folders));
         self.pane.explorer.update(cx, |ex, cx| ex.set_roots(folders.clone(), root.clone(), workspace.clone(), cx));
         self.branch.update(cx, |b, cx| b.set_root(root.clone(), cx));
         self.pane.git.update(cx, |g, cx| g.set_roots(folders.clone(), root, workspace, window, cx));
