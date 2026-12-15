@@ -2541,10 +2541,6 @@ impl WorkspaceView {
                                     .hover(|s| s.bg(theme::ca(tint, 0.3)))
                             })
                             .child(ui::initials(&e.name))
-                            .children(ui::status_dots(e.tally.for_square()).map(|dots| {
-                                // On a patch of the list's own colour, to stand out on any project's.
-                                dots.absolute().top(px(-4.)).right(px(-4.)).p(px(2.)).rounded_full().bg(c(theme::RAIL))
-                            }))
                             // How many terminals (tabs) a project has, when it has more than one.
                             .when(e.count > 1, |d| {
                                 d.child(
@@ -2567,6 +2563,12 @@ impl WorkspaceView {
                                         .child(e.count.min(99).to_string()),
                                 )
                             }),
+                    )
+                    // Over the square's corner, on a patch of the list's own colour to stand out on any
+                    // project's. Not in the square, whose border would be drawn across them.
+                    .children(
+                        ui::status_dots(e.tally.for_square())
+                            .map(|dots| dots.absolute().top(px(-1.)).right(px(5.)).p(px(2.)).rounded_full().bg(c(theme::RAIL))),
                     )
                     .into_any_element()
             })
