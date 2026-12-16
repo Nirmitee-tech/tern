@@ -32,6 +32,9 @@ gpui-kit = { version = "0.12.0", default-features = false, features = [
   "tree-sitter-yaml",
 ] }
 alacritty_terminal = "0.26"
+# alacritty_terminal's pty trait takes this crate's types and doesn't re-export them (terminal/status.rs
+# implements it). It has to stay the version alacritty_terminal uses.
+polling = "3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 anyhow = "1"
@@ -41,8 +44,12 @@ libc = "0.2"
 ignore = "0.4"
 memchr = "2"
 futures = "0.3"
+# The parser gpui-component's Markdown view uses, to try a document on first (src/markdown.rs).
+markdown = "1"
 # Watching repositories (FSEvents on macOS). gpui-component already builds it.
 notify = "9"
+# Reading the file:// URLs macOS opens Tern with. GPUI already builds it.
+url = "2"
 schemars = "1"
 image = { version = "0.25", default-features = false, features = ["png"], optional = true }
 

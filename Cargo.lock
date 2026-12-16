@@ -7055,11 +7055,14 @@ dependencies = [
  "ignore",
  "image",
  "libc",
+ "markdown",
  "memchr",
  "notify",
+ "polling",
  "schemars",
  "serde",
  "serde_json",
+ "url",
 ]
 
 [[package]]

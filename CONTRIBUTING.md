@@ -80,11 +80,13 @@ checksums, and `--universal` to build one app for Apple silicon and Intel Macs, 
 | `src/terminal/view.rs` | Drawing a terminal, selection, scrolling, ⌘-click, dropped files |
 | `src/terminal/keys.rs`, `src/terminal/mouse.rs` | Keystrokes and mouse wheel to bytes for the program |
 | `src/terminal/complete.rs` | Path suggestions at the prompt: reading the typed command line, matching a folder's entries |
+| `src/terminal/status.rs` | What the program in a terminal says it is doing (OSC 7501), for the dots on tabs and projects |
 | `src/explorer.rs`, `src/search.rs` | The file tree, search, new files and folders |
 | `src/gitpanel.rs`, `src/branches.rs`, `src/git.rs` | Git changes (stage, revert, commit, push), history graph, branch switcher, and running git |
 | `src/repos.rs` | The Git panel of a workspace: one block per repository, or a project's one panel |
 | `src/watch.rs` | Watching a repository for changes (FSEvents), so git, diffs and files follow along |
 | `src/editor.rs` | Open files and diffs |
+| `src/markdown.rs` | A Markdown file shown formatted: checking it before it is drawn, its links and pictures |
 | `src/palette.rs`, `src/format.rs` | The command palette and quick open; Format document (finding and running formatters) |
 | `src/store.rs` | Saved workspaces (`state.json`) |
 | `src/settings.rs`, `src/theme.rs` | `settings.json`, and the colours of the dark and light themes |
@@ -112,6 +114,7 @@ node tests/smoke.mjs                         # terminals, files, editor and git 
 node tests/tabs.mjs                          # the terminal menu, colours and groups, with real clicks
 node tests/mouse.mjs                         # the mouse wheel in full-screen programs and the shell
 node tests/files.mjs                         # file search, new files and folders, dragging onto a terminal
+node tests/dock.mjs                          # files and folders dropped on the Dock icon, and what lights up while files are dragged over the window
 node tests/preview-tabs.mjs                  # the preview tab: clicks, double-clicks, typing, search results, each project's own, a restart
 node tests/git.mjs                           # git list and tree, history, branches, live updates, stage/revert/commit/push
 node tests/settings.mjs                      # tinted rows, what the list shows, the light theme, settings.json reloads, the Settings page
@@ -123,8 +126,10 @@ node tests/update.mjs                        # the updater against a release mad
 node tests/paste.mjs                         # ⌘V: text, and an image as Ctrl+V for Claude Code and Codex (uses your clipboard)
 node tests/gitpanel.mjs                      # the Git header: a long branch name, pull and push; reverting a folder
 node tests/palette.mjs                       # ⇧⌘P and ⌘P with real keys, Format document (rustfmt), ⌘1…⌘9 and ⌥⌘1…⌥⌘9
+node tests/markdown.mjs                      # a Markdown file shown formatted: palette, edits, links, pictures, a document the parser can't read (uses your clipboard)
 node tests/sidebar.mjs                       # the list collapsed to project squares: real clicks, ⌘1…⌘9, both layouts, a restart
 node tests/welcome.mjs                       # the welcome window: a recent workspace opens in its place; ⌘W and ⇧⌘W close windows
+node tests/agents.mjs                        # the dots for agents working, waiting and finished: hidden projects, kill -9, closing, quitting
 node tests/bench-projects.mjs                # five projects at once: memory and CPU against tests/bench-budget.json (release build)
 ```
 
@@ -138,7 +143,8 @@ Rosetta can't start Apple's `/usr/bin/git` (its command line tools are arm64 onl
 `git` first in `PATH` that runs `exec arch -arm64 /usr/bin/git "$@"`.
 
 The control socket accepts test commands only when Tern was started with `TERN_TEST=1`: `state` (what's on screen),
-`type`, `key` (with `mods` such as `"cmd-shift"`), `mouse` (click, move, scroll, drag, file drop), `action`, `tab`,
+`type`, `key` (with `mods` such as `"cmd-shift"`), `mouse` (click, move, scroll, drag, file drop), `open_urls` (as
+macOS hands over what is dropped on the Dock icon), `action`, `tab`,
 `project`, `explorer`, `git`, `branch`,
 `settings`, `settings_page`, `update`, `screenshot` and `quit`. They're implemented in `src/control.rs` and `test_command` in `src/workspace.rs`. A new
 feature should come with a test in this style, and new logic with unit tests.
