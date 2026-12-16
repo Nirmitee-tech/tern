@@ -1,5 +1,4 @@
-//! Path helpers: shortening paths for display, resolving what you typed, finding file paths in
-//! terminal output.
+//! Path helpers: shortening paths for display, resolving what you typed.
 
 use std::path::{Component, Path, PathBuf};
 
@@ -47,6 +46,12 @@ pub fn file_name(p: &Path) -> String {
     p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.display().to_string())
 }
 
+/// `path` as seen from the one of `folders` it is in (the innermost, if one holds another). None when
+/// it is in none of them.
+pub fn relative<'a>(path: &'a Path, folders: &[PathBuf]) -> Option<&'a Path> {
+    folders.iter().filter_map(|f| path.strip_prefix(f).ok()).min_by_key(|rest| rest.components().count())
+}
+
 /// Resolve `target` against `base`, handling `~`, `.` and `..`, without touching the disk.
 pub fn resolve(base: &Path, target: &str, home: &Path) -> PathBuf {
     let joined = if target == "~" {
@@ -82,98 +87,6 @@ pub fn from_url(url: &str) -> Option<PathBuf> {
 pub fn project_of(file: &Path) -> Option<&Path> {
     let folder = file.parent()?;
     Some(folder.ancestors().find(|d| d.join(".git").exists()).unwrap_or(folder))
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct PathMatch {
-    /// The text as it appears, including any `:line:col`.
-    pub text: String,
-    pub path: String,
-    pub line: Option<u32>,
-    pub column: Option<u32>,
-    /// Character offset of `text` in the line.
-    pub start: usize,
-}
-
-fn is_token_char(c: char) -> bool {
-    !c.is_whitespace() && !matches!(c, '\'' | '"' | '`' | '<' | '>' | '|' | ';')
-}
-
-/// Find tokens in a terminal line that may be file paths (`src/app.ts:12:5`, `./x.rs(3,4)`,
-/// `~/notes.md`). The caller checks which exist.
-pub fn find_path_candidates(line: &str) -> Vec<PathMatch> {
-    let chars: Vec<char> = line.chars().collect();
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < chars.len() {
-        if !is_token_char(chars[i]) {
-            i += 1;
-            continue;
-        }
-        let begin = i;
-        while i < chars.len() && is_token_char(chars[i]) {
-            i += 1;
-        }
-        let mut start = begin;
-        let mut token: String = chars[begin..i].iter().collect();
-        if token.contains("://") {
-            continue;
-        }
-        while token.starts_with(['(', '[', '{']) {
-            token.remove(0);
-            start += 1;
-        }
-        let paren_pos = |t: &str| {
-            t.ends_with(')')
-                && t.rfind('(').is_some_and(|o| t[o + 1..t.len() - 1].split(',').all(|n| !n.trim().is_empty() && n.trim().chars().all(|c| c.is_ascii_digit())))
-        };
-        while token.ends_with([',', '.', ':', ';', ')', ']', '}']) && !paren_pos(&token) {
-            token.pop();
-        }
-        if token.is_empty() {
-            continue;
-        }
-        let (path, line_no, col) = split_position(&token);
-        let has_slash = path.contains('/');
-        let has_ext = path.rsplit_once('.').is_some_and(|(stem, ext)| {
-            !stem.is_empty()
-                && !stem.ends_with('/')
-                && ext.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
-                && ext.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-        });
-        if !has_slash && !has_ext {
-            continue;
-        }
-        if path.len() < 2 || path.chars().all(|c| matches!(c, '.' | '/' | '~')) {
-            continue;
-        }
-        out.push(PathMatch { text: token.clone(), path, line: line_no, column: col, start });
-    }
-    out
-}
-
-/// Split `file:12:5`, `file:12` or `file(12,5)` into the path and position.
-fn split_position(token: &str) -> (String, Option<u32>, Option<u32>) {
-    if let Some(open) = token.rfind('(')
-        && token.ends_with(')')
-    {
-        let inner = &token[open + 1..token.len() - 1];
-        let nums: Vec<&str> = inner.split(',').map(str::trim).collect();
-        if nums.len() == 2 && nums.iter().all(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit())) {
-            return (token[..open].to_string(), nums[0].parse().ok(), nums[1].parse().ok());
-        }
-    }
-    let t = token.trim_end_matches(':');
-    let parts: Vec<&str> = t.rsplitn(3, ':').collect();
-    let num = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit());
-    match parts.as_slice() {
-        [col, line, path] if num(col) && num(line) => (path.to_string(), line.parse().ok(), col.parse().ok()),
-        [line, rest @ ..] if num(line) && !rest.is_empty() => {
-            let path = t[..t.len() - line.len() - 1].to_string();
-            (path, line.parse().ok(), None)
-        }
-        _ => (t.to_string(), None, None),
-    }
 }
 
 /// Paths as a shell (or Claude Code) reads them when they are dropped on a terminal: each one with a
@@ -246,6 +159,16 @@ mod tests {
     }
 
     #[test]
+    fn relative_to_the_innermost_folder() {
+        let folders = [PathBuf::from("/code/shop"), PathBuf::from("/code/shop/web"), PathBuf::from("/code/blog")];
+        assert_eq!(relative(Path::new("/code/shop/api/main.rs"), &folders), Some(Path::new("api/main.rs")));
+        assert_eq!(relative(Path::new("/code/shop/web/src/app.ts"), &folders), Some(Path::new("src/app.ts")));
+        assert_eq!(relative(Path::new("/code/shop/website.md"), &folders), Some(Path::new("website.md")), "a longer name is not inside");
+        assert_eq!(relative(Path::new("/code/notes.md"), &folders), None);
+        assert_eq!(relative(Path::new("/code/shop/api/main.rs"), &[]), None);
+    }
+
+    #[test]
     fn resolve_paths() {
         let h = home();
         let b = Path::new("/a/b");
@@ -254,32 +177,5 @@ mod tests {
         assert_eq!(resolve(b, "../c.txt", &h), PathBuf::from("/a/c.txt"));
         assert_eq!(resolve(b, "/x/y", &h), PathBuf::from("/x/y"));
         assert_eq!(resolve(b, "~/x", &h), PathBuf::from("/Users/me/x"));
-    }
-
-    #[test]
-    fn finds_paths_with_positions() {
-        let found = find_path_candidates("error in src/app.ts:12:5 and ./lib/util.js(3,4) see README.md.");
-        let got: Vec<_> = found.iter().map(|f| (f.path.as_str(), f.line, f.column)).collect();
-        assert_eq!(got, vec![("src/app.ts", Some(12), Some(5)), ("./lib/util.js", Some(3), Some(4)), ("README.md", None, None)]);
-    }
-
-    #[test]
-    fn finds_absolute_and_home_paths() {
-        let found = find_path_candidates("open /etc/hosts or ~/notes/todo.md");
-        let got: Vec<_> = found.iter().map(|f| f.path.as_str()).collect();
-        assert_eq!(got, vec!["/etc/hosts", "~/notes/todo.md"]);
-    }
-
-    #[test]
-    fn skips_words_versions_and_urls() {
-        assert!(find_path_candidates("hello world v1.2.3 1.2.3 https://example.com/a/b.html done").is_empty());
-    }
-
-    #[test]
-    fn reports_start_offsets() {
-        let line = "M  src/x.ts";
-        let f = &find_path_candidates(line)[0];
-        let s: String = line.chars().skip(f.start).take(f.text.chars().count()).collect();
-        assert_eq!(s, "src/x.ts");
     }
 }
