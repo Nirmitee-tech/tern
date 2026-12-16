@@ -121,7 +121,10 @@ their history. How both comparisons were measured, and how to run them yourself,
   project's folder again. `src/routes/tags.ts` creates the folders too.
 - **Copy path** and **Show in Finder**: right-click a file or folder.
 - **Drag a file onto a terminal** to type its path, escaped for the shell. Files dragged in from Finder work too.
-  Dropped from Finder on the title bar, the tab bar or the editor, a file opens in the editor instead.
+  Dropped from Finder on the title bar, the tab bar or the editor, a file opens in the editor instead, and a folder
+  becomes a project. The place that would take it lights up.
+- **Drop files and folders on Tern's Dock icon** to open them the same way, also when Tern isn't running. So do
+  `open -a Tern <file>` and, for folders and text files, Finder's **Open With**.
 
 ### Editor
 
@@ -134,6 +137,10 @@ their history. How both comparisons were measured, and how to run them yourself,
   type on its text: rustfmt, prettier, ruff or black, gofmt, shfmt, taplo or clang-format. Tern uses the project's own
   copy (`node_modules/.bin/prettier`) or one on your shell's PATH, and says how to install it when it is missing. The
   result stays unsaved until ⌘S.
+- **Markdown preview**: with a `.md` file open, run **Markdown: Open preview** from the command palette, or click the
+  eye above the file, to read it formatted; the same place takes you back to the source. It follows your unsaved edits
+  and changes on disk. Links open files in Tern and web pages in your browser. Pictures on the web are not downloaded:
+  they show as links.
 
 ### Command palette and quick open
 
@@ -175,6 +182,12 @@ their history. How both comparisons were measured, and how to run them yourself,
 - **Hand files to an agent by dragging them**: drop a screenshot on Claude Code to attach it.
 - **Background agents cost almost nothing**: terminals you aren't looking at keep running but aren't drawn.
 - **See what each project is running** at a glance in the list and on its tabs.
+- **See which agents are working, and which wait for you**: a dot on each terminal's tab and one per terminal on its
+  project, also for projects you aren't looking at. Blue is working, orange is waiting for an answer or approval; a
+  green ring is finished and a red one failed, until you look at that terminal, even if the program has ended. Claude
+  Code (2.1.295 or later) and Codex say this themselves, and so can any program or script, with the
+  [Program Status Protocol](https://www.superlogical.com/rex/docs/build/program-status). One that says nothing
+  shows nothing.
 
 ### Themes and settings
 
