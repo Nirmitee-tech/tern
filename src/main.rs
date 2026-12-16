@@ -11,6 +11,7 @@ mod explorer;
 mod format;
 mod git;
 mod gitpanel;
+mod markdown;
 mod palette;
 mod paths;
 mod procinfo;
@@ -29,6 +30,8 @@ mod welcome;
 mod workspace;
 
 pub use app::ClearTerminal;
+use futures::StreamExt;
+use futures::channel::mpsc;
 use gpui_kit::*;
 
 gpui_kit::assets::icon_assets!(
@@ -76,12 +79,22 @@ impl AssetSource for Assets {
 }
 
 fn main() {
+    // Started by Tern itself, to read a Markdown file apart from it.
+    if std::env::args_os().nth(1).is_some_and(|arg| arg == markdown::READ) {
+        return markdown::read_here();
+    }
     let application = gpui_kit::application().with_assets(Assets);
     // Clicking the Dock icon with no windows open shows the welcome screen.
     application.on_reopen(|cx| {
         if cx.windows().is_empty() {
             app::open_welcome(cx);
         }
+    });
+    // What is dropped on the Dock icon or opened with Tern in Finder. This callback has no app to work
+    // with, and when that is what starts Tern it runs before the one below.
+    let (hand_over, mut opened) = mpsc::unbounded();
+    application.on_open_urls(move |urls| {
+        let _ = hand_over.unbounded_send(urls);
     });
     application.run(|cx: &mut App| {
         gpui_kit::init(cx);
@@ -103,13 +116,22 @@ fn main() {
         .detach();
 
         let reopen = if std::env::var_os("TERN_FRESH").is_some() { vec![] } else { cx.global::<app::AppState>().store.state.open_windows.clone() };
-        if reopen.is_empty() {
+        for id in reopen {
+            app::open_workspace(&id, None, cx);
+        }
+        // What Tern was started with: after the windows that come back, and instead of the welcome window.
+        if let Ok(urls) = opened.try_recv() {
+            app::open_urls(&urls, cx);
+        }
+        if cx.global::<app::AppState>().windows.is_empty() {
             app::open_welcome(cx);
-        } else {
-            for id in reopen {
-                app::open_workspace(&id, None, cx);
-            }
         }
         cx.activate(true);
+        cx.spawn(async move |cx| {
+            while let Some(urls) = opened.next().await {
+                cx.update(|cx| app::open_urls(&urls, cx));
+            }
+        })
+        .detach();
     });
 }

@@ -32,6 +32,7 @@ use crate::repos::Repos;
 use crate::settings::{self, NewTerminalIn, ProjectList, Settings};
 use crate::settings_page::{SettingsEvent, SettingsPage};
 use crate::store::{Group, Panel, ProjectView, Section, TAB_COLORS, TerminalState, WORKSPACE_KEY, Workspace, new_id, project_key, workspace_key};
+use crate::terminal::status::Tally;
 use crate::terminal::view::{TerminalEvent, TerminalView};
 use crate::theme::{self, c};
 use crate::ui;
@@ -214,8 +215,9 @@ struct RailEntry {
     name: String,
     color: Option<theme::Token>,
     active: bool,
-    /// Its terminals (tabs).
+    /// Its terminals (tabs), and what their programs say they are doing.
     count: usize,
+    tally: Tally,
 }
 
 struct OpenPalette {
@@ -394,6 +396,7 @@ impl WorkspaceView {
                     self.refresh_panels(cx);
                 }
             }
+            TerminalEvent::Status => cx.notify(),
             TerminalEvent::Exited => {
                 if let Some(ix) = self.terminals.iter().position(|t| *t == term) {
                     self.remove_terminal(ix, cx);
@@ -423,18 +426,17 @@ impl WorkspaceView {
         self.pane.editor.update(cx, |ed, cx| ed.new_untitled(window, cx));
     }
 
-    /// Files dropped from Finder on the title bar, the tab bar or the editor open in the editor.
-    /// Dropped on a terminal they are typed as paths instead, for the shell or Claude Code (see
-    /// TerminalView). Folders are left alone.
-    fn open_dropped(&mut self, dropped: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
-        let files: Vec<PathBuf> = dropped.iter().filter(|p| p.is_file()).cloned().collect();
-        let Some(last) = files.len().checked_sub(1) else { return };
-        self.leave_settings(cx);
-        self.pane.editor.update(cx, |ed, cx| {
-            for (i, f) in files.into_iter().enumerate() {
-                ed.open(f, None, i == last, window, cx);
-            }
-        });
+    /// What is dropped from Finder on the title bar, the tab bar or the editor, or on Tern's Dock icon
+    /// (see app::open_urls): files open in the editor and a folder is shown as a project. Dropped on a
+    /// terminal they are typed as paths instead, for the shell or Claude Code (see TerminalView).
+    pub fn open_dropped(&mut self, dropped: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+        for dir in dropped.iter().filter(|p| p.is_dir()) {
+            self.show_folder(dir, window, cx);
+        }
+        // Each opens once a new project is on screen, so it opens beside it.
+        for file in dropped.iter().filter(|p| p.is_file()) {
+            self.open_file(file.clone(), None, cx);
+        }
     }
 
     // ---------- each project's pane ----------
@@ -538,6 +540,7 @@ impl WorkspaceView {
                     let p = p.clone();
                     let _ = ex.update(cx, |ex, cx| ex.set_active_file(p, cx));
                 }
+                EditorEvent::Problem(text) => this.show_notice(text.clone(), true, cx),
                 EditorEvent::ShowInFiles(p) => {
                     let p = p.clone();
                     this.later(cx, move |this, window, cx| {
@@ -635,7 +638,7 @@ impl WorkspaceView {
                 (Some(pane), Some(to)) => match self.editor_of(&to) {
                     Some(there) => {
                         let tabs = pane.editor.update(cx, |ed, cx| ed.take_tabs(false, cx));
-                        there.update(cx, |ed, cx| ed.adopt(tabs, cx));
+                        there.update(cx, |ed, cx| ed.adopt(tabs, window, cx));
                     }
                     None => {
                         // It becomes that owner's pane, with the files saved for it too.
@@ -647,7 +650,7 @@ impl WorkspaceView {
                 },
                 (Some(pane), None) => {
                     let tabs = pane.editor.update(cx, |ed, cx| ed.take_tabs(true, cx));
-                    self.pane.editor.update(cx, |ed, cx| ed.adopt(tabs, cx));
+                    self.pane.editor.update(cx, |ed, cx| ed.adopt(tabs, window, cx));
                 }
                 // Only saved files: they go along, to open when that project is shown.
                 (None, Some(to)) => {
@@ -1201,6 +1204,18 @@ impl WorkspaceView {
         (0..self.terminals.len()).filter(|&i| &self.terminals[i].read(cx).state.group == project).collect()
     }
 
+    /// What the programs in these terminals say they are doing, counted as it is drawn: the
+    /// terminals are the only record of it.
+    fn tally(&self, members: &[usize], cx: &App) -> Tally {
+        Tally::of(members.iter().filter_map(|&i| self.terminals.get(i)).map(|t| t.read(cx).status))
+    }
+
+    /// The dots of a section whose projects are folded away, which have no rows to show them.
+    fn folded_dots(&self, section: &Section, cx: &App) -> Option<Div> {
+        let tally = self.tally(&self.section_members(&section.id, cx), cx);
+        ui::status_dots(tally).filter(|_| section.collapsed)
+    }
+
     /// Where a new terminal in a project goes: after the project's last one.
     fn project_end(&self, project: &Option<String>, cx: &App) -> usize {
         arrange::after_last(&self.project_members(project, cx), self.terminals.len())
@@ -1303,6 +1318,26 @@ impl WorkspaceView {
         self.add_terminal(dir, None, Some(gid), self.terminals.len(), cx);
     }
 
+    /// Shows the project `dir` is open as, or adds it as one. The tab a project shows comes first, so
+    /// that a project already on screen stays on its tab.
+    fn show_folder(&mut self, dir: &std::path::Path, window: &mut Window, cx: &mut Context<Self>) {
+        let tabs = self.projects(cx).into_iter().filter_map(|p| self.project_tab(&p, cx)).chain(0..self.terminals.len());
+        // In a repository's subfolder a terminal's root is the repository, and `project` is the folder.
+        let open = tabs.into_iter().find(|&ix| {
+            self.terminals.get(ix).is_some_and(|t| {
+                let t = t.read(cx);
+                t.state.project == dir || t.root() == dir
+            })
+        });
+        match open {
+            Some(ix) => {
+                self.leave_settings(cx);
+                self.activate(ix, window, cx);
+            }
+            None => self.add_project(dir.to_path_buf(), cx),
+        }
+    }
+
     /// The terminals ⌥⌘1…⌥⌘9 and ⇧⌘[ / ⇧⌘] move through: the tabs on screen.
     fn switchable(&self, cx: &App) -> Vec<usize> {
         if self.active.is_some() { self.shown_members(cx) } else { (0..self.terminals.len()).collect() }
@@ -1332,6 +1367,7 @@ impl WorkspaceView {
                         color: None,
                         active: self.active.is_some_and(|a| members.contains(&a)),
                         count: members.len(),
+                        tally: self.tally(&members, cx),
                         target: Target::Section(sid),
                     });
                 }
@@ -1344,6 +1380,7 @@ impl WorkspaceView {
                     color: found.and_then(|g| g.color.as_deref()).and_then(theme::tab_color),
                     active: self.active.is_some_and(|a| members.contains(&a)),
                     count: members.len(),
+                    tally: self.tally(&members, cx),
                     target: Target::Project(group),
                 })
             })
@@ -1409,7 +1446,8 @@ impl WorkspaceView {
                 TerminalEntry { id: t.state.id.clone(), name: t.display_name(), folder: paths::abbreviate(&t.info.cwd, &home, 3) }
             })
             .collect();
-        let view = cx.new(|cx| Palette::new(mode, root, terminals, window, cx));
+        let rendered = self.pane.editor.read(cx).is_rendered().filter(|_| !self.settings_open);
+        let view = cx.new(|cx| Palette::new(mode, root, terminals, rendered, window, cx));
         let sub = cx.subscribe_in(&view, window, |this, palette, e: &PaletteEvent, window, cx| {
             // A palette replaced by another (the palette's "Go to file…") may still report closing.
             if this.palette.as_ref().is_none_or(|p| &p.view != palette) {
@@ -1908,7 +1946,7 @@ impl WorkspaceView {
                 serde_json::json!({
                     "id": t.state.id, "name": t.display_name(), "cwd": t.info.cwd, "project": t.root(), "branch": t.info.branch,
                     "color": t.state.color, "group": t.state.group,
-                    "process": t.info.process, "active": self.active == Some(i), "screen": t.screen_text(), "selection": t.selection_text(), "grid": t.grid_layout(),
+                    "process": t.info.process, "status": format!("{:?}", t.status), "active": self.active == Some(i), "screen": t.screen_text(), "selection": t.selection_text(), "grid": t.grid_layout(),
                     "suggestions": suggestions, "suggested": suggested,
                 })
             })
@@ -1922,6 +1960,7 @@ impl WorkspaceView {
             "groups": self.ws.groups.iter().map(|g| serde_json::json!({"id": g.id, "name": g.name, "color": g.color})).collect::<Vec<_>>(),
             "projects": self.projects(cx).iter().map(|p| serde_json::json!({
                 "group": p, "name": self.project_name(p, cx), "count": self.project_members(p, cx).len(),
+                "dots": self.tally(&self.project_members(p, cx), cx).0.iter().filter(|(_, n)| *n > 0).map(|(s, n)| format!("{n} {s:?}")).collect::<Vec<_>>().join(", "),
                 "hue": format!("#{:06x}", self.project_hue_rgb(p)),
                 "active": self.active.is_some() && self.active_group(cx) == *p,
                 "section": self.section_of(p).and_then(|s| self.ws.sections.iter().find(|x| x.id == s)).map(|s| s.name.clone()),
@@ -1947,7 +1986,7 @@ impl WorkspaceView {
             "git": git.as_ref().map(|g| g.read(cx).file_names()).unwrap_or_default(),
             "gitRows": git.as_ref().map(|g| g.read(cx).test_rows()).unwrap_or_default(),
             "gitInfo": git.as_ref().map(|g| g.read(cx).test_info(cx)), "branch": self.branch.read(cx).test_state(),
-            "tabs": ed.tab_names(), "activeText": ed.active_text(cx), "activeDirty": ed.active_dirty(), "activePatch": ed.active_patch(),
+            "tabs": ed.tab_names(), "activeText": ed.active_text(cx), "activeDirty": ed.active_dirty(), "activePatch": ed.active_patch(), "rendered": ed.test_rendered(cx),
             // The accent as last drawn (a window sets it as it starts drawing).
             "accent": format!("#{:06x}", theme::hex(theme::AMBER)),
             "settingsPage": if self.settings_open { self.settings_page.as_ref().map(|p| p.read(cx).section().key()) } else { None },
@@ -2477,9 +2516,10 @@ impl WorkspaceView {
         div()
             .flex_none()
             .w_full()
-            .drag_over::<ExternalPaths>(|s, _, _, _| s.opacity(0.85))
+            .relative()
             .on_drop(cx.listener(|this, p: &ExternalPaths, window, cx| this.open_dropped(p.paths(), window, cx)))
             .child(bar)
+            .children(ui::drop_light(cx))
             .into_any_element()
     }
 
@@ -2515,7 +2555,7 @@ impl WorkspaceView {
             .enumerate()
             .map(|(n, e)| {
                 let tint = e.color.unwrap_or_else(|| ui::name_color(&e.name));
-                let tip = if n < 9 { format!("{}  (⌘{})", e.name, n + 1) } else { e.name.clone() };
+                let tip = e.tally.add_to(if n < 9 { format!("{}  (⌘{})", e.name, n + 1) } else { e.name.clone() });
                 let term = e.term;
                 div()
                     .id(("rail-square", n))
@@ -2572,6 +2612,12 @@ impl WorkspaceView {
                                         .child(e.count.min(99).to_string()),
                                 )
                             }),
+                    )
+                    // Over the square's corner, on a patch of the list's own colour to stand out on any
+                    // project's. Not in the square, whose border would be drawn across them.
+                    .children(
+                        ui::status_dots(e.tally.for_square())
+                            .map(|dots| dots.absolute().top(px(-1.)).right(px(5.)).p(px(2.)).rounded_full().bg(c(theme::RAIL))),
                     )
                     .into_any_element()
             })
@@ -2788,6 +2834,7 @@ impl WorkspaceView {
             .child(self.section_chevron(section, cx))
             .when(workspace, |d| d.child(ui::icon("icons/layers.svg", 14.).flex_none().text_color(if marked { c(theme::AMBER) } else { c(theme::MUTED) })))
             .child(div().flex_1().min_w_0().child(name))
+            .children(self.folded_dots(section, cx))
             .child(div().flex_none().font_weight(FontWeight::NORMAL).text_color(c(theme::FAINT)).child(count.to_string()));
         drop_mark(header, mark(&self.rail_drop, &Target::Section(sid.clone())), false)
             .child(
@@ -2810,6 +2857,7 @@ impl WorkspaceView {
         let home = paths::home();
         let list = cx.global::<Settings>().file.terminal_list.clone();
         let members = self.project_members(project, cx);
+        let tally = self.tally(&members, cx);
         let Some(shown) = self.project_tab(project, cx).map(|i| self.terminals[i].read(cx)) else { return div().into_any_element() };
         let group = project.as_ref().and_then(|g| self.ws.groups.iter().find(|x| &x.id == g)).cloned();
         let key = project.clone().unwrap_or_else(|| "none".into());
@@ -2871,7 +2919,7 @@ impl WorkspaceView {
             })
             .when(!active, |d| d.hover(|s| s.bg(c(theme::HOVER))))
             .when(!renaming, |d| d.on_drag(Dragged::Project(project.clone()), move |_, at, _, cx| cx.new(|_| ui::DragLabel::new(label.clone(), at))))
-            .tooltip(ui::tooltip(paths::tildify(&shown.info.cwd, &home)))
+            .tooltip(ui::tooltip(tally.add_to(paths::tildify(&shown.info.cwd, &home))))
             .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| match &click_gid {
                 Some(gid) if e.click_count() >= 2 => this.start_rename_group(gid, window, cx),
                 _ => this.select_project(click_project.clone(), window, cx),
@@ -2883,6 +2931,7 @@ impl WorkspaceView {
                     .gap(px(8.))
                     .child(swatch(group.as_ref().and_then(|g| g.color.as_deref())))
                     .child(name)
+                    .children(ui::status_dots(tally))
                     .child(div().flex_none().text_size(px(11.5)).text_color(c(theme::FAINT)).child(members.len().to_string())),
             )
             .children(folder.map(|f| div().mt(px(1.)).pl(px(18.)).truncate().text_size(px(12.)).text_color(c(theme::MUTED)).child(f)))
@@ -2956,6 +3005,7 @@ impl WorkspaceView {
         let home = paths::home();
         let show_program = cx.global::<Settings>().file.terminal_list.show_program;
         let members = self.project_members(project, cx);
+        let tally = self.tally(&members, cx);
         let Some(shown) = self.project_tab(project, cx).map(|i| self.terminals[i].read(cx)) else { return div().into_any_element() };
         let group = project.as_ref().and_then(|g| self.ws.groups.iter().find(|x| &x.id == g)).cloned();
         let key = project.clone().unwrap_or_else(|| "none".into());
@@ -2973,12 +3023,12 @@ impl WorkspaceView {
         };
         let running: Vec<String> =
             if show_program { members.iter().filter_map(|&i| self.terminals[i].read(cx).info.process.clone()).collect() } else { vec![] };
-        let tip = format!(
+        let tip = tally.add_to(format!(
             "{}{}{}",
             paths::tildify(&shown.info.cwd, &home),
             shown.info.branch.as_ref().map(|b| format!(" on {b}")).unwrap_or_default(),
             if n < 9 { format!("  (⌘{})", n + 1) } else { String::new() }
-        );
+        ));
         let (click_project, click_gid) = (project.clone(), group.as_ref().map(|g| g.id.clone()));
         let chip = div()
             .id(SharedString::from(format!("project-{key}")))
@@ -3006,6 +3056,7 @@ impl WorkspaceView {
             }))
             .child(swatch(group.as_ref().and_then(|g| g.color.as_deref())))
             .child(name)
+            .children(ui::status_dots(tally))
             .child(div().flex_none().text_size(px(11.5)).text_color(c(theme::FAINT)).child(members.len().to_string()))
             .when(!running.is_empty(), |d| {
                 d.child(div().flex_none().max_w(px(96.)).truncate().text_size(px(11.5)).text_color(self.project_hue(project)).child(running.join(", ")))
@@ -3084,6 +3135,7 @@ impl WorkspaceView {
             .child(self.section_chevron(section, cx))
             .when(workspace, |d| d.child(ui::icon("icons/layers.svg", 13.).flex_none().text_color(if marked { c(theme::AMBER) } else { c(theme::MUTED) })))
             .child(div().min_w_0().child(name))
+            .children(self.folded_dots(section, cx))
             .child(div().flex_none().font_weight(FontWeight::NORMAL).text_color(c(theme::FAINT)).child(count.to_string()));
         drop_mark(chip, mark(&self.rail_drop, &Target::Section(sid)), true)
             .context_menu(move |m, w, cx| section_menu(weak.clone(), menu_sid.clone(), m, w, cx))
@@ -3139,7 +3191,7 @@ impl WorkspaceView {
             .bg(c(theme::RAIL))
             .border_b_1()
             .border_color(c(theme::LINE))
-            .drag_over::<ExternalPaths>(|s, _, _, _| s.bg(c(theme::HOVER)))
+            .relative()
             .on_drop(cx.listener(|this, p: &ExternalPaths, window, cx| this.open_dropped(p.paths(), window, cx)))
             .child(
                 div()
@@ -3160,6 +3212,7 @@ impl WorkspaceView {
                     })),
             )
             .child(new_button)
+            .children(ui::drop_light(cx))
             .into_any_element()
     }
 
@@ -3194,6 +3247,7 @@ impl WorkspaceView {
             paths::tildify(&t.info.cwd, &home),
             if n < 9 { format!("  (⌘{})", n + 1) } else { String::new() }
         );
+        let tip = t.status.label().map(|said| format!("{tip}  ·  {said}")).unwrap_or(tip);
         // A coloured terminal's tab is tinted, as its row is in the list.
         let tint = t.state.color.as_deref().and_then(theme::tab_color);
         let k = list.color_strength;
@@ -3231,6 +3285,7 @@ impl WorkspaceView {
             .when(!renaming, |d| d.on_drag(Dragged::Term(id.clone()), move |_, at, _, cx| cx.new(|_| ui::DragLabel::new(label.clone(), at))))
             .children(project.map(|(color, _)| swatch(color.as_deref())))
             .child(name)
+            .children(ui::status_dots(self.tally(&[ix], cx)))
             .children(process.map(|p| div().flex_none().text_size(px(11.5)).text_color(c(theme::AMBER)).child(p)));
         drop_mark(tab, mark(&self.tab_drop, &Target::Term(id.clone())), true)
             .child(
@@ -3371,6 +3426,7 @@ impl Render for WorkspaceView {
             .on_action(cx.listener(|this, _: &CommandPalette, window, cx| this.open_palette(PaletteMode::Commands, window, cx)))
             .on_action(cx.listener(|this, _: &QuickOpen, window, cx| this.open_palette(PaletteMode::Open, window, cx)))
             .on_action(cx.listener(|this, _: &FormatDocument, window, cx| this.format_document(window, cx)))
+            .on_action(cx.listener(|this, _: &ToggleRendered, window, cx| this.pane.editor.update(cx, |ed, cx| ed.toggle_rendered(window, cx))))
             .on_action(cx.listener(|this, _: &ToggleSidebar, window, cx| this.toggle_sidebar(window, cx)))
             .on_action(cx.listener(|this, _: &ClearTerminal, _, cx| {
                 if let Some(t) = this.active.and_then(|i| this.terminals.get(i)).cloned() {
@@ -3439,8 +3495,10 @@ impl Render for WorkspaceView {
                                     .min_w(px(240.))
                                     .h_full()
                                     .flex_none()
+                                    .relative()
                                     .on_drop(cx.listener(|this, p: &ExternalPaths, window, cx| this.open_dropped(p.paths(), window, cx)))
-                                    .child(editor),
+                                    .child(editor)
+                                    .children(ui::drop_light(cx)),
                             )
                         })),
                 )
