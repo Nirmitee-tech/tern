@@ -45,6 +45,14 @@ pub struct Group {
     /// Id of the section the group is filed under in the project list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub section: Option<String>,
+    /// The project's folder, kept with it so that it stays when its last terminal closes. Older
+    /// files have none: it is taken from the group's first terminal on load.
+    #[serde(default, skip_serializing_if = "no_path")]
+    pub folder: PathBuf,
+}
+
+fn no_path(p: &Path) -> bool {
+    p.as_os_str().is_empty()
 }
 
 /// A named heading in the project list that holds several projects (groups).
@@ -143,6 +151,10 @@ pub struct Workspace {
     pub sections: Vec<Section>,
     #[serde(default)]
     pub active_terminal_id: Option<String>,
+    /// The key in `projects` of the project (or workspace) on screen when no terminal is: one whose
+    /// terminals were all closed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shown: Option<String>,
     /// The shown project's open files, active file and side panel (`layout.panel`), as older
     /// versions and the Electron version read them. Every project's own are in `projects`.
     #[serde(default)]
@@ -182,6 +194,7 @@ impl Workspace {
             name: crate::paths::file_name(folder),
             folder: folder.to_path_buf(),
             active_terminal_id: Some(t.id.clone()),
+            shown: None,
             terminals: vec![t],
             groups: vec![],
             sections: vec![],
@@ -231,9 +244,13 @@ impl Workspace {
                 t.group = None;
             }
         }
-        // A group with no terminals left is gone, and so is a section with no groups left.
-        let used: std::collections::HashSet<String> = self.terminals.iter().filter_map(|t| t.group.clone()).collect();
-        self.groups.retain(|g| used.contains(&g.id));
+        // A project keeps its folder; an older file's is the folder of its first terminal.
+        for g in self.groups.iter_mut().filter(|g| !g.folder.is_absolute()) {
+            let first = self.terminals.iter().find(|t| t.group.as_ref() == Some(&g.id));
+            g.folder = first.map(|t| t.project.clone()).unwrap_or_default();
+        }
+        // A group with neither a folder nor a terminal is gone, and so is a section with no groups left.
+        self.groups.retain(|g| g.folder.is_absolute());
         let mut seen = std::collections::HashSet::new();
         self.sections.retain(|s| !s.id.is_empty() && seen.insert(s.id.clone()));
         for g in &mut self.groups {
@@ -248,7 +265,13 @@ impl Workspace {
                 s.name = "Section".into();
             }
         }
-        if !self.active_terminal_id.as_ref().is_some_and(|id| self.terminals.iter().any(|t| &t.id == id)) {
+        let mut live: std::collections::HashSet<String> = self.terminals.iter().map(|t| project_key(&t.group)).collect();
+        live.extend(self.groups.iter().map(|g| g.id.clone()));
+        live.extend(self.sections.iter().map(|s| workspace_key(&s.id)));
+        self.shown = self.shown.take().filter(|k| !k.is_empty() && live.contains(k));
+        if self.shown.is_some() {
+            self.active_terminal_id = None;
+        } else if !self.active_terminal_id.as_ref().is_some_and(|id| self.terminals.iter().any(|t| &t.id == id)) {
             self.active_terminal_id = self.terminals.first().map(|t| t.id.clone());
         }
         self.open_files.retain(|f| f.is_absolute());
@@ -256,8 +279,6 @@ impl Workspace {
             self.active_file = self.open_files.first().cloned();
         }
         // Each project's, and each section's (its files and panel as a workspace).
-        let mut live: std::collections::HashSet<String> = self.terminals.iter().map(|t| project_key(&t.group)).collect();
-        live.extend(self.sections.iter().map(|s| workspace_key(&s.id)));
         self.projects.retain(|k, _| live.contains(k));
         for v in self.projects.values_mut() {
             v.open_files.retain(|f| f.is_absolute());
@@ -616,6 +637,43 @@ mod tests {
             w.projects["g2"],
             ProjectView { open_files: vec![PathBuf::from("/q/b.ts")], active_file: Some(PathBuf::from("/q/b.ts")), preview: None, panel: Some(Panel::Git) }
         );
+    }
+
+    #[test]
+    fn a_project_with_a_folder_outlives_its_terminals() {
+        let text = r#"{"workspaces":[{"id":"w","name":"w","folder":"/p/a",
+            "terminals":[{"id":"t","cwd":"/p/a/src","project":"/p/a","group":"ga"}],
+            "groups":[{"id":"ga","name":"a"},{"id":"gb","name":"b","folder":"/p/b","section":"s"},{"id":"gc","name":"c"}],
+            "sections":[{"id":"s","name":"S"}],
+            "projects":{"gb":{"panel":"files"},"gc":{"panel":"git"}},"shown":"gb"}]}"#;
+        let ws = &parse_state(text).workspaces[0];
+        let ids: Vec<&str> = ws.groups.iter().map(|g| g.id.as_str()).collect();
+        assert_eq!(ids, ["ga", "gb"], "gc has neither a terminal nor a folder");
+        assert_eq!(ws.groups[0].folder, PathBuf::from("/p/a"), "filled from its first terminal's project");
+        assert_eq!(ws.sections.len(), 1, "a section holding only an empty project stays");
+        assert!(ws.projects.contains_key("gb") && !ws.projects.contains_key("gc"));
+        assert_eq!(ws.shown.as_deref(), Some("gb"));
+        assert_eq!(ws.active_terminal_id, None, "the window opens on the empty project, not on a terminal");
+    }
+
+    #[test]
+    fn shown_is_dropped_when_it_names_nothing() {
+        let text = r#"{"workspaces":[{"id":"w","name":"w","folder":"/p/a",
+            "terminals":[{"id":"t","cwd":"/p/a","group":"ga"}],"groups":[{"id":"ga","name":"a"}],"shown":"gone"}]}"#;
+        let ws = &parse_state(text).workspaces[0];
+        assert_eq!(ws.shown, None);
+        assert_eq!(ws.active_terminal_id.as_deref(), Some("t"));
+    }
+
+    #[test]
+    fn an_older_file_keeps_every_group_where_it_was() {
+        let text = r#"{"workspaces":[{"id":"w","name":"w","folder":"/p/a",
+            "terminals":[{"id":"t","cwd":"/p/a","group":"ga"},{"id":"u","cwd":"/p/b","group":"gb"}],
+            "groups":[{"id":"gb","name":"b"},{"id":"ga","name":"a"}]}]}"#;
+        let ws = &parse_state(text).workspaces[0];
+        let got: Vec<(&str, &Path)> = ws.groups.iter().map(|g| (g.id.as_str(), g.folder.as_path())).collect();
+        assert_eq!(got, [("gb", Path::new("/p/b")), ("ga", Path::new("/p/a"))]);
+        assert!(!serde_json::to_string(ws).unwrap().contains("shown"), "saved only when no terminal is on screen");
     }
 
     #[test]

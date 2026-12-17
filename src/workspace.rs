@@ -1070,9 +1070,10 @@ impl WorkspaceView {
         });
     }
 
-    fn create_group(&mut self, name: String) -> String {
+    /// A new group for a project whose folder is `folder`.
+    fn create_group(&mut self, name: String, folder: PathBuf) -> String {
         let used: Vec<Option<String>> = self.ws.groups.iter().map(|g| g.color.clone()).collect();
-        let group = Group { id: new_id(), name, color: Some(theme::next_group_color(&used)), section: None };
+        let group = Group { id: new_id(), name, color: Some(theme::next_group_color(&used)), section: None, folder };
         let id = group.id.clone();
         self.ws.groups.push(group);
         id
@@ -1085,7 +1086,7 @@ impl WorkspaceView {
         let root = self.terminals[ix].read(cx).root();
         let members: Vec<usize> = (0..self.terminals.len()).filter(|&i| self.terminals[i].read(cx).root() == root).collect();
         let existing = self.terminals[ix].read(cx).state.group.clone().or_else(|| members.iter().find_map(|&i| self.terminals[i].read(cx).state.group.clone()));
-        let gid = existing.unwrap_or_else(|| self.create_group(paths::file_name(&root)));
+        let gid = existing.unwrap_or_else(|| self.create_group(paths::file_name(&root), root.clone()));
         for i in members {
             let gid = gid.clone();
             self.terminals[i].update(cx, |t, _| t.state.group = Some(gid));
@@ -1103,8 +1104,8 @@ impl WorkspaceView {
     /// Start a group with this terminal, and let you name it.
     fn move_to_new_group(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some(ix) = self.term_ix(id, cx) else { return };
-        let name = paths::file_name(&self.terminals[ix].read(cx).root());
-        let gid = self.create_group(name);
+        let root = self.terminals[ix].read(cx).root();
+        let gid = self.create_group(paths::file_name(&root), root);
         self.move_to_group(id, Some(gid.clone()), cx);
         self.later(cx, move |this, window, cx| this.start_rename_group(&gid, window, cx));
     }
@@ -1285,7 +1286,8 @@ impl WorkspaceView {
     /// project can be renamed or coloured. Returns the group's id.
     fn adopt_loose(&mut self, cx: &mut Context<Self>) -> String {
         let name = self.project_name(&None, cx);
-        let gid = self.create_group(name);
+        let folder = self.project_tab(&None, cx).map(|i| self.terminals[i].read(cx).root()).unwrap_or_default();
+        let gid = self.create_group(name, folder);
         for i in self.project_members(&None, cx) {
             let g = gid.clone();
             self.terminals[i].update(cx, |t, _| t.state.group = Some(g));
@@ -1359,7 +1361,7 @@ impl WorkspaceView {
 
     /// A folder as a new project, with one terminal in it, at the end of the list.
     fn add_project(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
-        let gid = self.create_group(paths::file_name(&dir));
+        let gid = self.create_group(paths::file_name(&dir), dir.clone());
         self.add_terminal(dir, None, Some(gid), self.terminals.len(), cx);
     }
 
@@ -1806,7 +1808,8 @@ impl WorkspaceView {
                         if current.is_some() && self.project_members(&current, cx).len() == 1 {
                             self.file_project(current.clone(), None, cx)
                         } else {
-                            Some(self.create_group(paths::file_name(&self.terminals[ix].read(cx).root())))
+                            let root = self.terminals[ix].read(cx).root();
+                            Some(self.create_group(paths::file_name(&root), root))
                         }
                     }
                 };
@@ -3856,15 +3859,16 @@ mod tests {
     // Not a glob: GPUI's own #[test] macro would replace the standard one.
     use super::{Owner, owner_in};
     use crate::store::{Group, Section, Workspace};
+    use std::path::PathBuf;
 
     fn workspace() -> Workspace {
         let mut ws = Workspace::new(std::path::Path::new("/tmp/tern-ws"));
         ws.groups = vec![
-            Group { id: "a1".into(), name: "argocd".into(), color: None, section: Some("s1".into()) },
-            Group { id: "b2".into(), name: "deploy".into(), color: None, section: Some("s1".into()) },
-            Group { id: "c3".into(), name: "site".into(), color: None, section: None },
+            Group { id: "a1".into(), name: "argocd".into(), color: None, section: Some("s1".into()), folder: PathBuf::new() },
+            Group { id: "b2".into(), name: "deploy".into(), color: None, section: Some("s1".into()), folder: PathBuf::new() },
+            Group { id: "c3".into(), name: "site".into(), color: None, section: None, folder: PathBuf::new() },
             // Filed under a section that no longer exists.
-            Group { id: "d4".into(), name: "old".into(), color: None, section: Some("gone".into()) },
+            Group { id: "d4".into(), name: "old".into(), color: None, section: Some("gone".into()), folder: PathBuf::new() },
         ];
         ws.sections = vec![Section { id: "s1".into(), name: "NSDL_Deployment".into(), collapsed: false }];
         ws
