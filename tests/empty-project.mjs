@@ -1,6 +1,7 @@
 // Checks a project with no terminal through the control socket (TERN_TEST=1): closing a project's last terminal
 // (or its shell exiting) keeps the project in the list, on screen, with its open files and its panel, while a project
-// emptied by moving its terminals away goes as before.
+// emptied by moving its terminals away goes as before. It is selected, gets terminals and keeps its place like any
+// other, leaves only with Close project (an unsaved file moves on), and comes back after a restart.
 // Build first: cargo build --features test-support   Usage: node tests/empty-project.mjs [binary]
 // Screenshots go to $TERN_SHOTS (default /tmp).
 import { execFileSync, spawn } from 'node:child_process';
@@ -165,6 +166,89 @@ try {
     const s = await t.waitFor((s) => s.terminals.length === 0);
     check(proj(s) === 'C:0*', `the project stays when its shell exits (${proj(s)})`);
     check(s.groups.length === 1 && s.groups[0].color === null && s.groups[0].folder === C, `as a project of its own, with no colour (${JSON.stringify(s.groups)})`);
+    await t.quit();
+  }
+
+  // Close project takes it out of the list; an unsaved file moves to the project shown next.
+  {
+    const ud = setup('close', { folder: A, activeTerminalId: 'a',
+      terminals: [{ id: 'a', cwd: A, group: 'gA' }, { id: 'b', cwd: B, group: 'gB' }],
+      groups: [{ id: 'gA', name: 'A' }, { id: 'gB', name: 'B' }] });
+    const t = await launch(ud);
+    await t.waitFor((s) => s.terminals.length === 2);
+    await t.send({ cmd: 'open', path: path.join(A, 'a.md') });
+    await t.waitFor((s) => s.tabs.includes('a.md'));
+    await t.send({ cmd: 'editor_set', text: '# a.md\nnot saved\n' });
+    await t.send({ cmd: 'project', op: 'close', index: 0 });
+    const asked = (await t.send({ cmd: 'state' })).prompt;
+    check(asked?.message === 'Close A and its terminal?', `it asks first when a terminal is open (${JSON.stringify(asked)})`);
+    await t.send({ cmd: 'prompt', answer: 'Close' });
+    let s = await t.waitFor((s) => s.projects.length === 1 && s.tabs.includes('a.md'));
+    check(proj(s) === 'B:1*' && s.terminals.length === 1, `the project and its terminal are gone (${proj(s)})`);
+    check(JSON.stringify(s.tabs) === '["a.md"]' && s.activeDirty, `its unsaved file moved to the project shown (${JSON.stringify(s.tabs)})`);
+    await t.send({ cmd: 'action', name: 'close_terminal' });
+    await t.waitFor((s) => s.terminals.length === 0);
+    await t.send({ cmd: 'project', op: 'close', index: 0 });
+    s = await t.waitFor((s) => s.projects.length === 0 && s.tabs.includes('a.md'));
+    check(s.projects.length === 0 && (await t.send({ cmd: 'state' })).prompt == null, 'an empty project closes without a question');
+    check(s.emptyScreen === 'No terminals open.', `with no project left the screen says so (${s.emptyScreen})`);
+    check(JSON.stringify(s.tabs) === '["a.md"]' && s.activeDirty && !s.branch.label, `and the unsaved file is still there, with no branch in the title bar (${JSON.stringify(s.tabs)} ${JSON.stringify(s.branch.label)})`);
+    await t.send({ cmd: 'project', op: 'new', path: C });
+    s = await t.waitFor((s) => s.terminals.length === 1 && s.terminals[0].active);
+    check(proj(s) === 'C:1*' && JSON.stringify(s.tabs) === '["a.md"]', `and it goes along to the next project opened (${proj(s)} ${JSON.stringify(s.tabs)})`);
+    await t.quit();
+  }
+
+  // Closing one that is not on screen changes nothing on screen.
+  {
+    const ud = setup('away', { folder: A, activeTerminalId: 'a',
+      terminals: [{ id: 'a', cwd: A, group: 'gA' }, { id: 'b', cwd: B, group: 'gB' }, { id: 'c', cwd: C, group: 'gC' }, { id: 'c2', cwd: C, group: 'gC' }],
+      groups: [{ id: 'gA', name: 'A' }, { id: 'gB', name: 'B' }, { id: 'gC', name: 'C' }] });
+    const t = await launch(ud);
+    await t.waitFor((s) => s.terminals.length === 4);
+    await t.send({ cmd: 'project', op: 'close', index: 2 });
+    const asked = (await t.send({ cmd: 'state' })).prompt;
+    check(asked?.message === 'Close C and its 2 terminals?', `it says how many terminals close (${JSON.stringify(asked?.message)})`);
+    await t.send({ cmd: 'prompt', answer: 'Close' });
+    let s = await t.waitFor((s) => s.projects.length === 2);
+    check(proj(s) === 'A:1* B:1' && s.terminals.find((x) => x.active)?.id === 'a', `another project closes out of sight (${proj(s)})`);
+    // The menu's Close terminal keeps the project.
+    await t.send({ cmd: 'project', op: 'close_terminals', index: 1 });
+    await t.send({ cmd: 'prompt', answer: 'Close' });
+    s = await t.waitFor((s) => s.terminals.length === 1);
+    check(proj(s) === 'A:1* B:0', `Close terminal in its menu keeps the project (${proj(s)})`);
+    await t.quit();
+  }
+
+  // Over a restart: the empty project is still there and on screen, and no terminal starts by itself.
+  {
+    const ud = setup('restart', { folder: A, activeTerminalId: 'a',
+      terminals: [{ id: 'a', cwd: A, group: 'gA' }, { id: 'b', cwd: B, group: 'gB' }],
+      groups: [{ id: 'gA', name: 'A' }, { id: 'gB', name: 'B' }] });
+    let t = await launch(ud);
+    await t.waitFor((s) => s.terminals.length === 2);
+    await t.send({ cmd: 'open', path: path.join(A, 'a.md') });
+    await t.send({ cmd: 'action', name: 'close_terminal' });
+    await t.waitFor((s) => s.terminals.length === 1);
+    await t.quit();
+    t = await launch(ud);
+    let s = await t.waitFor((s) => s.projects.length === 2 && s.tabs.includes('a.md'));
+    check(proj(s) === 'A:0* B:1' && JSON.stringify(s.tabs) === '["a.md"]', `the empty project comes back on screen with its file (${proj(s)})`);
+    await t.send({ cmd: 'key', key: 't', mods: 'cmd' });
+    s = await t.waitFor((s) => s.terminals.length === 2);
+    check(proj(s) === 'A:1* B:1', `and ⌘T opens its terminal straight away (${proj(s)})`);
+    await t.send({ cmd: 'action', name: 'close_terminal' });
+    await t.waitFor((s) => s.terminals.length === 1);
+    await t.send({ cmd: 'project', op: 'select', index: 1 });
+    await t.waitFor((s) => s.projects[1].active);
+    await t.send({ cmd: 'action', name: 'close_terminal' });
+    await t.waitFor((s) => s.terminals.length === 0);
+    await t.quit();
+    t = await launch(ud);
+    await t.waitFor((s) => s.projects.length === 2);
+    await sleep(600);
+    s = await t.state();
+    check(s.terminals.length === 0 && proj(s) === 'A:0 B:0*', `a window with only empty projects starts no terminal (${proj(s)}, ${s.terminals.length} terminals)`);
     await t.quit();
   }
 } catch (e) {

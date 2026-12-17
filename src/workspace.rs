@@ -1329,14 +1329,16 @@ impl WorkspaceView {
         self.add_terminal(dir, folder, project, at, cx);
     }
 
-    /// Close every terminal in a group, after asking.
-    fn close_group(&mut self, gid: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_project(Some(gid.to_string()), window, cx);
-    }
-
-    /// Close every terminal in a project (a group, or the terminals in no group), after asking.
-    fn close_project(&mut self, project: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+    /// Close every terminal in a project (a group, or the terminals in no group), after asking. The
+    /// project stays in the list; `remove` takes it out too, and one with no terminal goes unasked.
+    fn close_project(&mut self, project: Option<String>, remove: bool, window: &mut Window, cx: &mut Context<Self>) {
         let members: Vec<Entity<TerminalView>> = self.project_members(&project, cx).into_iter().map(|i| self.terminals[i].clone()).collect();
+        if members.is_empty() {
+            if let Some(gid) = project.filter(|_| remove) {
+                self.remove_project(&gid, window, cx);
+            }
+            return;
+        }
         let name = self.project_name(&project, cx);
         let running: Vec<String> = members.iter().filter_map(|t| t.read(cx).info.process.clone()).collect();
         let detail = if running.is_empty() {
@@ -1344,21 +1346,55 @@ impl WorkspaceView {
         } else {
             format!("{} still running and will be stopped.", running.join(", ") + if running.len() == 1 { " is" } else { " are" })
         };
-        let n = members.len();
-        let message = if n == 1 { format!("Close the terminal in {name}?") } else { format!("Close the {n} terminals in {name}?") };
+        let message = match (remove, members.len()) {
+            (false, 1) => format!("Close the terminal in {name}?"),
+            (false, n) => format!("Close the {n} terminals in {name}?"),
+            (true, 1) => format!("Close {name} and its terminal?"),
+            (true, n) => format!("Close {name} and its {n} terminals?"),
+        };
         let answer = window.prompt(PromptLevel::Warning, &message, Some(&detail), &["Close", "Cancel"], cx);
         cx.spawn_in(window, async move |this, cx| {
             if answer.await == Ok(0) {
-                let _ = this.update(cx, |this, cx| {
+                let _ = this.update_in(cx, |this, window, cx| {
+                    // The terminals in no group become one, which is what is removed.
+                    let gid = if remove { project.or_else(|| this.keep_loose(cx)) } else { None };
                     for t in members {
                         if let Some(ix) = this.terminals.iter().position(|x| *x == t) {
                             this.remove_terminal(ix, cx);
                         }
                     }
+                    if let Some(gid) = gid {
+                        this.remove_project(&gid, window, cx);
+                    }
                 });
             }
         })
         .detach();
+    }
+
+    /// Take a project out of the list, once it has no terminal. Its files close with it, except those
+    /// with unsaved changes (see `match_panes`). If it was on screen the next project takes its place,
+    /// or the one before it.
+    fn remove_project(&mut self, gid: &str, window: &mut Window, cx: &mut Context<Self>) {
+        // One opened in it while the question was up keeps it.
+        if !self.idle.contains(gid) {
+            return;
+        }
+        let project = Some(gid.to_string());
+        let order = self.projects(cx);
+        let was_shown = self.shown_project(cx).as_ref() == Some(&project);
+        let at = order.iter().position(|p| *p == project).unwrap_or(0);
+        let next = order.get(at + 1).or_else(|| order.get(at.checked_sub(1)?)).cloned();
+        self.idle.remove(gid);
+        self.recent_tab.remove(&project);
+        self.prune_groups(cx);
+        match next {
+            _ if !was_shown => self.sync_shown(window, cx),
+            Some(next) => self.select_project(next, window, cx),
+            None => self.show_empty(Owner::Project(None), window, cx),
+        }
+        self.save(cx);
+        cx.notify();
     }
 
     fn start_rename_group(&mut self, gid: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -2293,7 +2329,7 @@ impl WorkspaceView {
                         Some(p) => self.add_project(PathBuf::from(p), cx),
                         None => return serde_json::json!({"error": "path missing"}),
                     },
-                    op @ ("select" | "rename" | "color" | "copy_path" | "new_terminal" | "new_section" | "to_section") => {
+                    op @ ("select" | "rename" | "color" | "copy_path" | "new_terminal" | "new_section" | "to_section" | "close" | "close_terminals") => {
                         // As the project's row and its menu do. "to_section" takes a section's place in
                         // the list as value, or null for none.
                         let ix = req["index"].as_u64().unwrap_or(0) as usize;
@@ -2304,6 +2340,7 @@ impl WorkspaceView {
                             "color" => self.color_project(p, req["value"].as_str().map(String::from), cx),
                             "copy_path" => self.copy_project_path(&p, cx),
                             "new_section" => self.move_to_new_section(p, cx),
+                            "close" | "close_terminals" => self.close_project(p, op == "close", window, cx),
                             "to_section" => {
                                 let sid = req["value"].as_u64().and_then(|n| self.sections(cx).get(n as usize).map(|s| s.id.clone()));
                                 self.move_to_section(p, sid, cx);
@@ -3967,8 +4004,7 @@ fn project_menu(ws: WeakEntity<WorkspaceView>, project: Option<String>, menu: Po
     menu = menu.submenu("Colour", window, cx, move |m, _, _| color_items(m, None, pick.clone()));
     menu = section_items(&ws, None, menu, window, cx);
     menu = menu.item(PopupMenuItem::new("New terminal").on_click(on_ws(&ws, |v, _, cx| v.new_terminal_in_project(None, cx))));
-    let label = if count == 1 { "Close terminal".to_string() } else { format!("Close {count} terminals") };
-    menu.separator().item(PopupMenuItem::new(label).on_click(on_ws(&ws, |v, _, cx| v.later(cx, |v, window, cx| v.close_project(None, window, cx)))))
+    close_items(&ws, None, count, menu.separator())
 }
 
 fn group_menu(ws: WeakEntity<WorkspaceView>, gid: String, menu: PopupMenu, window: &mut Window, cx: &mut Context<PopupMenu>) -> PopupMenu {
@@ -3994,12 +4030,28 @@ fn group_menu(ws: WeakEntity<WorkspaceView>, gid: String, menu: PopupMenu, windo
     menu = section_items(&ws, Some(gid.clone()), menu, window, cx);
     let g = gid.clone();
     menu = menu.item(PopupMenuItem::new("New terminal").on_click(on_ws(&ws, move |v, _, cx| v.new_terminal_in_group(&g, cx)))).separator();
-    let g = gid.clone();
-    let label = if count == 1 { "Close terminal".to_string() } else { format!("Close {count} terminals") };
-    menu.item(PopupMenuItem::new(label).on_click(on_ws(&ws, move |v, _, cx| {
-        let g = g.clone();
-        v.later(cx, move |v, window, cx| v.close_group(&g, window, cx));
-    })))
+    close_items(&ws, Some(gid), count, menu)
+}
+
+/// The end of a project's menu: close its `count` terminals, which keeps the project, or close it.
+fn close_items(ws: &WeakEntity<WorkspaceView>, project: Option<String>, count: usize, menu: PopupMenu) -> PopupMenu {
+    let item = |label: String, remove: bool| {
+        let project = project.clone();
+        PopupMenuItem::new(label).on_click(on_ws(ws, move |v, _, cx| {
+            let project = project.clone();
+            v.later(cx, move |v, window, cx| v.close_project(project, remove, window, cx));
+        }))
+    };
+    let terminals = match count {
+        0 => None,
+        1 => Some("Close terminal".to_string()),
+        n => Some(format!("Close {n} terminals")),
+    };
+    let menu = match terminals {
+        Some(label) => menu.item(item(label, false)),
+        None => menu,
+    };
+    menu.item(item("Close project".into(), true))
 }
 
 /// A project's "Move to section" (the sections there are, and a new one) and "Remove from section".
