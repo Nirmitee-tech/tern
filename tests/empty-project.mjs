@@ -75,6 +75,63 @@ try {
     check(!s.terminals.some((x) => x.active), 'no other project\'s terminal takes the screen');
     check(JSON.stringify(s.tabs) === '["a.md"]' && s.panel === 'files', `its file and panel stay (${JSON.stringify(s.tabs)} ${s.panel})`);
     check(s.groups.find((g) => g.id === 'gA')?.folder === A, 'it keeps its folder');
+    // Another project and back: the empty one is a row like any other.
+    await t.send({ cmd: 'project', op: 'select', index: 1 });
+    s = await t.waitFor((s) => s.projects[1].active);
+    check(proj(s) === 'A:0 B:2*' && s.terminals.some((x) => x.active) && s.tabs.length === 0, `B shows its own tabs and files (${proj(s)})`);
+    await t.send({ cmd: 'project', op: 'select', index: 0 });
+    s = await t.waitFor((s) => s.projects[0].active);
+    check(proj(s) === 'A:0* B:2' && s.tabBar.length === 0 && JSON.stringify(s.tabs) === '["a.md"]', `A comes back empty, with its file (${proj(s)} ${JSON.stringify(s.tabs)})`);
+    check(s.files.includes('a.md'), `its file browser shows its folder (${JSON.stringify(s.files)})`);
+    // ⌘T by a real key: the screen with no terminal still hears the keyboard.
+    await t.send({ cmd: 'key', key: 't', mods: 'cmd' });
+    s = await t.waitFor((s) => s.terminals.length === 3);
+    const fresh = s.terminals.find((x) => x.active);
+    check(fresh?.group === 'gA' && fresh?.cwd === A, `⌘T opens a terminal in the empty project's folder (${fresh?.group} ${fresh?.cwd})`);
+    check(proj(s) === 'A:1* B:2', `and the project stays first in the list (${proj(s)})`);
+    await t.send({ cmd: 'action', name: 'close_terminal' });
+    await t.waitFor((s) => s.terminals.length === 2);
+    // New terminal in its own menu, while another project is on screen: it opens in the empty project's folder.
+    await t.send({ cmd: 'project', op: 'select', index: 1 });
+    await t.waitFor((s) => s.projects[1].active);
+    await t.send({ cmd: 'project', op: 'new_terminal', index: 0 });
+    s = await t.waitFor((s) => s.terminals.length === 3 && s.terminals.some((x) => x.active && x.group === 'gA'));
+    const menu = s.terminals.find((x) => x.active);
+    check(menu?.cwd === A && proj(s) === 'A:1* B:2', `New terminal on an empty project opens in its folder, and it stays first (${menu?.cwd}, ${proj(s)})`);
+    await t.send({ cmd: 'action', name: 'close_terminal' });
+    await t.waitFor((s) => s.terminals.length === 2);
+    // "Open a terminal here" in its file browser: the terminal is the project's.
+    await t.send({ cmd: 'explorer', op: 'terminal', dir: A });
+    s = await t.waitFor((s) => s.terminals.length === 3 && s.terminals.some((x) => x.active));
+    check(proj(s) === 'A:1* B:2', `a terminal opened from its files joins it (${proj(s)})`);
+    await t.send({ cmd: 'action', name: 'close_terminal' });
+    await t.waitFor((s) => s.terminals.length === 2);
+    // The keyboard comes back to the window when the Settings page closes over an empty project.
+    await t.send({ cmd: 'settings_page', op: 'open' });
+    await t.send({ cmd: 'settings_page', op: 'close' });
+    await t.send({ cmd: 'key', key: 't', mods: 'cmd' });
+    s = await t.waitFor((s) => s.terminals.length === 3);
+    check(proj(s) === 'A:1* B:2', `⌘T still works after Settings was open (${proj(s)})`);
+    await t.send({ cmd: 'action', name: 'close_terminal' });
+    await t.waitFor((s) => s.terminals.length === 2);
+    // Its folder opened from outside shows it rather than adding it again.
+    await t.send({ cmd: 'project', op: 'select', index: 1 });
+    await t.waitFor((s) => s.projects[1].active);
+    await t.send({ cmd: 'open_urls', urls: [`file://${A}/`] });
+    s = await t.waitFor((s) => s.projects[0].active);
+    await sleep(300);
+    s = await t.state();
+    check(proj(s) === 'A:0* B:2', `its folder dropped on the Dock icon shows it (${proj(s)})`);
+    // The collapsed list keeps a square for it, and ⌘1 shows it.
+    await t.send({ cmd: 'action', name: 'toggle_sidebar' });
+    await t.send({ cmd: 'project', op: 'select', index: 1 });
+    await t.send({ cmd: 'mouse', kind: 'move', x: 600, y: 400 });
+    s = await t.waitFor((s) => s.railCollapsed && s.rail.length === 2);
+    check(s.rail.length === 2, `the collapsed list has a square for each project (${s.rail.length})`);
+    await t.send({ cmd: 'key', key: '1', mods: 'cmd' });
+    s = await t.waitFor((s) => s.projects[0].active);
+    check(proj(s) === 'A:0* B:2', `⌘1 shows the empty project (${proj(s)})`);
+    await t.send({ cmd: 'action', name: 'toggle_sidebar' });
     // Moving a project's only terminal away still takes the project with it: only closing keeps it.
     await t.send({ cmd: 'tab', index: 1, op: 'new_group' });
     s = await t.waitFor((s) => s.projects.length === 3);
