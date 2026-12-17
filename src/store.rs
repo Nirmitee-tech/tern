@@ -212,6 +212,22 @@ impl Workspace {
         }
     }
 
+    /// The folders of its projects, for the list of recent workspaces: those its terminals were opened
+    /// in, then those of projects with no terminal. With no project, the one it was opened with.
+    pub fn folders(&self) -> Vec<&Path> {
+        let empty = self.groups.iter().filter(|g| !self.terminals.iter().any(|t| t.group.as_ref() == Some(&g.id)));
+        let mut folders: Vec<&Path> = vec![];
+        for f in self.terminals.iter().map(|t| t.project.as_path()).chain(empty.map(|g| g.folder.as_path())) {
+            if !folders.contains(&f) {
+                folders.push(f);
+            }
+        }
+        if folders.is_empty() && !self.folder.as_os_str().is_empty() {
+            folders.push(&self.folder);
+        }
+        folders
+    }
+
     /// Repair fields so a hand-edited or older file cannot break the app.
     fn normalize(mut self) -> Self {
         if self.folder.as_os_str().is_empty()
@@ -658,6 +674,16 @@ mod tests {
         assert!(ws.projects.contains_key("gb") && !ws.projects.contains_key("gc"));
         assert_eq!(ws.shown.as_deref(), Some("gb"));
         assert_eq!(ws.active_terminal_id, None, "the window opens on the empty project, not on a terminal");
+    }
+
+    #[test]
+    fn the_folders_of_a_workspace_include_those_of_projects_with_no_terminal() {
+        let text = r#"{"workspaces":[{"id":"w","name":"w","folder":"/p/a",
+            "terminals":[{"id":"t","cwd":"/p/a/src","project":"/p/a/src","group":"ga"},{"id":"u","cwd":"/p/a/src","group":"ga"},{"id":"v","cwd":"/p/c"}],
+            "groups":[{"id":"ga","name":"a","folder":"/p/a"},{"id":"gb","name":"b","folder":"/p/b"}]}]}"#;
+        assert_eq!(parse_state(text).workspaces[0].folders(), [Path::new("/p/a/src"), Path::new("/p/c"), Path::new("/p/b")]);
+        let bare = r#"{"workspaces":[{"id":"w","name":"w","folder":"/p/a","terminals":[]}]}"#;
+        assert_eq!(parse_state(bare).workspaces[0].folders(), [Path::new("/p/a")], "with no project, the folder it was opened with");
     }
 
     #[test]

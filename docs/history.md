@@ -279,6 +279,20 @@ Scope rule: few features. A new feature has to serve one of the four above.
     https://nirmitee-tech.github.io/tern/, until this repository publishes there again or its Pages are turned off.
     That address belongs to this repository's Pages: published from another one, the page gets a new address, which
     the README, `Casks/tern.rb`, `packaging/chocolatey` and Google Search Console then need.
+36. **A project outlives its terminals** (2026-12-17, issue #74). Reported: closing a project's last terminal took the
+    project out of the list, with its name, colour, section, open files and panel. A project was only the group its
+    terminals were in, and its folder was read from them. A group now keeps its own `folder`, so a project stays when
+    its last terminal closes (or its shell exits), and the screen shows Tern's mark, which project it is and **New
+    terminal**. It leaves with **Close project**, new in its menu. The window remembers which groups were closed empty
+    (`idle`), so a project emptied by moving its terminals to another one still goes: they took it along. Its place in
+    the list can't come from its terminals any more, so it comes from the order of the saved groups, and `loose_at`
+    says where the terminals in no group come among them (`arrange::projects`). `shown` is saved when no terminal is
+    on screen, and a window whose projects are all empty starts no terminal. ⌘W on an empty project does nothing while
+    another has terminals, so pressing it once too often doesn't close the window. Measured with
+    `tests/bench-projects.mjs` on an M4 Pro (release builds, three alternating runs of `main` and this change, with other
+    apps running): startup 0.61–1.70 s before and 0.61–1.29 s after; idle 80 MB before and 81 MB after, 0–0.1% CPU in
+    both; every project open 99–104 MB before and 83–99 MB after; settled 117–125 MB before and 120–124 MB after; the
+    burst took 0.57–0.94 s before and 0.91–0.95 s after. Release binary 50 KB bigger.
 
 ## Decisions and why
 
@@ -357,7 +371,7 @@ Scope rule: few features. A new feature has to serve one of the four above.
 | The file browser, Git panel and branch button stay on the project a terminal was opened in; `cd` moves only the shell | Asked for (2026-12-05): they used to follow the shell, so `cd ..` or `cd` into another repository swapped both panels. Each terminal now saves its `project` folder in `state.json` (older files use its folder). The panels show that folder's repository, looked up when the terminal starts and again after each command. A terminal opened from a project (⌘T, a project's "New terminal", the file browser's terminal button) starts in the current folder but stays in that project. **Open terminal in folder…** and a new project start a new one. A terminal's name in the list follows its project; a tab's name follows its shell. Memory and CPU measured the same before and after. |
 | The branch shown in the terminal list is the project's, not that of the folder the shell is in | Asked for (2026-12-05), right after the panels stopped following `cd`: the branch label still did. The lookup after each command now asks git about the project folder (one `git rev-parse`, as before), so `git switch` in the terminal still updates the label and `cd` no longer does. |
 | Each project has its own editor, file browser, Git panel and open side panel, made the first time it is shown | Asked for (2026-12-10): a project's open files and Git panel showed up in every other project. A project is a group, as in the tabs layout's list, so the terminals in no group share one. Panes are made only when a project is first shown, and only the shown one refreshes (a hidden one catches up when shown), so projects never looked at cost nothing. Saved as `projects` in `state.json`, by group id (`""` for no group). `openFiles`, `activeFile` and `layout.panel` keep holding the shown project's, so older versions still read them, and an older file's go to the project that was shown. Changed files as a list or a tree stays one choice for every project. |
-| A project's open files follow its terminals; closing its last terminal closes them, except files with unsaved changes | Making a group of a project's terminals, ungrouping them or dropping a project's only tab on another project moves its files with the terminals, so nothing seems to vanish. Once all its terminals are closed, the project is gone and so are its files, but files with unsaved changes move to the project shown next, so no edit is lost without a prompt. |
+| A project's open files follow its terminals; with none left they stay with the project, and **Close project** closes them, except files with unsaved changes | Making a group of a project's terminals, ungrouping them or dropping a project's only tab on another project moves its files with the terminals, so nothing seems to vanish. Closing the last terminal used to close the project and its files (until item 36). Closing the project does now, and files with unsaved changes move to the project shown next, so no edit is lost without a prompt. |
 | A file tab's menu is made when it opens and finds its tab again by its key; a tab dragged onto a terminal is the same `DraggedPath` as a row of the file browser | Issue #37. The tabs are drawn on every frame, so a tab carries only its path for the drag and its place for the menu. Tabs can close while the menu is open, so an item looks for the tab it was opened on and does nothing once that is gone. What can't work is dimmed rather than left out, so the items keep their places: a file outside the project has no relative path and no row in Files. An untitled file, or the diff of a deleted one, has no file to point to: only **Close tab**, and no drag. Whether a diff's file is there is read when the diff is, not while drawing. |
 | The menu bar is rebuilt only when the recent workspaces it lists change | Found while profiling project switches: a save rebuilt it every time, about 3 ms each on macOS 27, and a save follows every switch of terminal, finished command and opened file. Settings that the menus show rebuild it themselves, as before. The store says what a save changed (`Put::Relisted` for a workspace added, renamed or opened), so nothing is compared or sorted to find out. |
 | The shown project's pane is a field of the window; the other projects' panes are kept in a map beside it | A pane looked up by project may be missing, and then the code can only panic: a release build aborts on a panic, and every terminal ends with it. As a field there is always one, and switching projects swaps it with the one kept for that project. |
@@ -499,6 +513,7 @@ Measure memory and CPU (`node tests/measure.mjs`) before and after changes: seve
   the first: closing or saving the second threw away or wrote the first's edits, and its menu acted on the first
   (issue #55). Each tab now has an id, which questions and menus look it up by; the key only says what a tab shows
   (`tests/filetabs.mjs`).
+- Closing a project's last terminal closed the project (issue #74): see item 36 (`tests/empty-project.mjs`).
 
 ## Left out on purpose
 
