@@ -616,6 +616,16 @@ impl WorkspaceView {
     /// Show the pane of the project on screen (or its workspace).
     fn sync_shown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let owner = self.shown_project(cx).map_or(Owner::Project(None), |p| self.owner_of(&p));
+        // One with no terminal may have got some: moved into it, or it moved into a workspace with them.
+        let tab = match &owner {
+            _ if self.active.is_some() => None,
+            Owner::Project(p) => self.project_tab(p, cx),
+            Owner::Workspace(sid) => self.workspace_tab(sid, cx),
+        };
+        if let Some(ix) = tab {
+            self.activate(ix, window, cx);
+            return;
+        }
         self.show_owner(owner, window, cx);
     }
 
@@ -1231,7 +1241,12 @@ impl WorkspaceView {
 
     fn move_to_group(&mut self, id: &str, gid: Option<String>, cx: &mut Context<Self>) {
         if let Some(ix) = self.term_ix(id, cx) {
+            // A project with no terminal keeps its place in the list, which is the terminal's to take.
+            let to = gid.as_ref().is_some_and(|g| self.idle.contains(g)).then(|| self.joins_at(&gid, cx));
             self.terminals[ix].update(cx, |t, _| t.state.group = gid);
+            if let Some(to) = to {
+                self.apply_order(arrange::move_to(self.terminals.len(), &[ix], to));
+            }
             self.after_group_change(cx);
         }
     }
@@ -1281,6 +1296,7 @@ impl WorkspaceView {
     }
 
     fn sort_groups(&mut self, order: &[Option<String>]) {
+        self.ws.loose_at = order.iter().position(Option::is_none).unwrap_or(order.len());
         self.ws.groups.sort_by_key(|g| order.iter().position(|p| p.as_ref() == Some(&g.id)).unwrap_or(order.len()));
     }
 
@@ -1296,7 +1312,9 @@ impl WorkspaceView {
     fn prune_groups(&mut self, cx: &App) {
         let used: HashSet<String> = self.terminals.iter().filter_map(|t| t.read(cx).state.group.clone()).collect();
         self.idle.retain(|g| !used.contains(g));
-        self.ws.groups.retain(|g| used.contains(&g.id) || self.idle.contains(&g.id));
+        let stays = |g: &Group| used.contains(&g.id) || self.idle.contains(&g.id);
+        self.ws.loose_at = self.ws.groups.iter().take(self.ws.loose_at).filter(|g| stays(g)).count();
+        self.ws.groups.retain(stays);
         let filed: HashSet<String> = self.ws.groups.iter().filter_map(|g| g.section.clone()).collect();
         self.ws.sections.retain(|s| filed.contains(&s.id));
     }
@@ -1422,7 +1440,8 @@ impl WorkspaceView {
 
     /// Projects in list order: each group, and None for the terminals in no group.
     fn projects(&self, cx: &App) -> Vec<Option<String>> {
-        let kept: Vec<Slot> = self.ws.groups.iter().map(|g| Slot { section: g.section.clone(), group: Some(g.id.clone()) }).collect();
+        let mut kept: Vec<Slot> = self.ws.groups.iter().map(|g| Slot { section: g.section.clone(), group: Some(g.id.clone()) }).collect();
+        kept.insert(self.ws.loose_at.min(kept.len()), Slot { section: None, group: None });
         arrange::projects(&self.slots(cx), &kept)
     }
 
@@ -1452,6 +1471,15 @@ impl WorkspaceView {
             return next.unwrap_or(self.terminals.len());
         }
         arrange::after_last(&members, self.terminals.len())
+    }
+
+    /// Where a terminal moved into a project goes, for `arrange::move_to`: after its last one. A
+    /// project with none keeps its place in the list. Read before the terminal changes project.
+    fn joins_at(&self, project: &Option<String>, cx: &App) -> Option<(usize, bool)> {
+        match self.project_members(project, cx).last() {
+            Some(&last) => Some((last, true)),
+            None => Some((self.project_end(project, cx), false)).filter(|(i, _)| *i < self.terminals.len()),
+        }
     }
 
     /// The terminal a project shows: the one last shown in it, else its first.
@@ -1886,10 +1914,8 @@ impl WorkspaceView {
     fn move_to_section(&mut self, project: Option<String>, sid: Option<String>, cx: &mut Context<Self>) {
         let old = self.section_of(&project);
         let project = self.file_project(project, sid.clone(), cx);
-        let moving = self.project_members(&project, cx);
-        let anchor = sid.or(old).and_then(|s| self.section_members(&s, cx).into_iter().rfind(|i| !moving.contains(i)));
-        if let Some(a) = anchor {
-            self.apply_order(arrange::move_to(self.terminals.len(), &moving, Some((a, true))));
+        if let Some(sid) = sid.or(old) {
+            self.move_projects(&[project], &Target::Section(sid), Side::After, cx);
         }
         self.after_group_change(cx);
     }
@@ -1984,7 +2010,7 @@ impl WorkspaceView {
     fn drop_dragged(&mut self, dragged: Dragged, at: DropAt, cx: &mut Context<Self>) {
         let Some((target, side)) = at else { return };
         self.reorder(cx); // the positions below assume a tidy list
-        let moving: Vec<usize> = match dragged {
+        match dragged {
             Dragged::Project(p) => {
                 // A project joins the section of what it is put next to.
                 let sid = match &target {
@@ -1993,51 +2019,78 @@ impl WorkspaceView {
                     Target::Term(_) | Target::End => None,
                 };
                 let p = if self.section_of(&p) == sid { p } else { self.file_project(p, sid, cx) };
-                self.project_members(&p, cx)
+                self.move_projects(&[p], &target, side, cx);
             }
-            Dragged::Section(sid) => self.section_members(&sid, cx),
-            Dragged::Term(id) => {
-                let Some(ix) = self.term_ix(&id, cx) else { return };
-                let current = self.terminals[ix].read(cx).state.group.clone();
-                let group = match &target {
-                    Target::Term(t) => self.term_ix(t, cx).and_then(|i| self.terminals[i].read(cx).state.group.clone()),
-                    Target::Project(q) => q.clone(),
-                    Target::Section(_) => current.clone(),
-                    // Past the end of the project list it becomes a project of its own.
-                    Target::End => {
-                        if current.is_some() && self.project_members(&current, cx).len() == 1 {
-                            self.file_project(current.clone(), None, cx)
-                        } else {
-                            let root = self.terminals[ix].read(cx).root();
-                            Some(self.create_group(paths::file_name(&root), root))
-                        }
-                    }
-                };
-                if group != current {
-                    self.terminals[ix].update(cx, |t, _| t.state.group = group.clone());
-                    if self.active == Some(ix) {
-                        self.recent_tab.insert(group, id);
-                    }
-                }
-                vec![ix]
+            Dragged::Section(sid) => {
+                let moving: Vec<Option<String>> = self.projects(cx).into_iter().filter(|p| self.section_of(p).as_ref() == Some(&sid)).collect();
+                self.move_projects(&moving, &target, side, cx);
             }
-        };
-        // Next to what the target shows: its first terminal, or its last.
-        let span: Vec<usize> = match &target {
-            Target::Project(q) => self.project_members(q, cx),
-            Target::Section(s) => self.section_members(s, cx),
-            Target::Term(t) => self.term_ix(t, cx).into_iter().collect(),
-            Target::End => vec![],
-        };
-        let span: Vec<usize> = span.into_iter().filter(|i| !moving.contains(i)).collect();
-        let to = match side {
-            Side::Before => span.first().map(|&i| (i, false)),
-            Side::After | Side::Into => span.last().map(|&i| (i, true)),
-        };
-        if to.is_some() || target == Target::End {
-            self.apply_order(arrange::move_to(self.terminals.len(), &moving, to));
+            Dragged::Term(id) => self.drop_tab(id, &target, side, cx),
         }
         self.after_group_change(cx);
+    }
+
+    /// Put projects (in list order) beside what `target` shows: before its first project or after its
+    /// last, or at the end of the list.
+    fn move_projects(&mut self, moving: &[Option<String>], target: &Target, side: Side, cx: &App) {
+        let order = self.projects(cx);
+        let places = |of: &dyn Fn(&Option<String>) -> bool| -> Vec<usize> { (0..order.len()).filter(|&i| of(&order[i])).collect() };
+        let moved = places(&|p| moving.contains(p));
+        let beside = places(&|p| {
+            !moving.contains(p)
+                && match target {
+                    Target::Project(q) => p == q,
+                    Target::Section(s) => self.section_of(p).as_ref() == Some(s),
+                    Target::Term(_) | Target::End => false,
+                }
+        });
+        let to = match side {
+            Side::Before => beside.first().map(|&i| (i, false)),
+            Side::After | Side::Into => beside.last().map(|&i| (i, true)),
+        };
+        if to.is_some() || *target == Target::End {
+            let order: Vec<Option<String>> = arrange::move_to(order.len(), &moved, to).into_iter().map(|i| order[i].clone()).collect();
+            self.set_project_order(&order, cx);
+        }
+    }
+
+    /// Drop a terminal's tab beside another tab, on a project, or past the end of the project list,
+    /// where it becomes a project of its own.
+    fn drop_tab(&mut self, id: String, target: &Target, side: Side, cx: &mut Context<Self>) {
+        let Some(ix) = self.term_ix(&id, cx) else { return };
+        let current = self.terminals[ix].read(cx).state.group.clone();
+        let group = match target {
+            Target::Term(t) => self.term_ix(t, cx).and_then(|i| self.terminals[i].read(cx).state.group.clone()),
+            Target::Project(q) => q.clone(),
+            // Tabs aren't dropped on sections (see `drop_side`).
+            Target::Section(_) => return,
+            Target::End => {
+                if current.is_some() && self.project_members(&current, cx).len() == 1 {
+                    self.file_project(current.clone(), None, cx)
+                } else {
+                    let root = self.terminals[ix].read(cx).root();
+                    Some(self.create_group(paths::file_name(&root), root))
+                }
+            }
+        };
+        // Where it goes among the terminals, read before it changes project: a project with none keeps
+        // its place in the list.
+        let to = match (target, side) {
+            (Target::Term(t), Side::Before) => self.term_ix(t, cx).map(|i| (i, false)),
+            (Target::Term(t), _) => self.term_ix(t, cx).map(|i| (i, true)),
+            (Target::Project(q), _) => self.joins_at(q, cx),
+            (Target::Section(_) | Target::End, _) => None,
+        };
+        if group != current {
+            self.terminals[ix].update(cx, |t, _| t.state.group = group.clone());
+            if self.active == Some(ix) {
+                self.recent_tab.insert(group.clone(), id);
+            }
+        }
+        self.apply_order(arrange::move_to(self.terminals.len(), &[ix], to));
+        if *target == Target::End {
+            self.move_projects(&[group], target, side, cx);
+        }
     }
 
     // ---------- actions ----------

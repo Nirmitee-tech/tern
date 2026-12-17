@@ -147,6 +147,9 @@ pub struct Workspace {
     pub terminals: Vec<TerminalState>,
     #[serde(default)]
     pub groups: Vec<Group>,
+    /// Where the terminals in no group come in the project list: after this many of `groups`.
+    #[serde(default)]
+    pub loose_at: usize,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sections: Vec<Section>,
     #[serde(default)]
@@ -197,6 +200,7 @@ impl Workspace {
             shown: None,
             terminals: vec![t],
             groups: vec![],
+            loose_at: 0,
             sections: vec![],
             open_files: vec![],
             active_file: None,

@@ -154,6 +154,22 @@ try {
     await t.send({ cmd: 'tab', index: 1, op: 'move', value: 'gB' });
     s = await t.waitFor((s) => !s.groups.some((g) => g.id === lone));
     check(proj(s).startsWith('A:0') && s.projects.length === 2, `a project emptied by moving its terminal goes (${proj(s)})`);
+    // Taken out of its project, a terminal stays next to it rather than going to the end of the list.
+    await t.send({ cmd: 'project', op: 'new', path: C });
+    await t.waitFor((s) => s.terminals.length === 3);
+    await t.send({ cmd: 'tab', index: 1, op: 'move' });
+    s = await t.waitFor((s) => s.terminals[1].group === null);
+    check(proj(s) === 'A:0 B:1 B:1 C:1*', `Remove from project leaves a terminal beside it (${proj(s)})`);
+    await t.send({ cmd: 'tab', index: 1, op: 'move', value: 'gB' });
+    await t.send({ cmd: 'project', op: 'close', index: 2 });
+    await t.send({ cmd: 'prompt', answer: 'Close' });
+    await t.waitFor((s) => s.projects.length === 2);
+    await t.send({ cmd: 'project', op: 'select', index: 0 });
+    await t.waitFor((s) => s.projects[0].active);
+    // A terminal moved into the empty project on screen is shown there.
+    await t.send({ cmd: 'tab', index: 1, op: 'move', value: 'gA' });
+    s = await t.waitFor((s) => s.terminals.some((x) => x.active));
+    check(proj(s) === 'A:1* B:1' && s.emptyScreen === null && s.terminals.find((x) => x.active)?.group === 'gA', `a terminal moved into it is shown (${proj(s)}, ${s.emptyScreen})`);
     await t.quit();
   }
 
@@ -166,6 +182,30 @@ try {
     const s = await t.waitFor((s) => s.terminals.length === 0);
     check(proj(s) === 'C:0*', `the project stays when its shell exits (${proj(s)})`);
     check(s.groups.length === 1 && s.groups[0].color === null && s.groups[0].folder === C, `as a project of its own, with no colour (${JSON.stringify(s.groups)})`);
+    await t.quit();
+  }
+
+  // A folder opened with ⌘O has its terminals in no group: an emptied project above it stays above it, also after a
+  // restart and when that folder's project is closed and opened again.
+  {
+    const ud = setup('order', { folder: A, activeTerminalId: 'a',
+      terminals: [{ id: 'a', cwd: A, group: 'gA' }, { id: 'x', cwd: C }, { id: 'b', cwd: B, group: 'gB' }],
+      groups: [{ id: 'gA', name: 'A' }, { id: 'gB', name: 'B' }] });
+    let t = await launch(ud);
+    await t.waitFor((s) => s.terminals.length === 3);
+    await t.send({ cmd: 'action', name: 'close_terminal' });
+    let s = await t.waitFor((s) => s.terminals.length === 2);
+    check(proj(s) === 'A:0* C:1 B:1', `an emptied project stays above the terminals in no group (${proj(s)})`);
+    await t.quit();
+    t = await launch(ud);
+    s = await t.waitFor((s) => s.projects.length === 3);
+    check(proj(s) === 'A:0* C:1 B:1', `and after a restart (${proj(s)})`);
+    await t.send({ cmd: 'project', op: 'close', index: 0 });
+    s = await t.waitFor((s) => s.projects.length === 2);
+    check(proj(s) === 'C:1* B:1', `closing it shows the next project (${proj(s)})`);
+    await t.send({ cmd: 'action', name: 'close_terminal' });
+    s = await t.waitFor((s) => s.terminals.length === 1);
+    check(proj(s) === 'C:0* B:1', `the terminals in no group leave their project where it was (${proj(s)})`);
     await t.quit();
   }
 

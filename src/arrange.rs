@@ -53,7 +53,7 @@ pub fn after_last(members: &[usize], n: usize) -> usize {
 /// The projects in list order: those with terminals where each first appears among `terminals`, and
 /// each of the others (kept after its last terminal closed) just before the project that follows it
 /// in `kept`, or at the end. A section's projects stay together. `kept` is every group the window
-/// keeps, in its saved order; None in the answer is the terminals in no group.
+/// keeps, in its saved order, with the terminals in no group (None) where they come among them.
 pub fn projects(terminals: &[Slot], kept: &[Slot]) -> Vec<Option<String>> {
     let mut order: Vec<&Slot> = vec![];
     for t in terminals {
@@ -62,7 +62,7 @@ pub fn projects(terminals: &[Slot], kept: &[Slot]) -> Vec<Option<String>> {
         }
     }
     let open = |s: &Slot| terminals.iter().any(|t| t.group == s.group);
-    for (i, empty) in kept.iter().enumerate().filter(|(_, s)| !open(s)) {
+    for (i, empty) in kept.iter().enumerate().filter(|(_, s)| s.group.is_some() && !open(s)) {
         let next = kept[i..].iter().find(|s| open(s));
         let at = next.and_then(|n| order.iter().position(|s| s.group == n.group)).unwrap_or(order.len());
         order.insert(at, empty);
@@ -127,6 +127,10 @@ mod tests {
         assert_eq!(names(&projects(&terms, &kept)), ["e1", "b", "-", "a", "e2"]);
         assert_eq!(names(&projects(&[], &kept)), ["a", "e1", "b", "e2"], "with no terminal at all, the kept order");
         assert_eq!(names(&projects(&terms, &[])), ["b", "-", "a"], "an older file: terminal order, as before");
+        // The terminals in no group have a place among the groups too, so an empty one can come before them.
+        let kept = slots(&[("", "e1"), ("", ""), ("", "e2"), ("", "b")]);
+        assert_eq!(names(&projects(&slots(&[("", ""), ("", "b")]), &kept)), ["e1", "-", "e2", "b"]);
+        assert_eq!(names(&projects(&slots(&[("", "b")]), &kept)), ["e1", "e2", "b"], "with none of them, they are not a project");
     }
 
     #[test]
