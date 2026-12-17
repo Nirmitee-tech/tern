@@ -12,6 +12,8 @@ import { fileURLToPath } from 'node:url';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const bin = process.argv[2] ?? path.join(root, 'target/debug/tern');
+const shots = process.env.TERN_SHOTS ?? os.tmpdir();
+fs.mkdirSync(shots, { recursive: true });
 const work = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'tern-empty-'));
 const failures = [];
 const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what); };
@@ -73,6 +75,17 @@ try {
     s = await t.state();
     check(proj(s) === 'A:0* B:2', `the project stays in the list and on screen (${proj(s)})`);
     check(!s.terminals.some((x) => x.active), 'no other project\'s terminal takes the screen');
+    check(s.emptyScreen === 'No terminal open in A.', `the screen says which project has no terminal (${s.emptyScreen})`);
+    await t.send({ cmd: 'mouse', kind: 'move', x: 600, y: 400 });
+    await t.send({ cmd: 'screenshot', path: path.join(shots, 'empty-project-1.png') });
+    // ⌘W has nothing of this project left to close, and other projects still run: the window stays.
+    await t.send({ cmd: 'action', name: 'close_tab' });
+    await t.waitFor((s) => s.tabs.length === 0);
+    await t.send({ cmd: 'action', name: 'close_tab' });
+    await sleep(400);
+    check((await t.send({ cmd: 'windows' })).open === 1 && (await t.state())?.terminals.length === 2, '⌘W on an empty project leaves the window and the other terminals alone');
+    await t.send({ cmd: 'open', path: path.join(A, 'a.md') });
+    s = await t.waitFor((s) => s.tabs.includes('a.md'));
     check(JSON.stringify(s.tabs) === '["a.md"]' && s.panel === 'files', `its file and panel stay (${JSON.stringify(s.tabs)} ${s.panel})`);
     check(s.groups.find((g) => g.id === 'gA')?.folder === A, 'it keeps its folder');
     // Another project and back: the empty one is a row like any other.
@@ -89,6 +102,7 @@ try {
     const fresh = s.terminals.find((x) => x.active);
     check(fresh?.group === 'gA' && fresh?.cwd === A, `⌘T opens a terminal in the empty project's folder (${fresh?.group} ${fresh?.cwd})`);
     check(proj(s) === 'A:1* B:2', `and the project stays first in the list (${proj(s)})`);
+    check(s.emptyScreen === null, 'with a terminal open the screen is the terminal');
     await t.send({ cmd: 'action', name: 'close_terminal' });
     await t.waitFor((s) => s.terminals.length === 2);
     // New terminal in its own menu, while another project is on screen: it opens in the empty project's folder.

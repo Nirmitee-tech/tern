@@ -2051,7 +2051,8 @@ impl WorkspaceView {
             self.close_terminal(ix, window, cx);
         } else if !editor.read(cx).is_empty() {
             editor.update(cx, |ed, cx| ed.close_active(window, cx));
-        } else {
+        } else if self.terminals.is_empty() {
+            // Not while another project has terminals: this one only has nothing left to close.
             self.close_window(window, cx);
         }
     }
@@ -2185,7 +2186,7 @@ impl WorkspaceView {
         let ed = editor.read(cx);
         // The active terminal's repository's panel.
         let git = self.pane.git.read(cx).test_panel(None, cx);
-        serde_json::json!({
+        let mut state = serde_json::json!({
             "id": self.ws.id, "name": self.ws.name, "terminals": terminals,
             "groups": self.ws.groups.iter().map(|g| serde_json::json!({"id": g.id, "name": g.name, "color": g.color, "folder": g.folder})).collect::<Vec<_>>(),
             "projects": self.projects(cx).iter().map(|p| serde_json::json!({
@@ -2225,7 +2226,10 @@ impl WorkspaceView {
             "railCollapsed": self.ws.layout.rail_collapsed,
             "remote": self.remote.is_some(),
             "notice": self.notice.as_ref().map(|n| serde_json::json!({"text": n.text, "error": n.error})),
-        })
+        });
+        // Set apart: the macro takes no more keys than it has above.
+        state["emptyScreen"] = self.empty_text(cx).into();
+        state
     }
 
     /// Each row's kind, name and bounds in the window (for tests that drag rows about).
@@ -3486,6 +3490,39 @@ impl WorkspaceView {
             .into_any_element()
     }
 
+    /// What the screen says when no terminal is on it.
+    fn empty_text(&self, cx: &App) -> Option<String> {
+        if self.active.is_some() {
+            return None;
+        }
+        let name = match self.shown_workspace(cx) {
+            Some(sid) => self.section_name(&sid),
+            None => self.shown_project(cx).map(|p| self.project_name(&p, cx)),
+        };
+        Some(name.map_or_else(|| "No terminals open.".to_string(), |name| format!("No terminal open in {name}.")))
+    }
+
+    /// The screen of a project with no terminal: Tern's mark, which project it is and a way to open
+    /// one.
+    fn render_empty(&self, cx: &mut Context<Self>) -> AnyElement {
+        let keys = bindings::shortcut("newTerminal", cx).map(|keys| div().text_size(px(11.5)).text_color(c(theme::FAINT)).child(keys));
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .p(px(24.))
+            .child(ui::wordmark(30., cx).text_color(c(theme::FAINT)))
+            .child(div().mt(px(14.)).mb(px(18.)).max_w_full().truncate().text_color(c(theme::MUTED)).children(self.empty_text(cx)))
+            .child(
+                ui::text_button("empty-new", "New terminal")
+                    .children(keys)
+                    .on_click(cx.listener(|this, _, window, cx| this.on_new_terminal(&NewTerminal, window, cx))),
+            )
+            .into_any_element()
+    }
+
     /// One terminal's tab: `n` is its place in the project (⌘1…⌘9).
     fn tab_item(&self, ix: usize, n: usize, cx: &mut Context<Self>) -> AnyElement {
         let home = paths::home();
@@ -3631,20 +3668,7 @@ impl Render for WorkspaceView {
         let panel = self.pane.panel;
         let terminal: AnyElement = match self.active.and_then(|i| self.terminals.get(i)) {
             Some(t) => t.clone().into_any_element(),
-            None => div()
-                .size_full()
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap(px(12.))
-                .text_color(c(theme::MUTED))
-                .child("No terminals open.")
-                .child(ui::text_button("empty-new", "New terminal").on_click(cx.listener(|this, _, _, cx| {
-                    let dir = this.current_dir(cx);
-                    this.new_terminal_at(dir, cx);
-                })))
-                .into_any_element(),
+            None => self.render_empty(cx),
         };
         let terminal = div().size_full().flex().flex_col().child(self.render_tab_bar(cx)).child(div().flex_1().min_h_0().child(terminal)).into_any_element();
         let editor = self.pane.editor.clone();
