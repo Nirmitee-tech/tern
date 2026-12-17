@@ -593,10 +593,19 @@ impl WorkspaceView {
                     }
                 }
             }),
-            cx.subscribe(editor, move |this, _, e: &EditorEvent, cx| match e {
+            cx.subscribe(editor, move |this, editor, e: &EditorEvent, cx| match e {
                 EditorEvent::Changed => {
                     this.save(cx);
                     cx.notify();
+                    // The keyboard was in the last file, now closed: without it no shortcut would be heard.
+                    if this.pane.editor == editor && editor.read(cx).is_empty() {
+                        this.later(cx, |this, window, cx| {
+                            let editor = this.pane.editor.read(cx);
+                            if editor.is_empty() && (window.focused(cx).is_none() || editor.contains_focus(window, cx)) {
+                                this.focus_active(window, cx);
+                            }
+                        });
+                    }
                 }
                 EditorEvent::ActiveFile(p) => {
                     let p = p.clone();
@@ -613,9 +622,18 @@ impl WorkspaceView {
         ]
     }
 
+    /// Whose pane the window shows: the project's on screen, or its workspace's. When that is gone (its
+    /// section was removed), where it went.
+    fn shown_owner(&self, cx: &App) -> Owner {
+        match self.shown_project(cx) {
+            Some(project) => self.owner_of(&project),
+            None => self.went(&self.shown, cx).unwrap_or(Owner::Project(None)),
+        }
+    }
+
     /// Show the pane of the project on screen (or its workspace).
     fn sync_shown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let owner = self.shown_project(cx).map_or(Owner::Project(None), |p| self.owner_of(&p));
+        let owner = self.shown_owner(cx);
         // One with no terminal may have got some: moved into it, or it moved into a workspace with them.
         let tab = match &owner {
             _ if self.active.is_some() => None,
@@ -779,7 +797,7 @@ impl WorkspaceView {
         match self.active {
             Some(ix) => self.activate(ix, window, cx),
             None => {
-                let owner = self.shown_project(cx).map_or(Owner::Project(None), |p| self.owner_of(&p));
+                let owner = self.shown_owner(cx);
                 self.show_empty(owner, window, cx);
             }
         }
@@ -838,7 +856,7 @@ impl WorkspaceView {
         let group = self.shown_project(cx)?;
         let root = match self.active.and_then(|i| self.terminals.get(i)) {
             Some(t) => t.read(cx).root(),
-            None => self.group_folder(&group)?,
+            None => self.group_root(&group)?,
         };
         let Owner::Workspace(sid) = self.owner_of(&group) else {
             return Some(PaneRoots { folders: vec![(root.clone(), group)], active: root, workspace: None });
@@ -848,7 +866,7 @@ impl WorkspaceView {
             let folder = match self.project_tab(&p, cx) {
                 _ if p == group => root.clone(),
                 Some(i) => self.terminals[i].read(cx).root(),
-                None => match self.group_folder(&p) {
+                None => match self.group_root(&p) {
                     Some(folder) => folder,
                     None => continue,
                 },
@@ -978,7 +996,10 @@ impl WorkspaceView {
     /// people already have keep their order.
     fn new_terminal_in(&mut self, dir: PathBuf, group: Option<String>, cx: &mut Context<Self>) {
         let at = self.project_end(&group, cx);
-        let project = self.pane_roots(cx).map(|roots| roots.active);
+        let project = match self.active {
+            Some(_) => self.pane_roots(cx).map(|roots| roots.active),
+            None => self.shown_project(cx).and_then(|p| self.group_folder(&p)),
+        };
         self.add_terminal(dir, project, group, at, cx);
     }
 
@@ -1038,10 +1059,23 @@ impl WorkspaceView {
         }
     }
 
-    /// The folder a project keeps, which it shows while it has no terminal.
+    fn group(&self, project: &Option<String>) -> Option<&Group> {
+        project.as_ref().and_then(|g| self.ws.groups.iter().find(|x| &x.id == g))
+    }
+
+    /// The folder a project keeps, where its first terminal opens when it has none.
     fn group_folder(&self, project: &Option<String>) -> Option<PathBuf> {
-        let group = project.as_ref().and_then(|g| self.ws.groups.iter().find(|x| &x.id == g));
-        group.map(|g| g.folder.clone()).filter(|f| f.is_absolute())
+        self.group(project).map(|g| g.folder.clone()).filter(|f| f.is_absolute())
+    }
+
+    /// What its panels show while it has none: the repository that folder is in, or the folder.
+    fn group_root(&self, project: &Option<String>) -> Option<PathBuf> {
+        self.group(project).and_then(|g| g.root.clone()).or_else(|| self.group_folder(project))
+    }
+
+    /// The project with no terminal that was added on `dir`.
+    fn empty_project_at(&self, dir: &std::path::Path) -> Option<String> {
+        self.ws.groups.iter().find(|g| self.idle.contains(&g.id) && g.folder == dir).map(|g| g.id.clone())
     }
 
     /// Where a new terminal starts: the active terminal's folder, or with none the folder of the
@@ -1116,12 +1150,24 @@ impl WorkspaceView {
     }
 
     /// Keep the project of a terminal that is closing, its last: it stays in the list where it is, on
-    /// the folder its panels show. Returns its group, which the terminals in no group become.
+    /// the folder it was added on and what its panels show. Returns its group, which the terminals in
+    /// no group become.
     fn keep_project(&mut self, ix: usize, cx: &mut Context<Self>) -> Option<String> {
-        let folder = self.terminals[ix].read(cx).project_folder();
+        let (opened, repository) = {
+            let t = self.terminals[ix].read(cx);
+            (t.state.project.clone(), t.repository())
+        };
         let gid = self.terminals[ix].read(cx).state.group.clone().or_else(|| self.keep_loose(cx))?;
         if let Some(g) = self.ws.groups.iter_mut().find(|g| g.id == gid) {
-            g.folder = folder;
+            // Not a folder it has left: its last terminal may have been moved here from another project.
+            if !g.folder.starts_with(repository.as_ref().unwrap_or(&opened)) {
+                g.folder = opened;
+                g.root = None;
+            }
+            // One closed before its repository was looked up leaves the one noted before.
+            if repository.is_some() {
+                g.root = repository.filter(|r| *r != g.folder);
+            }
         }
         // With no terminal its place in the list comes from the order of the groups.
         let order = self.projects(cx);
@@ -1133,13 +1179,14 @@ impl WorkspaceView {
     /// Make the terminals in no group a group, named as they were and with no colour, so that they
     /// stay a project with none of them left. What was theirs is the group's: nothing moves.
     fn keep_loose(&mut self, cx: &mut Context<Self>) -> Option<String> {
-        let folder = self.terminals[self.project_tab(&None, cx)?].read(cx).project_folder();
-        let group = Group { id: new_id(), name: self.project_name(&None, cx), color: None, section: None, folder };
+        let folder = self.terminals[self.project_tab(&None, cx)?].read(cx).state.project.clone();
+        let group = Group { id: new_id(), name: self.project_name(&None, cx), color: None, section: None, folder, root: None };
         let gid = group.id.clone();
         for i in self.project_members(&None, cx) {
             self.terminals[i].update(cx, |t, _| t.state.group = Some(gid.clone()));
         }
         self.ws.groups.push(group);
+        self.place_group(&Some(gid.clone()), &None, cx);
         let (from, to) = (Owner::Project(None), Owner::Project(Some(gid.clone())));
         if self.shown == from {
             self.shown = to.clone();
@@ -1183,7 +1230,7 @@ impl WorkspaceView {
     /// Puts a project's folder on the clipboard: the repository (or folder) the terminal it shows
     /// was opened in, which its name comes from.
     fn copy_project_path(&mut self, project: &Option<String>, cx: &mut Context<Self>) {
-        let path = self.project_tab(project, cx).map(|ix| self.terminals[ix].read(cx).root()).or_else(|| self.group_folder(project));
+        let path = self.project_tab(project, cx).map(|ix| self.terminals[ix].read(cx).root()).or_else(|| self.group_root(project));
         if let Some(path) = path {
             cx.write_to_clipboard(ClipboardItem::new_string(path.display().to_string()));
         }
@@ -1218,7 +1265,7 @@ impl WorkspaceView {
     /// A new group for a project whose folder is `folder`.
     fn create_group(&mut self, name: String, folder: PathBuf) -> String {
         let used: Vec<Option<String>> = self.ws.groups.iter().map(|g| g.color.clone()).collect();
-        let group = Group { id: new_id(), name, color: Some(theme::next_group_color(&used)), section: None, folder };
+        let group = Group { id: new_id(), name, color: Some(theme::next_group_color(&used)), section: None, folder, root: None };
         let id = group.id.clone();
         self.ws.groups.push(group);
         id
@@ -1231,10 +1278,14 @@ impl WorkspaceView {
         let root = self.terminals[ix].read(cx).root();
         let members: Vec<usize> = (0..self.terminals.len()).filter(|&i| self.terminals[i].read(cx).root() == root).collect();
         let existing = self.terminals[ix].read(cx).state.group.clone().or_else(|| members.iter().find_map(|&i| self.terminals[i].read(cx).state.group.clone()));
+        let new = existing.is_none();
         let gid = existing.unwrap_or_else(|| self.create_group(paths::file_name(&root), root.clone()));
         for i in members {
             let gid = gid.clone();
             self.terminals[i].update(cx, |t, _| t.state.group = Some(gid));
+        }
+        if new {
+            self.place_group(&Some(gid), &None, cx);
         }
         self.after_group_change(cx);
     }
@@ -1242,10 +1293,15 @@ impl WorkspaceView {
     fn move_to_group(&mut self, id: &str, gid: Option<String>, cx: &mut Context<Self>) {
         if let Some(ix) = self.term_ix(id, cx) {
             // A project with no terminal keeps its place in the list, which is the terminal's to take.
-            let to = gid.as_ref().is_some_and(|g| self.idle.contains(g)).then(|| self.joins_at(&gid, cx));
-            self.terminals[ix].update(cx, |t, _| t.state.group = gid);
+            let empty = gid.as_ref().is_some_and(|g| self.idle.contains(g));
+            let to = empty.then(|| self.joins_at(&gid, cx));
+            let new = !empty && self.project_members(&gid, cx).is_empty();
+            let left = self.terminals[ix].read(cx).state.group.clone();
+            self.terminals[ix].update(cx, |t, _| t.state.group = gid.clone());
             if let Some(to) = to {
                 self.apply_order(arrange::move_to(self.terminals.len(), &[ix], to));
+            } else if new {
+                self.place_group(&gid, &left, cx);
             }
             self.after_group_change(cx);
         }
@@ -1293,6 +1349,20 @@ impl WorkspaceView {
     fn set_project_order(&mut self, order: &[Option<String>], cx: &App) {
         self.sort_groups(order);
         self.apply_order(arrange::follow(&self.slots(cx), order));
+    }
+
+    /// Give a group just made, or the first terminals in no group, its place among the groups: that of
+    /// the project its terminals left, or beside it while that has some, on the side they are on in
+    /// the list. Left at the end, it would pass the projects with no terminal that are there.
+    fn place_group(&mut self, new: &Option<String>, left: &Option<String>, cx: &App) {
+        let mut order: Vec<Option<String>> = self.ws.groups.iter().map(|g| Some(g.id.clone())).collect();
+        order.insert(self.ws.loose_at.min(order.len()), None);
+        order.retain(|p| p != new);
+        let first = |p: &Option<String>| self.project_members(p, cx).first().copied();
+        let Some(at) = order.iter().position(|p| p == left) else { return };
+        let after = first(left).is_some_and(|l| first(new).is_some_and(|n| n > l));
+        order.insert(at + after as usize, new.clone());
+        self.sort_groups(&order);
     }
 
     fn sort_groups(&mut self, order: &[Option<String>]) {
@@ -1507,6 +1577,7 @@ impl WorkspaceView {
             let g = gid.clone();
             self.terminals[i].update(cx, |t, _| t.state.group = Some(g));
         }
+        self.place_group(&Some(gid.clone()), &None, cx);
         // The project keeps showing the same tab.
         if let Some(id) = self.recent_tab.remove(&None) {
             self.recent_tab.insert(Some(gid.clone()), id);
@@ -1595,8 +1666,13 @@ impl WorkspaceView {
         }
     }
 
-    /// A folder as a new project, with one terminal in it, at the end of the list.
+    /// A folder as a new project, with one terminal in it, at the end of the list. One kept with no
+    /// terminal gets its terminal back instead.
     fn add_project(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
+        if let Some(gid) = self.empty_project_at(&dir) {
+            self.new_terminal_in_project(Some(gid), cx);
+            return;
+        }
         let gid = self.create_group(paths::file_name(&dir), dir.clone());
         self.add_terminal(dir, None, Some(gid), self.terminals.len(), cx);
     }
@@ -1617,7 +1693,7 @@ impl WorkspaceView {
                 self.leave_settings(cx);
                 self.activate(ix, window, cx);
             }
-            None => match self.ws.groups.iter().find(|g| self.idle.contains(&g.id) && g.folder == dir).map(|g| g.id.clone()) {
+            None => match self.empty_project_at(dir) {
                 Some(gid) => self.select_target(&Target::Project(Some(gid)), window, cx),
                 None => self.add_project(dir.to_path_buf(), cx),
             },
@@ -4159,11 +4235,11 @@ mod tests {
     fn workspace() -> Workspace {
         let mut ws = Workspace::new(std::path::Path::new("/tmp/tern-ws"));
         ws.groups = vec![
-            Group { id: "a1".into(), name: "argocd".into(), color: None, section: Some("s1".into()), folder: PathBuf::new() },
-            Group { id: "b2".into(), name: "deploy".into(), color: None, section: Some("s1".into()), folder: PathBuf::new() },
-            Group { id: "c3".into(), name: "site".into(), color: None, section: None, folder: PathBuf::new() },
+            Group { id: "a1".into(), name: "argocd".into(), color: None, section: Some("s1".into()), folder: PathBuf::new(), root: None },
+            Group { id: "b2".into(), name: "deploy".into(), color: None, section: Some("s1".into()), folder: PathBuf::new(), root: None },
+            Group { id: "c3".into(), name: "site".into(), color: None, section: None, folder: PathBuf::new(), root: None },
             // Filed under a section that no longer exists.
-            Group { id: "d4".into(), name: "old".into(), color: None, section: Some("gone".into()), folder: PathBuf::new() },
+            Group { id: "d4".into(), name: "old".into(), color: None, section: Some("gone".into()), folder: PathBuf::new(), root: None },
         ];
         ws.sections = vec![Section { id: "s1".into(), name: "NSDL_Deployment".into(), collapsed: false }];
         ws

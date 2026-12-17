@@ -106,6 +106,18 @@ try {
     check(s.emptyScreen === null, 'with a terminal open the screen is the terminal');
     await t.send({ cmd: 'action', name: 'close_terminal' });
     await t.waitFor((s) => s.terminals.length === 2);
+    // And after ⌘W has closed the file the keyboard was in.
+    await t.send({ cmd: 'mouse', kind: 'move', x: 1300, y: 300 });
+    await t.send({ cmd: 'mouse', x: 1300, y: 300 });
+    await t.send({ cmd: 'mouse', kind: 'move', x: 1300, y: 310 });
+    await t.send({ cmd: 'key', key: 'w', mods: 'cmd' });
+    s = await t.waitFor((s) => s.tabs.length === 0);
+    check(s.tabs.length === 0, `⌘W closes the file (${JSON.stringify(s.tabs)})`);
+    await t.send({ cmd: 'key', key: 't', mods: 'cmd' });
+    s = await t.waitFor((s) => s.terminals.length === 3);
+    check(proj(s) === 'A:1* B:2', `and ⌘T still opens a terminal (${proj(s)})`);
+    await t.send({ cmd: 'action', name: 'close_terminal' });
+    await t.waitFor((s) => s.terminals.length === 2);
     // New terminal in its own menu, while another project is on screen: it opens in the empty project's folder.
     await t.send({ cmd: 'project', op: 'select', index: 1 });
     await t.waitFor((s) => s.projects[1].active);
@@ -206,6 +218,110 @@ try {
     await t.send({ cmd: 'action', name: 'close_terminal' });
     s = await t.waitFor((s) => s.terminals.length === 1);
     check(proj(s) === 'C:0* B:1', `the terminals in no group leave their project where it was (${proj(s)})`);
+    await t.quit();
+  }
+
+  // An empty project at the end of the list stays there when the project above it is closed too, or made a group by a
+  // colour or from its tabs.
+  {
+    const groups = [{ id: 'gA', name: 'A' }, { id: 'gB', name: 'B' }];
+    const open = async (name, terminals, close) => {
+      const t = await launch(setup(name, { folder: C, activeTerminalId: close, terminals, groups: groups.filter((g) => terminals.some((x) => x.group === g.id)) }));
+      await t.waitFor((s) => s.terminals.length === terminals.length);
+      await t.send({ cmd: 'action', name: 'close_terminal' });
+      await t.waitFor((s) => s.terminals.length === terminals.length - 1);
+      return t;
+    };
+    let t = await open('last', [{ id: 'x', cwd: C }, { id: 'b', cwd: B, group: 'gB' }], 'b');
+    let s = await t.state();
+    check(proj(s) === 'C:1 B:0*', `the second project is emptied first (${proj(s)})`);
+    await t.send({ cmd: 'project', op: 'color', index: 0, value: 'red' });
+    s = await t.waitFor((s) => s.groups.length === 2);
+    check(proj(s) === 'C:1 B:0*', `a colour for the folder's project leaves it above (${proj(s)})`);
+    await t.quit();
+    t = await open('last2', [{ id: 'x', cwd: C }, { id: 'b', cwd: B, group: 'gB' }], 'b');
+    await t.send({ cmd: 'project', op: 'select', index: 0 });
+    await t.waitFor((s) => s.projects[0].active);
+    await t.send({ cmd: 'action', name: 'close_terminal' });
+    s = await t.waitFor((s) => s.terminals.length === 0);
+    check(proj(s) === 'C:0* B:0', `and so does closing its last terminal (${proj(s)})`);
+    await t.quit();
+    const four = [{ id: 'a', cwd: A, group: 'gA' }, { id: 'a2', cwd: A, group: 'gA' }, { id: 'x', cwd: C }, { id: 'b', cwd: B, group: 'gB' }];
+    t = await open('last3', four, 'b');
+    await t.send({ cmd: 'tab', index: 2, op: 'group_project' });
+    s = await t.waitFor((s) => s.groups.length === 3);
+    check(proj(s) === 'A:2 C:1 B:0*', `so does making a folder's terminals a project (${proj(s)})`);
+    await t.send({ cmd: 'tab', index: 1, op: 'new_group' });
+    s = await t.waitFor((s) => s.groups.length === 4);
+    check(proj(s) === 'A:1 A:1 C:1 B:0*', `a tab's New project goes beside the one it left (${proj(s)})`);
+    await t.send({ cmd: 'key', key: 'enter' });
+    await t.send({ cmd: 'tab', index: 1, op: 'move' });
+    s = await t.waitFor((s) => s.terminals[1].group === null);
+    await sleep(300);
+    s = await t.state();
+    check(proj(s) === 'A:1 A:1 C:1 B:0*', `and one taken out of its project takes its place (${proj(s)})`);
+    await t.quit();
+  }
+
+  // A project added on a folder inside a repository keeps both: the repository in its panels, the folder for its
+  // terminals. Adding that folder again opens a terminal in it, and opening it from outside shows it.
+  {
+    const web = path.join(A, 'packages', 'web');
+    fs.mkdirSync(web, { recursive: true });
+    const ud = setup('inside', { folder: B, activeTerminalId: 'b', terminals: [{ id: 'b', cwd: B, group: 'gB' }], groups: [{ id: 'gB', name: 'B' }] });
+    let t = await launch(ud);
+    await t.waitFor((s) => s.terminals.length === 1);
+    await t.send({ cmd: 'project', op: 'new', path: web });
+    await t.waitFor((s) => s.terminals.length === 2 && s.projects[1]?.active && s.terminals[1].branch);
+    await t.send({ cmd: 'action', name: 'toggle_files' });
+    await t.send({ cmd: 'action', name: 'new_terminal' });
+    await t.waitFor((s) => s.terminals.length === 3);
+    for (const n of [2, 1]) {
+      await t.send({ cmd: 'action', name: 'close_terminal' });
+      await t.waitFor((s) => s.terminals.length === n);
+    }
+    await t.quit();
+    t = await launch(ud);
+    let s = await t.waitFor((s) => s.projects[1]?.active && s.files.includes('a.md'));
+    check(proj(s) === 'B:1 web:0*' && s.files.includes('a.md') && s.files.includes('packages'), `its files are the repository's (${proj(s)} ${JSON.stringify(s.files)})`);
+    await t.send({ cmd: 'key', key: 't', mods: 'cmd' });
+    s = await t.waitFor((s) => s.terminals.length === 2);
+    check(s.terminals.find((x) => x.active)?.cwd === web, `⌘T opens in the folder it was added on (${s.terminals.find((x) => x.active)?.cwd})`);
+    await t.send({ cmd: 'action', name: 'close_terminal' });
+    await t.waitFor((s) => s.terminals.length === 1);
+    await t.send({ cmd: 'project', op: 'select', index: 0 });
+    await t.waitFor((s) => s.projects[0].active);
+    await t.send({ cmd: 'open_urls', urls: [`file://${web}/`] });
+    s = await t.waitFor((s) => s.projects[1]?.active);
+    await sleep(300);
+    s = await t.state();
+    check(proj(s) === 'B:1 web:0*', `opening that folder from outside shows it (${proj(s)})`);
+    check(s.files.includes('packages'), `still with the repository's files, though its terminal closed at once (${JSON.stringify(s.files)})`);
+    await t.send({ cmd: 'project', op: 'new', path: A });
+    s = await t.waitFor((s) => s.terminals.length === 2);
+    check(proj(s) === 'B:1 web:0 A:1*', `adding the repository itself is another project (${proj(s)})`);
+    await t.send({ cmd: 'project', op: 'close', index: 2 });
+    await t.send({ cmd: 'prompt', answer: 'Close' });
+    await t.waitFor((s) => s.projects.length === 2);
+    await t.send({ cmd: 'project', op: 'new', path: web });
+    s = await t.waitFor((s) => s.terminals.length === 2);
+    check(proj(s) === 'B:1 web:1*', `adding it again opens a terminal in it, not a second project (${proj(s)})`);
+    await t.quit();
+  }
+
+  // A section open as a workspace whose projects are all empty: removing the section leaves the first of them shown.
+  {
+    const ud = setup('section', { folder: C, shown: 'section:sx', terminals: [{ id: 'c', cwd: C, group: 'gC' }],
+      groups: [{ id: 'gA', name: 'A', folder: A, section: 'sx' }, { id: 'gB', name: 'B', folder: B, section: 'sx' }, { id: 'gC', name: 'C' }],
+      sections: [{ id: 'sx', name: 'S' }] }, { terminalList: { workspaces: true } });
+    const t = await launch(ud);
+    await t.waitFor((s) => s.workspace === 'S');
+    await t.send({ cmd: 'action', name: 'toggle_files' });
+    let s = await t.waitFor((s) => s.files.length > 0);
+    check(s.emptyScreen === 'No terminal open in S.' && s.files.includes('[A]') && s.files.includes('[B]'), `a workspace with no terminal shows its folders (${s.emptyScreen} ${JSON.stringify(s.files)})`);
+    await t.send({ cmd: 'project', op: 'remove_section', section: 0 });
+    s = await t.waitFor((s) => s.sections.length === 0 && s.projects[0].active);
+    check(proj(s) === 'A:0* B:0 C:1' && s.emptyScreen === 'No terminal open in A.', `without its section, its first project is on screen (${proj(s)}, ${s.emptyScreen})`);
     await t.quit();
   }
 

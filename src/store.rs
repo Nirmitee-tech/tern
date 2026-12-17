@@ -49,6 +49,10 @@ pub struct Group {
     /// files have none: it is taken from the group's first terminal on load.
     #[serde(default, skip_serializing_if = "no_path")]
     pub folder: PathBuf,
+    /// The repository `folder` is inside, which the project's panels show, noted as its last terminal
+    /// closes. None when that is `folder` itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root: Option<PathBuf>,
 }
 
 fn no_path(p: &Path) -> bool {
@@ -268,6 +272,9 @@ impl Workspace {
         for g in self.groups.iter_mut().filter(|g| !g.folder.is_absolute()) {
             let first = self.terminals.iter().find(|t| t.group.as_ref() == Some(&g.id));
             g.folder = first.map(|t| t.project.clone()).unwrap_or_default();
+        }
+        for g in &mut self.groups {
+            g.root = g.root.take().filter(|r| r.is_absolute());
         }
         // A group with neither a folder nor a terminal is gone, and so is a section with no groups left.
         self.groups.retain(|g| g.folder.is_absolute());

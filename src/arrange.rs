@@ -1,6 +1,7 @@
 //! The order of a workspace's terminals, which the project list is drawn from: a section's
-//! projects stay together, and so do a project's terminals, each where it first appears.
-//! Dragging in the list moves terminals here, then `tidy` puts the rest back in shape.
+//! projects stay together, and so do a project's terminals, each where it first appears. A project
+//! with no terminal takes its place from the saved order of the groups. Dragging in the list moves
+//! terminals or projects here, then `tidy` puts the rest back in shape.
 
 /// Where a terminal sits in the list: the section its project is filed under, and its project
 /// (group).

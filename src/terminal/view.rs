@@ -293,10 +293,10 @@ impl TerminalView {
         self.project_root.clone().unwrap_or_else(|| self.project_dir.clone())
     }
 
-    /// The folder its project is kept by once it has no terminal: `root`, or while the folder the
-    /// terminal was opened in is missing, that folder rather than the one its shell started in.
-    pub fn project_folder(&self) -> PathBuf {
-        if self.project_dir == self.state.project { self.root() } else { self.state.project.clone() }
+    /// The repository the terminal was opened in. None outside one, before it has been looked up, and
+    /// while the folder it was opened in is missing and its shell started in another.
+    pub fn repository(&self) -> Option<PathBuf> {
+        self.project_root.clone().filter(|_| self.project_dir == self.state.project)
     }
 
     pub fn display_name(&self) -> String {
