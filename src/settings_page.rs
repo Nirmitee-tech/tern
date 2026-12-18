@@ -237,6 +237,7 @@ impl SettingsPage {
                 )
         };
         let open = settings::path();
+        let outline = cx.global::<Settings>().file.project_outline;
         vec![
             group(
                 "Theme",
@@ -250,6 +251,14 @@ impl SettingsPage {
                         .child(card("theme-system", "Match system", ThemeChoice::System, "system"))
                         .into_any_element(),
                 ],
+            ),
+            group(
+                "Projects",
+                vec![row(
+                    "Outline in the project's colour",
+                    "Shows which project you are in. A project with no colour has no outline.",
+                    Switch::new("project-outline").checked(outline).on_click(|on, _, cx| set_outline(*on, cx)),
+                )],
             ),
             group(
                 "Colours",
@@ -488,7 +497,7 @@ impl SettingsPage {
     }
 
     /// Test hooks: "section" (a section's key), "toggle" ("folder", "branch", "program"),
-    /// "font_size" (a number), "projects" ("left"/"top"), "open_file" (as "Open in editor").
+    /// "font_size" (a number), "projects" ("left"/"top"), "outline" (on/off), "open_file" (as "Open in editor").
     /// The Input bindings section's are BindingsPage::test_op's, after "bindings_".
     pub fn test_op(&mut self, op: &str, arg: &serde_json::Value, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(op) = op.strip_prefix("bindings_") {
@@ -506,6 +515,7 @@ impl SettingsPage {
                 let size = arg.as_f64().unwrap_or(DEFAULT_FONT_SIZE as f64) as f32;
                 settings::update(cx, |f| f.font_size = size.clamp(*FONT_SIZES.start(), *FONT_SIZES.end()));
             }
+            "outline" => set_outline(arg.as_bool().unwrap_or(true), cx),
             "projects" => crate::app::set_project_list(arg.as_str().unwrap_or("left"), cx),
             "workspaces" => crate::app::set_workspaces(arg.as_bool().unwrap_or(true), cx),
             "workspace_new_terminal" => crate::app::set_workspace_new_terminal(arg.as_str().unwrap_or("tab"), cx),
@@ -583,6 +593,10 @@ impl Render for SettingsPage {
             )
             .children(card)
     }
+}
+
+fn set_outline(on: bool, cx: &mut App) {
+    settings::update(cx, |f| f.project_outline = on);
 }
 
 // ---------- building blocks ----------

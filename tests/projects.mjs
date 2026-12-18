@@ -184,6 +184,57 @@ try {
   s = await state();
   const hue = (name) => s.projects.find((p) => p.name === name)?.hue;
   check(hue('demo-app') === hues.blue && hue(workName) === hues.green, `each project's row keeps its own colour (demo-app ${hue('demo-app')}, shown ${hue(workName)})`);
+  // A click on a project's dot opens its colours and picks one, without showing that project or renaming it.
+  check(s.outline === hues.green, `the shown project is outlined in its colour (${s.outline})`);
+  const dot = async (name, place) => {
+    const row = (await state()).rail.find((x) => x.kind === 'project' && x.name === name);
+    await send({ cmd: 'mouse', x: row.x + (place === 'top' ? 15 : 18), y: row.y + (place === 'top' ? row.h / 2 : 18) });
+  };
+  await dot('demo-app');
+  await shot('projects-2b-dot-menu.png');
+  await key('down'); // None
+  await key('down'); // Red
+  await key('enter');
+  s = await waitFor((s) => s.groups.find((g) => g.id === 'g1').color === 'red', 2000);
+  check(s.groups.find((g) => g.id === 'g1').color === 'red', `a colour picked from a project's dot is its colour (${s.groups.find((g) => g.id === 'g1').color})`);
+  check(active(s).group === adopted.id && s.renaming === '', `and the project shown stays (${active(s).group})`);
+  await send({ cmd: 'settings', op: 'projects', value: 'top' });
+  await dot('demo-app', 'top');
+  await shot('projects-2b-dot-menu-top.png');
+  await key('down');
+  await key('enter');
+  s = await waitFor((s) => s.groups.find((g) => g.id === 'g1').color === null, 2000);
+  check(s.groups.find((g) => g.id === 'g1').color === null, 'the dot does the same in the bar on top, and None takes the colour away');
+  await send({ cmd: 'project', op: 'select', index: 1 });
+  s = await state();
+  check(s.outline === null, `a project with no colour has no outline (${s.outline})`);
+  await send({ cmd: 'project', op: 'color', index: 1, value: 'blue' });
+  await send({ cmd: 'settings', op: 'projects', value: 'left' });
+  // The outline can be turned off, and turning it on or off leaves the terminal's size alone.
+  s = await state();
+  const terminalSize = async () => {
+    await send({ cmd: 'type', text: 'clear; stty size\r' });
+    const found = (s) => active(s).screen.match(/^\d+ \d+$/m)?.[0];
+    await sleep(400);
+    return found(await waitFor(found));
+  };
+  const size = await terminalSize();
+  check(s.outline === hues.blue, `it has one once it has a colour (${s.outline})`);
+  await send({ cmd: 'settings_page', op: 'open' });
+  await shot('projects-2b-outline-setting.png');
+  await send({ cmd: 'settings_page', op: 'outline', value: false });
+  await send({ cmd: 'settings_page', op: 'close' });
+  s = await state();
+  const without = await terminalSize();
+  check(s.outline === null && JSON.parse(fs.readFileSync(settingsFile, 'utf8')).projectOutline === false, 'the outline can be turned off in Settings');
+  await send({ cmd: 'settings_page', op: 'open' });
+  await send({ cmd: 'settings_page', op: 'outline', value: true });
+  await send({ cmd: 'settings_page', op: 'close' });
+  await shot('projects-2b-outline.png');
+  s = await state();
+  check(s.outline === hues.blue && size && size === without, `and back on, with the terminal the same size either way (${size}, ${without})`);
+  await send({ cmd: 'project', op: 'select', index: 0 });
+
   await send({ cmd: 'project', op: 'rename', index: 0 });
   s = await waitFor((s) => s.renaming === 'group', 2000);
   check(s.renaming === 'group', 'Rename project… edits its name in the list');

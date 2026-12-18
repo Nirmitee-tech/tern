@@ -107,6 +107,8 @@ pub struct SettingsFile {
     pub font_family: String,
     pub font_size: f32,
     pub terminal_list: TerminalList,
+    /// Draw an outline around the shown project in its colour.
+    pub project_outline: bool,
     pub colors: ColorOverrides,
     /// Keys and mouse buttons of commands changed from their defaults (src/bindings.rs).
     pub bindings: crate::bindings::Chosen,
@@ -125,6 +127,7 @@ impl Default for SettingsFile {
             font_family: "auto".into(),
             font_size: DEFAULT_FONT_SIZE,
             terminal_list: TerminalList::default(),
+            project_outline: true,
             colors: ColorOverrides::default(),
             bindings: Default::default(),
             open_links_in: LinkBrowser::default(),
@@ -390,6 +393,13 @@ mod tests {
         assert!(parse(r#"{"theme": "light",}"#).is_err());
         assert!(parse(r#"{"theme": "sepia"}"#).is_err());
         assert!(parse(r#"{"terminalList": {"projects": "right"}}"#).is_err());
+    }
+
+    #[test]
+    fn the_project_outline_is_on_unless_turned_off() {
+        assert!(parse("{}").unwrap().0.project_outline);
+        let (f, problems) = parse(r#"{"projectOutline": false}"#).unwrap();
+        assert_eq!((f.project_outline, problems.len()), (false, 0));
     }
 
     #[test]

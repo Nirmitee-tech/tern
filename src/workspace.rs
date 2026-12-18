@@ -829,6 +829,12 @@ impl WorkspaceView {
         self.ws.groups.iter().find(|g| g.id == gid).and_then(|g| g.color.as_deref()).and_then(theme::tab_color)
     }
 
+    /// The colour of the outline around the shown project: the project's, or None when it has none or
+    /// the outline is turned off.
+    fn outline(&self, cx: &App) -> Option<theme::Token> {
+        self.accent(cx).filter(|_| cx.global::<Settings>().file.project_outline)
+    }
+
     /// The colour a project's rows draw what runs in it with: its own colour, or the theme's accent
     /// when it has none. Not the window's accent, which is the shown project's colour and would
     /// give every project's rows that one project's colour.
@@ -2394,6 +2400,7 @@ impl WorkspaceView {
         });
         // Set apart: the macro takes no more keys than it has above.
         state["emptyScreen"] = self.empty_text(cx).into();
+        state["outline"] = self.outline(cx).map(|t| format!("#{:06x}", theme::hex(t))).into();
         state
     }
 
@@ -3366,7 +3373,7 @@ impl WorkspaceView {
                     .flex()
                     .items_center()
                     .gap(px(8.))
-                    .child(swatch(group.as_ref().and_then(|g| g.color.as_deref())))
+                    .child(color_dot(&key, project, group.as_ref().and_then(|g| g.color.clone()), cx))
                     .child(name)
                     .children(ui::status_dots(tally))
                     .when(!members.is_empty(), |d| d.child(div().flex_none().text_size(px(11.5)).text_color(c(theme::FAINT)).child(members.len().to_string()))),
@@ -3493,7 +3500,7 @@ impl WorkspaceView {
                 Some(gid) if e.click_count() >= 2 => this.start_rename_group(gid, window, cx),
                 _ => this.select_project(click_project.clone(), window, cx),
             }))
-            .child(swatch(group.as_ref().and_then(|g| g.color.as_deref())))
+            .child(color_dot(&key, project, group.as_ref().and_then(|g| g.color.clone()), cx))
             .child(name)
             .children(ui::status_dots(tally))
             .when(!members.is_empty(), |d| d.child(div().flex_none().text_size(px(11.5)).text_color(c(theme::FAINT)).child(members.len().to_string())))
@@ -3832,6 +3839,8 @@ impl Render for WorkspaceView {
         }
         let layout = self.ws.layout.clone();
         let panel = self.pane.panel;
+        // Laid over the edges, so turning it on or off, or changing project, resizes no terminal.
+        let outline = self.outline(cx).map(|t| div().absolute().inset_0().border_2().border_color(c(t)));
         let terminal: AnyElement = match self.active.and_then(|i| self.terminals.get(i)) {
             Some(t) => t.clone().into_any_element(),
             None => self.render_empty(cx),
@@ -3956,33 +3965,45 @@ impl Render for WorkspaceView {
                             )
                         })
                         .when(!top && collapsed, |d| d.child(div().w(px(1.)).h_full().flex_none().bg(c(theme::LINE))))
-                        .when(panel.is_some(), |d| {
-                            d.child(div().w(px(layout.panel_width)).h_full().flex_none().bg(c(theme::RAIL)).child(match panel {
-                                Some(Panel::Git) => self.pane.git.clone().into_any_element(),
-                                _ => self.pane.explorer.clone().into_any_element(),
-                            }))
-                            .child(
-                                ui::splitter("split-panel")
-                                    .on_mouse_down(MouseButton::Left, cx.listener(|this, e, window, cx| this.start_drag("panel", e, window, cx))),
-                            )
-                        })
-                        .child(div().flex().flex_1().min_w_0().h_full().child(div().flex_1().min_w(px(200.)).h_full().child(terminal)).when(has_editor, |d| {
-                            d.child(
-                                ui::splitter("split-editor")
-                                    .on_mouse_down(MouseButton::Left, cx.listener(|this, e, window, cx| this.start_drag("editor", e, window, cx))),
-                            )
-                            .child(
-                                div()
-                                    .w(relative(layout.editor_fraction))
-                                    .min_w(px(240.))
-                                    .h_full()
-                                    .flex_none()
-                                    .relative()
-                                    .on_drop(cx.listener(|this, p: &ExternalPaths, window, cx| this.open_dropped(p.paths(), window, cx)))
-                                    .child(editor)
-                                    .children(ui::drop_light(cx)),
-                            )
-                        })),
+                        .child(
+                            div()
+                                .relative()
+                                .flex()
+                                .flex_1()
+                                .min_w_0()
+                                .h_full()
+                                .when(panel.is_some(), |d| {
+                                    d.child(div().w(px(layout.panel_width)).h_full().flex_none().bg(c(theme::RAIL)).child(match panel {
+                                        Some(Panel::Git) => self.pane.git.clone().into_any_element(),
+                                        _ => self.pane.explorer.clone().into_any_element(),
+                                    }))
+                                    .child(
+                                        ui::splitter("split-panel")
+                                            .on_mouse_down(MouseButton::Left, cx.listener(|this, e, window, cx| this.start_drag("panel", e, window, cx))),
+                                    )
+                                })
+                                .child(div().flex().flex_1().min_w_0().h_full().child(div().flex_1().min_w(px(200.)).h_full().child(terminal)).when(
+                                    has_editor,
+                                    |d| {
+                                        d.child(
+                                            ui::splitter("split-editor")
+                                                .on_mouse_down(MouseButton::Left, cx.listener(|this, e, window, cx| this.start_drag("editor", e, window, cx))),
+                                        )
+                                        .child(
+                                            div()
+                                                .w(relative(layout.editor_fraction))
+                                                .min_w(px(240.))
+                                                .h_full()
+                                                .flex_none()
+                                                .relative()
+                                                .on_drop(cx.listener(|this, p: &ExternalPaths, window, cx| this.open_dropped(p.paths(), window, cx)))
+                                                .child(editor)
+                                                .children(ui::drop_light(cx)),
+                                        )
+                                    },
+                                ))
+                                .children(outline),
+                        ),
                 )
             })
             .when(!choosing, |d| d.child(bindings::layer(Scope::Anywhere, |_, _| {})))
@@ -4036,6 +4057,27 @@ fn swatch(name: Option<&str>) -> Div {
         Some(tk) => d.bg(c(tk)),
         None => d.border_1().border_color(c(theme::FAINT)),
     }
+}
+
+/// A project's dot in the list or the bar: its colour, and a click picks another.
+fn color_dot(key: &str, project: &Option<String>, color: Option<String>, cx: &mut Context<WorkspaceView>) -> impl IntoElement {
+    let (ws, project) = (cx.entity().downgrade(), project.clone());
+    let dot = swatch(color.as_deref());
+    let pick: PickColor = Rc::new(move |color, _, cx| {
+        let _ = ws.update(cx, |v, cx| v.color_project(project.clone(), color, cx));
+    });
+    // Larger than the dot, to be easy to click, without moving what is around it.
+    div().flex_none().size(px(10.)).flex().items_center().justify_center().child(
+        Button::new(SharedString::from(format!("project-color-{key}")))
+            .ghost()
+            .xsmall()
+            .flex_none()
+            .size(px(20.))
+            .p_0()
+            .tooltip("Change colour")
+            .child(dot)
+            .dropdown_menu(move |m, _, _| color_items(m, color.clone(), pick.clone())),
+    )
 }
 
 fn capitalize(s: &str) -> String {

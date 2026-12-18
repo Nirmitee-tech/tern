@@ -94,7 +94,8 @@ their history. How both comparisons were measured, and how to run them yourself,
 - **Project colours.** Give a project (or group) a colour and it becomes the window's accent while that project is
   shown: the cursor, the marker on the active row and tab, the Files and Git buttons, the editor's caret and buttons.
   A project with no colour uses the theme's amber. Each window follows its own project, and each project's row in the
-  list keeps its own colour.
+  list keeps its own colour. Click a project's dot to pick its colour. A thin outline around the workspace shows it
+  too; turn that off in **Settings → Appearance**.
 - **Each project keeps its own files and panels.** Open files, whether Files or Git is open, the file search and the
   commit message belong to the project: switching projects swaps them, and they come back with the project.
 - **Tab menus and colours.** Every tab has a menu (a right-click) to rename it, copy its path, colour it (the tab is
@@ -333,6 +334,7 @@ current value, so the file always shows what you can set.
     "workspaces": false,
     "workspaceNewTerminal": "tab"
   },
+  "projectOutline": true,
   "colors": {
     "dark": { "accent": "#e9a84c" },
     "light": {}
@@ -352,6 +354,7 @@ current value, so the file always shows what you can set.
 | `fontFamily` | A font installed on your Mac, or `"auto"` (JetBrains Mono, else SF Mono, else Menlo) |
 | `fontSize` | The terminal's text size, 6–40. ⌘= and ⌘- change it until you quit; ⌘0 returns to this |
 | `terminalList` | `projects`: `"left"` (a list on the left) or `"top"` (a bar under the title bar). Also which lines each project shows under its name, and how strongly a terminal's colour tints its tab (0–1). `workspaces`: a section opens as one workspace. `workspaceNewTerminal`: where a workspace's **+** opens a terminal, `"tab"` (the shown tab's folder) or `"ask"` (a menu of its projects) |
+| `projectOutline` | `true` to outline the workspace in the shown project's colour, `false` for no outline |
 | `colors` | Colours to change in the dark or light theme, as `"name": "#rrggbb"` |
 | `bindings` | Keys and mouse buttons changed in **Settings → Input bindings**, by action; an action that isn't here has its defaults, and `[]` gives it none. A key is `cmd-p`, `shift-cmd-g` or `f7`, a button `click`, `right-click`, `middle-click`, `mouse4` or `mouse5`, with the same `ctrl-`, `alt-`, `shift-` and `cmd-` before it. After it, `in terminal`, `in editor`, or for a button also `in terminalTabs`, `in editorTabs` or `in projectList`, keeps it to that part of the window |
 | `openLinksIn` | What opens a web link ⌘-clicked in a terminal: `"chrome"` (Google Chrome, or the default browser if Chrome isn't installed) or `"system"` (the default browser) |
