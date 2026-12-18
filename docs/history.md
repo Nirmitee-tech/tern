@@ -295,6 +295,13 @@ Scope rule: few features. A new feature has to serve one of the four above.
     apps running): startup 0.61–1.70 s before and 0.61–1.29 s after; idle 80 MB before and 81 MB after, 0–0.1% CPU in
     both; every project open 99–104 MB before and 83–99 MB after; settled 117–125 MB before and 120–124 MB after; the
     burst took 0.57–0.94 s before and 0.91–0.95 s after. Release binary 50 KB bigger.
+37. **The editor above or below the terminal** (2026-12-18, issue #70). Asked for: the editor only
+    went beside the terminal, and many people are used to it above or below, as most editors have it. **Show the
+    editor** (Settings → Projects, View → Show the editor, the palette, `editorPosition`) puts it beside the terminal
+    (`"right"`, as before), or across the window `"above"` or `"below"` it, with a divider to drag. Its height is
+    saved with the workspace's layout (`editorHeight`) apart from its width, so switching back and forth keeps both.
+    It is one setting for every window rather than per workspace: it is a habit, not a property of a project. #70
+    also described nested splits (several terminals or editors side by side, a 2×2 grid); those were not built here.
 
 ## Decisions and why
 

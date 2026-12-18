@@ -333,6 +333,7 @@ pub fn commands() -> Vec<Command> {
     };
     let theme = |id: &str, label: &str, theme: &str| cmd(id, label, General, &[], Box::new(SetTheme { theme: theme.into() }));
     let place = |id: &str, label: &str, at: &str| cmd(id, label, Projects, &[], Box::new(SetProjectList { at: at.into() }));
+    let editor_at = |id: &str, label: &str, at: &str| cmd(id, label, Editor, &[], Box::new(SetEditorPosition { at: at.into() }));
     let detail = |id: &str, label: &str, detail: &str| cmd(id, label, Projects, &[], Box::new(ToggleListDetail { detail: detail.into() }));
     let mut list = vec![
         cmd("formatDocument", "Format document", Editor, &[], Box::new(FormatDocument))
@@ -380,6 +381,9 @@ pub fn commands() -> Vec<Command> {
         theme("systemTheme", "Match the system's theme", "system"),
         place("projectsOnTheLeft", "Show projects on the left", "left"),
         place("projectsOnTop", "Show projects on top", "top"),
+        editor_at("editorBeside", "Show the editor beside the terminal", "right"),
+        editor_at("editorAbove", "Show the editor above the terminal", "above"),
+        editor_at("editorBelow", "Show the editor below the terminal", "below"),
         detail("showFolder", "Each project shows its folder", "folder"),
         detail("showBranch", "Each project shows its branch", "branch"),
         detail("showProgram", "Each project shows its running program", "program"),

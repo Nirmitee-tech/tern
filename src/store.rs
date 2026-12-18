@@ -83,6 +83,8 @@ pub struct Layout {
     pub panel_width: f32,
     pub rail_width: f32,
     pub editor_fraction: f32,
+    /// The editor's share of the height when it is above or below the terminal.
+    pub editor_height: f32,
     /// The Git panel shows changed files as a folder tree rather than a list.
     pub git_tree: bool,
     /// The project list on the left is collapsed to a strip of squares, one per project, that
@@ -92,7 +94,7 @@ pub struct Layout {
 
 impl Default for Layout {
     fn default() -> Self {
-        Layout { panel: None, panel_width: 280., rail_width: 220., editor_fraction: 0.5, git_tree: false, rail_collapsed: false }
+        Layout { panel: None, panel_width: 280., rail_width: 220., editor_fraction: 0.5, editor_height: 0.5, git_tree: false, rail_collapsed: false }
     }
 }
 
@@ -319,6 +321,7 @@ impl Workspace {
         l.panel_width = l.panel_width.clamp(180., 700.);
         l.rail_width = l.rail_width.clamp(150., 480.);
         l.editor_fraction = l.editor_fraction.clamp(0.15, 0.85);
+        l.editor_height = l.editor_height.clamp(0.15, 0.85);
         self
     }
 

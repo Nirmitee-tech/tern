@@ -133,6 +133,7 @@ fn handle(req: &Value, testing: bool, cx: &mut App) -> Value {
                 "theme" => app::set_theme(value, cx),
                 "detail" => app::toggle_list_detail(value, cx),
                 "projects" => app::set_project_list(value, cx),
+                "editor" => app::set_editor_position(value, cx),
                 "workspaces" => app::set_workspaces(value == "on", cx),
                 "new_terminal_in" => app::set_workspace_new_terminal(value, cx),
                 "check" => crate::settings::check_file_now(cx),

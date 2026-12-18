@@ -15,7 +15,7 @@ use crate::actions::CloseSettings;
 use crate::bindings;
 use crate::bindings_page::BindingsPage;
 use crate::paths;
-use crate::settings::{self, DEFAULT_FONT_SIZE, LinkBrowser, NewTerminalIn, ProjectList, Settings, ThemeChoice};
+use crate::settings::{self, DEFAULT_FONT_SIZE, EditorPosition, LinkBrowser, NewTerminalIn, ProjectList, Settings, ThemeChoice};
 use crate::theme::{self, c, ca};
 use crate::ui;
 use crate::update::{self, Status, Updates};
@@ -65,7 +65,7 @@ impl Section {
         match self {
             Section::Appearance => "How Tern looks.",
             Section::Terminal => "The text in your terminals, and the links in it.",
-            Section::Projects => "Where your projects go, and what each one shows.",
+            Section::Projects => "Where your projects and the editor go, and what each project shows.",
             Section::Bindings => "The keys and mouse buttons for everything Tern does. Select one to change it.",
             Section::File => "Every setting lives in one JSON file. This page writes to it as you change things.",
             Section::Updates => "New versions of Tern, from its releases on GitHub.",
@@ -356,7 +356,21 @@ impl SettingsPage {
                         ("projects-left", "On the left", !top, Box::new(|cx: &mut App| crate::app::set_project_list("left", cx))),
                         ("projects-top", "On top", top, Box::new(|cx: &mut App| crate::app::set_project_list("top", cx))),
                     ]),
-                )],
+                ), {
+                    let at = cx.global::<Settings>().file.editor_position;
+                    let choice = |id: &'static str, label: &'static str, p: EditorPosition| {
+                        (id, label, at == p, Box::new(move |cx: &mut App| crate::app::set_editor_position(p.key(), cx)) as Box<dyn Fn(&mut App)>)
+                    };
+                    row(
+                        "Show the editor",
+                        "Where files you open go: beside the terminal, or across the window above or below it.",
+                        segmented(vec![
+                            choice("editor-right", "Beside", EditorPosition::Right),
+                            choice("editor-above", "Above", EditorPosition::Above),
+                            choice("editor-below", "Below", EditorPosition::Below),
+                        ]),
+                    )
+                }],
             ),
             group(
                 "Workspaces",
