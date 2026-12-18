@@ -91,7 +91,8 @@ checksums, and `--universal` to build one app for Apple silicon and Intel Macs, 
 | `src/markdown.rs` | A Markdown file shown formatted: checking it before it is drawn, its links and pictures |
 | `src/palette.rs`, `src/format.rs` | The command palette and quick open; Format document (finding and running formatters) |
 | `src/store.rs` | Saved workspaces (`state.json`) |
-| `src/settings.rs`, `src/theme.rs` | `settings.json`, and the colours of the dark and light themes |
+| `src/settings.rs`, `src/theme.rs` | `settings.json`, and the colours in use: their names, and the dark and light themes' |
+| `src/themes.rs` | The other themes: their names, colours and the editor's syntax colours |
 | `src/settings_page.rs` | The Settings page shown in place of the terminals |
 | `src/control.rs` | The local socket used by the `tern` command and by the tests |
 | `src/browser.rs` | Opening web links from terminals, in Chrome or the default browser |

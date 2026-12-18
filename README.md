@@ -211,7 +211,10 @@ their history. How both comparisons were measured, and how to run them yourself,
 - **A Settings page** (⌘, or the gear under the project list) that takes the place of the terminals, with its
   sections listed on the left: theme, terminal font and text size, where the projects go and what the list shows, and
   the keys and mouse buttons for every action. Esc or **Back to terminals** returns.
-- **Dark, light, or matching macOS**, from **Settings → Appearance** or **View → Theme**.
+- **Thirteen themes**, from **Settings → Appearance** or **View → Theme**: Dark, Light, Midnight (true black), High
+  contrast dark and light, One Dark, Dracula, Monokai, Nord, Gruvbox Dark, Solarized Dark and Light, and GitHub Light.
+  Each colours the window, the terminal and the code in the editor. **Match system** follows macOS between a dark and
+  a light theme you choose.
 - **One settings file** for the theme, the terminal font, where the projects go and any colour you want to
   change. See [Settings](#settings).
 - **Updates in the app.** Tern looks for a new release a few seconds after it starts and every hour. When there is
@@ -322,6 +325,7 @@ current value, so the file always shows what you can set.
 ```json
 {
   "theme": "dark",
+  "systemThemes": { "dark": "dark", "light": "light" },
   "fontFamily": "auto",
   "fontSize": 13,
   "terminalList": {
@@ -348,11 +352,12 @@ current value, so the file always shows what you can set.
 
 | Setting | Values |
 | --- | --- |
-| `theme` | `"dark"`, `"light"` or `"system"` (follows macOS) |
+| `theme` | `"dark"`, `"light"`, `"midnight"`, `"high-contrast-dark"`, `"high-contrast-light"`, `"one-dark"`, `"dracula"`, `"monokai"`, `"nord"`, `"gruvbox-dark"`, `"solarized-dark"`, `"github-light"`, `"solarized-light"` or `"system"` (follows macOS) |
+| `systemThemes` | The themes `"system"` uses: `dark` while macOS is dark, `light` while it is light |
 | `fontFamily` | A font installed on your Mac, or `"auto"` (JetBrains Mono, else SF Mono, else Menlo) |
 | `fontSize` | The terminal's text size, 6–40. ⌘= and ⌘- change it until you quit; ⌘0 returns to this |
 | `terminalList` | `projects`: `"left"` (a list on the left) or `"top"` (a bar under the title bar). Also which lines each project shows under its name, and how strongly a terminal's colour tints its tab (0–1). `workspaces`: a section opens as one workspace. `workspaceNewTerminal`: where a workspace's **+** opens a terminal, `"tab"` (the shown tab's folder) or `"ask"` (a menu of its projects) |
-| `colors` | Colours to change in the dark or light theme, as `"name": "#rrggbb"` |
+| `colors` | Colours to change in a theme, under the theme's name as in `theme`, as `"name": "#rrggbb"` |
 | `bindings` | Keys and mouse buttons changed in **Settings → Input bindings**, by action; an action that isn't here has its defaults, and `[]` gives it none. A key is `cmd-p`, `shift-cmd-g` or `f7`, a button `click`, `right-click`, `middle-click`, `mouse4` or `mouse5`, with the same `ctrl-`, `alt-`, `shift-` and `cmd-` before it. After it, `in terminal`, `in editor`, or for a button also `in terminalTabs`, `in editorTabs` or `in projectList`, keeps it to that part of the window |
 | `openLinksIn` | What opens a web link ⌘-clicked in a terminal: `"chrome"` (Google Chrome, or the default browser if Chrome isn't installed) or `"system"` (the default browser) |
 | `checkForUpdates` | `true` to look for a new release when Tern starts and every hour (updating always waits for you), `false` to check only when asked |

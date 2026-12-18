@@ -10,6 +10,7 @@ use gpui_kit::*;
 use crate::paths;
 use crate::settings::{self, ProjectList, Settings, ThemeChoice};
 use crate::store::{Put, Store, Workspace, now_ms};
+use crate::themes::ThemeId;
 use crate::welcome::WelcomeView;
 use crate::workspace::WorkspaceView;
 
@@ -256,12 +257,12 @@ pub fn set_menus(cx: &mut App) {
     let recent = if recent.is_empty() { vec![MenuItem::action("No recent workspaces", NewWindow).disabled(true)] } else { recent };
     let file = &cx.global::<Settings>().file;
     let theme_item =
-        |name: &str, value: &str, choice: ThemeChoice| MenuItem::action(name.to_string(), SetTheme { theme: value.into() }).checked(file.theme == choice);
-    let themes = vec![
-        theme_item("Dark", "dark", ThemeChoice::Dark),
-        theme_item("Light", "light", ThemeChoice::Light),
-        theme_item("Match system", "system", ThemeChoice::System),
-    ];
+        |name: &str, choice: ThemeChoice| MenuItem::action(name.to_string(), SetTheme { theme: choice.key().into() }).checked(file.theme == choice);
+    let themes_that = |dark: bool| ThemeId::ALL.iter().filter(move |t| t.is_dark() == dark).map(|t| theme_item(t.name(), ThemeChoice::Fixed(*t)));
+    let mut themes = vec![theme_item("Match system", ThemeChoice::System), MenuItem::separator()];
+    themes.extend(themes_that(true));
+    themes.push(MenuItem::separator());
+    themes.extend(themes_that(false));
     let list = &file.terminal_list;
     let detail_item = |name: &str, value: &str, on: bool| MenuItem::action(name.to_string(), ToggleListDetail { detail: value.into() }).checked(on);
     let details = vec![
@@ -391,12 +392,14 @@ fn open_settings_section(section: Option<crate::settings_page::Section>, cx: &mu
 }
 
 pub fn set_theme(name: &str, cx: &mut App) {
-    let choice = match name {
-        "light" => ThemeChoice::Light,
-        "system" => ThemeChoice::System,
-        _ => ThemeChoice::Dark,
-    };
-    settings::update(cx, |f| f.theme = choice);
+    if let Some(choice) = ThemeChoice::from_key(name) {
+        settings::update(cx, |f| f.theme = choice);
+    }
+}
+
+/// Use `id` when "Match system" is chosen and macOS is as dark or light as the theme is.
+pub fn set_system_theme(id: ThemeId, cx: &mut App) {
+    settings::update(cx, |f| f.system_themes.set(id));
 }
 
 pub fn toggle_list_detail(detail: &str, cx: &mut App) {
