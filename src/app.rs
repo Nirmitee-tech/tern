@@ -24,13 +24,16 @@ pub struct AppState {
     /// Folder holding the `tern` shell command, added to each terminal's PATH.
     pub cli_dir: Option<PathBuf>,
     save_pending: bool,
+    /// Under tests, the windows in the order Tern brought them forward, the latest last: macOS doesn't
+    /// reorder the windows of an app that isn't the active one, so its list can't say which is in front.
+    raised: Vec<AnyWindowHandle>,
 }
 
 impl Global for AppState {}
 
 impl AppState {
     pub fn new() -> Self {
-        AppState { store: Store::open_default(), windows: vec![], views: vec![], cli_dir: find_cli_dir(), save_pending: false }
+        AppState { store: Store::open_default(), windows: vec![], views: vec![], cli_dir: find_cli_dir(), save_pending: false, raised: vec![] }
     }
 }
 
@@ -105,11 +108,29 @@ fn window_options(ws: Option<&Workspace>, cx: &App) -> WindowOptions {
     }
 }
 
+/// Make Tern the active app, unless a test drives it: tests send input straight to the windows, and a
+/// run shouldn't take the keyboard from the person at the Mac. (A window raised within Tern doesn't.)
+pub fn activate(cx: &mut App) {
+    if !crate::control::testing() {
+        cx.activate(true);
+    }
+}
+
+/// Note that Tern brought `handle` forward (see `AppState::raised`).
+fn raised(handle: AnyWindowHandle, cx: &mut App) {
+    if crate::control::testing() {
+        let r = &mut cx.global_mut::<AppState>().raised;
+        r.retain(|h| *h != handle);
+        r.push(handle);
+    }
+}
+
 /// Show a workspace: focus its window if open, otherwise open one (closing `replace`, a welcome
 /// window, so the workspace takes its place).
 pub fn open_workspace(id: &str, replace: Option<AnyWindowHandle>, cx: &mut App) {
     if let Some((handle, _)) = cx.global::<AppState>().windows.iter().find(|(_, w)| w.as_deref() == Some(id)).cloned() {
         let _ = handle.update(cx, |_, window, _| window.activate_window());
+        raised(handle, cx);
         return;
     }
     let Some(mut ws) = cx.global::<AppState>().store.get(id).cloned() else { return };
@@ -125,7 +146,8 @@ pub fn open_workspace(id: &str, replace: Option<AnyWindowHandle>, cx: &mut App) 
             if let Some(old) = replace {
                 close_window(old, cx);
             }
-            cx.activate(true);
+            raised(handle, cx);
+            activate(cx);
         }
         Err(e) => eprintln!("tern: could not open a window: {e}"),
     }
@@ -134,8 +156,9 @@ pub fn open_workspace(id: &str, replace: Option<AnyWindowHandle>, cx: &mut App) 
 /// The workspace window in front, whatever else is before it. macOS leaves minimized windows out of
 /// its list; when there are only those, any of them.
 fn front_workspace(cx: &App) -> Option<(AnyWindowHandle, Entity<WorkspaceView>)> {
-    let views = &cx.global::<AppState>().views;
-    let stack = cx.window_stack().unwrap_or_default();
+    let state = cx.global::<AppState>();
+    let views = &state.views;
+    let stack = if crate::control::testing() { state.raised.iter().rev().copied().collect() } else { cx.window_stack().unwrap_or_default() };
     let (handle, view) = stack.iter().find_map(|w| views.iter().find(|(h, _)| h == w)).or(views.first())?;
     Some((*handle, view.upgrade()?))
 }
@@ -166,7 +189,8 @@ pub fn open_welcome(cx: &mut App) {
     let options = window_options(None, cx);
     if let Ok((handle, _)) = gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| WelcomeView::new(window, cx))) {
         cx.global_mut::<AppState>().windows.push((handle, None));
-        cx.activate(true);
+        raised(handle, cx);
+        activate(cx);
     }
 }
 
@@ -183,6 +207,7 @@ pub fn forget_window(handle: AnyWindowHandle, cx: &mut App) {
     let state = cx.global_mut::<AppState>();
     state.windows.retain(|(h, _)| *h != handle);
     state.views.retain(|(h, _)| *h != handle);
+    state.raised.retain(|h| *h != handle);
 }
 
 /// Quit, asking first when any window has files with unsaved changes.

@@ -116,6 +116,8 @@ fn handle(req: &Value, testing: bool, cx: &mut App) -> Value {
             let mut windows = Vec::new();
             for (handle, view) in workspace_views(cx) {
                 let Some(view) = view.upgrade() else { continue };
+                // What a test reads (row bounds, the accent) is as last drawn, and a window behind others may not have drawn yet.
+                let _ = handle.update(cx, |_, window, cx| draw_now(window, cx));
                 let mut state = view.read(cx).test_state(cx);
                 state["fullScreen"] = json!(handle.update(cx, |_, window, _| window.is_fullscreen()).unwrap_or(false));
                 windows.push(state);
@@ -279,9 +281,12 @@ fn send_input(req: &Value, window: &mut Window, cx: &mut App) -> Value {
         window.dispatch_event(PlatformInput::FileDrop(FileDropEvent::Entered { position, paths }), cx);
         window.dispatch_event(PlatformInput::FileDrop(FileDropEvent::Pending { position }), cx);
         if req["hold"] != true {
-            // Deferred, so it is an event of its own, as each of these is from macOS.
+            // Deferred, so it is an event of its own, as each of these is from macOS. What GPUI turns a
+            // drop (`FileDropEvent::Submit`) into, less its bringing Tern to the front: a test run
+            // shouldn't take the keyboard from the person at the Mac.
             window.defer(cx, move |window, cx| {
-                window.dispatch_event(PlatformInput::FileDrop(FileDropEvent::Submit { position }), cx);
+                let up = MouseUpEvent { button: MouseButton::Left, position, modifiers: Modifiers::default(), click_count: 1 };
+                window.dispatch_event(PlatformInput::MouseUp(up), cx);
             });
         }
         return json!({"ok": true});
