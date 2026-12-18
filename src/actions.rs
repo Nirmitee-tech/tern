@@ -23,6 +23,9 @@ actions!(
         ClearTerminal,
         NextTerminal,
         PrevTerminal,
+        SplitRight,
+        SplitDown,
+        ToggleMaximizePane,
         NextProject,
         PrevProject,
         FontBigger,
@@ -85,6 +88,13 @@ pub struct SetTheme {
 #[action(namespace = tern)]
 pub struct ToggleListDetail {
     pub detail: String,
+}
+
+/// Move to the pane next to the one you're in: "left", "right", "up" or "down".
+#[derive(Clone, PartialEq, Deserialize, schemars::JsonSchema, Action)]
+#[action(namespace = tern)]
+pub struct FocusPane {
+    pub dir: String,
 }
 
 /// Where the projects go: "left" (a list on the left) or "top" (a bar under the title bar).

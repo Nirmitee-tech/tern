@@ -333,6 +333,10 @@ pub fn commands() -> Vec<Command> {
     };
     let theme = |id: &str, label: &str, theme: &str| cmd(id, label, General, &[], Box::new(SetTheme { theme: theme.into() }));
     let place = |id: &str, label: &str, at: &str| cmd(id, label, Projects, &[], Box::new(SetProjectList { at: at.into() }));
+    let pane = |id: &str, label: &str, dir: &str| {
+        let key = format!("alt-cmd-{dir} in terminal");
+        cmd(id, label, Terminal, &[key.as_str()], Box::new(FocusPane { dir: dir.into() })).listed("icons/terminal.svg", &["pane", "split", "move"])
+    };
     let detail = |id: &str, label: &str, detail: &str| cmd(id, label, Projects, &[], Box::new(ToggleListDetail { detail: detail.into() }));
     let mut list = vec![
         cmd("formatDocument", "Format document", Editor, &[], Box::new(FormatDocument))
@@ -356,6 +360,16 @@ pub fn commands() -> Vec<Command> {
         cmd("clearTerminal", "Clear terminal", Terminal, &["cmd-k in terminal"], Box::new(ClearTerminal)).listed("icons/terminal.svg", &["reset"]),
         cmd("nextTerminal", "Next terminal", Terminal, &["shift-cmd-]"], Box::new(NextTerminal)).listed("icons/terminal.svg", &["tab", "switch"]),
         cmd("previousTerminal", "Previous terminal", Terminal, &["shift-cmd-["], Box::new(PrevTerminal)).listed("icons/terminal.svg", &["tab", "switch"]),
+        cmd("splitRight", "Split right", Terminal, &["cmd-d in terminal"], Box::new(SplitRight))
+            .listed("icons/columns-2.svg", &["pane", "side by side", "vertical"]),
+        cmd("splitDown", "Split down", Terminal, &["shift-cmd-d in terminal"], Box::new(SplitDown))
+            .listed("icons/rows-2.svg", &["pane", "stack", "horizontal"]),
+        cmd("maximizePane", "Maximize pane", Terminal, &["shift-cmd-enter in terminal"], Box::new(ToggleMaximizePane))
+            .listed("icons/maximize-2.svg", &["pane", "zoom", "restore", "split"]),
+        pane("focusPaneLeft", "Go to the pane on the left", "left"),
+        pane("focusPaneRight", "Go to the pane on the right", "right"),
+        pane("focusPaneUp", "Go to the pane above", "up"),
+        pane("focusPaneDown", "Go to the pane below", "down"),
         cmd("nextProject", "Next project", Projects, &[], Box::new(NextProject)).listed("icons/folder.svg", &["switch"]),
         cmd("previousProject", "Previous project", Projects, &[], Box::new(PrevProject)).listed("icons/folder.svg", &["switch"]),
         cmd("biggerText", "Bigger text", General, &["cmd-=", "cmd-+"], Box::new(FontBigger)).listed("icons/a-large-small.svg", &["font", "zoom", "size"]),
@@ -690,7 +704,7 @@ mod tests {
     fn every_default_is_valid_and_unique() {
         let commands = commands();
         // `commands` leaves out a default that doesn't parse, so the ones with a shortcut are counted.
-        assert_eq!(commands.iter().map(|c| c.defaults.len()).sum::<usize>(), 48);
+        assert_eq!(commands.iter().map(|c| c.defaults.len()).sum::<usize>(), 55);
         for (i, c) in commands.iter().enumerate() {
             assert!(commands[..i].iter().all(|o| o.id != c.id), "{} twice", c.id);
             for d in &c.defaults {

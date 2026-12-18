@@ -295,6 +295,16 @@ Scope rule: few features. A new feature has to serve one of the four above.
     apps running): startup 0.61–1.70 s before and 0.61–1.29 s after; idle 80 MB before and 81 MB after, 0–0.1% CPU in
     both; every project open 99–104 MB before and 83–99 MB after; settled 117–125 MB before and 120–124 MB after; the
     burst took 0.57–0.94 s before and 0.91–0.95 s after. Release binary 50 KB bigger.
+37. **Split panes for terminals** (2026-12-18, issue #86, from #70). Asked for: seeing two of a project's
+    terminals at once, side by side or stacked, nested to any mix. Each project keeps a tree of splits
+    (`src/splits.rs`) whose leaves are terminal ids, saved with its files (`projects.<id>.splits`). The tab bar still
+    lists every terminal: one already in a pane is moved to, and one with none takes the place of the terminal in
+    the pane last typed in, so no tab is ever hidden and splitting never adds a second kind of tab. Every pane's
+    terminal is visible, so all of them draw and their news counts as seen; the others stay hidden as before. A
+    pane's outline has its room in every pane, so moving between them resizes no terminal. Closing a terminal
+    closes its pane, and the rest of its split takes the space and the keyboard. Keys follow iTerm2 (⌘D, ⇧⌘D, ⌥⌘
+    and an arrow, ⇧⌘↩), only in a terminal, so ⌘D in the editor keeps whatever it does there. Two editor panes are
+    left out: the editor holds one text state per open file, so one file in two panes needs a shared document first.
 
 ## Decisions and why
 

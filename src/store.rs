@@ -110,6 +110,9 @@ pub struct ProjectView {
     pub preview: Option<PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub panel: Option<Panel>,
+    /// Its terminals split into panes, by terminal id; None shows one terminal at a time.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub splits: Option<crate::splits::Node>,
 }
 
 impl ProjectView {
@@ -330,7 +333,13 @@ impl Workspace {
     fn adopt_legacy_view(mut self) -> Self {
         if self.projects.is_empty() && (!self.open_files.is_empty() || self.layout.panel.is_some()) {
             let shown = self.terminals.iter().find(|t| self.active_terminal_id.as_ref() == Some(&t.id)).map(|t| project_key(&t.group)).unwrap_or_default();
-            let view = ProjectView { open_files: self.open_files.clone(), active_file: self.active_file.clone(), preview: None, panel: self.layout.panel };
+            let view = ProjectView {
+                open_files: self.open_files.clone(),
+                active_file: self.active_file.clone(),
+                preview: None,
+                splits: None,
+                panel: self.layout.panel,
+            };
             self.projects.insert(shown, view);
         }
         self
@@ -662,7 +671,13 @@ mod tests {
         assert_eq!(w.projects.len(), 1);
         assert_eq!(
             w.projects["g2"],
-            ProjectView { open_files: vec![PathBuf::from("/q/b.ts")], active_file: Some(PathBuf::from("/q/b.ts")), preview: None, panel: Some(Panel::Git) }
+            ProjectView {
+                open_files: vec![PathBuf::from("/q/b.ts")],
+                active_file: Some(PathBuf::from("/q/b.ts")),
+                preview: None,
+                splits: None,
+                panel: Some(Panel::Git)
+            }
         );
     }
 
