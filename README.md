@@ -97,6 +97,13 @@ their history. How both comparisons were measured, and how to run them yourself,
   list keeps its own colour.
 - **Each project keeps its own files and panels.** Open files, whether Files or Git is open, the file search and the
   commit message belong to the project: switching projects swaps them, and they come back with the project.
+- **Split panes.** See two or more of a project's terminals at once: **Split right** (⌘D) and **Split down** (⇧⌘D)
+  start a new terminal in the same folder beside or below the one you're in. The buttons are at the end of the tab
+  bar, and the commands are also in **View** and the command palette. Split again inside a pane for any mix: two side by side,
+  two stacked, a 2×2 grid. **Split right** or **Split down** in another tab's menu shows that terminal beside the one
+  you're in. Click a pane or press ⌥⌘ and an arrow to move between them, drag the line between two to resize them, and
+  press ⇧⌘↩ to show the pane you're in alone and again to bring the others back. A tab that has no pane, picked from
+  the tab bar, shows in the pane you're in. Closing a terminal closes its pane. Each project keeps its own layout.
 - **Tab menus and colours.** Every tab has a menu (a right-click) to rename it, copy its path, colour it (the tab is
   tinted), make its folder's terminals a project, move it to another project or close it.
 - **Workspaces that save themselves.** Terminals, folders, names, groups, sections, their order, open files and layout come back when you
@@ -312,6 +319,9 @@ without warnings.
 | ⌘N | Add a folder as a project |
 | ⌘1 … ⌘9 | Show the project at that place in the project list |
 | ⌥⌘1 … ⌥⌘9, ⇧⌘[ / ⇧⌘] | Switch between the project's tabs |
+| ⌘D, ⇧⌘D | Split the terminal you're in right or down |
+| ⌥⌘← ⌥⌘→ ⌥⌘↑ ⌥⌘↓ | Move to the pane next to the one you're in |
+| ⇧⌘↩ | Show the pane you're in alone, or all the panes again |
 | ⇧⌘P | Command palette |
 | ⌘P | Go to a file or a terminal by name |
 | ⌘J | Focus the terminal |
