@@ -86,8 +86,9 @@ checksums, and `--universal` to build one app for Apple silicon and Intel Macs, 
 | `src/explorer.rs`, `src/search.rs` | The file tree, search, new files and folders |
 | `src/gitpanel.rs`, `src/branches.rs`, `src/git.rs` | Git changes (stage, revert, commit, push), history graph, branch switcher, and running git |
 | `src/repos.rs` | The Git panel of a workspace: one block per repository, or a project's one panel |
+| `src/conflict.rs` | A file git couldn't merge: which kind of conflict it is, what its tab shows, and the text that keeping a side leaves |
 | `src/watch.rs` | Watching a repository for changes (FSEvents), so git, diffs and files follow along |
-| `src/editor.rs` | Open files and diffs |
+| `src/editor.rs` | Open files, diffs and conflicts |
 | `src/markdown.rs` | A Markdown file shown formatted: checking it before it is drawn, its links and pictures |
 | `src/palette.rs`, `src/format.rs` | The command palette and quick open; Format document (finding and running formatters) |
 | `src/store.rs` | Saved workspaces (`state.json`) |
@@ -134,6 +135,7 @@ node tests/update.mjs                        # the updater against a release mad
 node tests/remote.mjs                        # Remote Access with stand-ins for brew and tether: install, start, a Tether account, the link, stop (uses your clipboard)
 node tests/paste.mjs                         # ⌘V: text, and an image as Ctrl+V for Claude Code and Codex (uses your clipboard)
 node tests/gitpanel.mjs                      # the Git header: a long branch name, pull and push; reverting a folder
+node tests/conflicts.mjs                     # conflicts: a merge, rebase and cherry-pick that stop, choosing sides, a pull that stops, a rejected push
 node tests/palette.mjs                       # ⇧⌘P and ⌘P with real keys, Format document (rustfmt), ⌘1…⌘9 and ⌥⌘1…⌥⌘9
 node tests/markdown.mjs                      # a Markdown file shown formatted: palette, edits, links, pictures, a document the parser can't read (uses your clipboard)
 node tests/sidebar.mjs                       # the list collapsed to project squares: real clicks, ⌘1…⌘9, both layouts, a restart
