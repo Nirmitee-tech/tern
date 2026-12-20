@@ -295,7 +295,19 @@ Scope rule: few features. A new feature has to serve one of the four above.
     apps running): startup 0.61–1.70 s before and 0.61–1.29 s after; idle 80 MB before and 81 MB after, 0–0.1% CPU in
     both; every project open 99–104 MB before and 83–99 MB after; settled 117–125 MB before and 120–124 MB after; the
     burst took 0.57–0.94 s before and 0.91–0.95 s after. Release binary 50 KB bigger.
-37. **Go to definition, with no language server** (2026-12-20, issue #89). Asked for: ⌘-click on a call or an import in
+37. **Enter takes a suggestion** (2026-12-20, issue #71). Reported: with the list of folders open after `cd doc`,
+    people press Enter, not Tab, so the command ran as typed and failed. Enter now types the highlighted entry and
+    runs nothing; the next Enter runs the command. After `cd`, `pushd` and `rmdir` the first folder is highlighted as
+    soon as the list opens, unless what is typed already is a folder's whole name. After other commands none is
+    until ↓ picks one, so Enter still runs `cargo test` beside a `tests` folder and `git add .` beside `.git`. Tab
+    types the highlighted entry, or the first. The list's last line says which keys pick an entry ("Enter or Tab to
+    pick", or "↓ or Tab to pick"), and while the scrollback is shown, which hides the list, its keys go to the shell.
+    Measured with `tests/bench-projects.mjs` on an M4 Pro (release builds, three alternating runs of `main` and this
+    change, while other builds and tests ran on the machine): startup 0.42–1.09 s before and 0.36–1.07 s after; idle
+    80 MB in both once settled and 0–0.3% CPU in both (single readings of up to 179 MB put one run's median at 144 MB
+    in each build); every project open 98–103 MB before and 86–108 MB after; settled 111–117 MB before and 102–117 MB
+    after; the burst took 0.91–1.04 s before and 0.49–1.03 s after. Release binary 17 KB bigger.
+38. **Go to definition, with no language server** (2026-12-20, issue #89). Asked for: ⌘-click on a call or an import in
     the editor goes to where it is declared, which is what an IDE was still opened for while reading what an agent
     wrote. IDEs answer that with a language server for each language, and those are much of why they are heavy: a
     process each, an index of the project kept in memory and kept up to date. Tern has none. `src/definition` reads a
@@ -378,7 +390,8 @@ Scope rule: few features. A new feature has to serve one of the four above.
 | Tab is bound to nothing (`NoAction`) in the `Terminal` key context | gpui-component's root binds Tab to "focus the next control", and GPUI runs key bindings before a view's key handler. A binding in the deeper `Terminal` context outranks it, so Tab reaches the shell. |
 | Path suggestions read the command line from the screen, from where typing began to the cursor | Tern can't see the shell's line editor. Recording keystrokes would go wrong with history recall, Ctrl+W and the shell's own completion; the screen is always right. The start is taken at the first key typed after Enter, only when no program is in the foreground and the screen is not a full-screen program's. |
 | Suggestions list only folders after `cd`, `pushd` and `rmdir`; other commands get files and folders, once a character is typed | `cd ` alone lists every folder, but a bare space after other commands (`git commit `) would pop a list every time. Flags, variables, globs and open quotes get no list. |
-| The list takes Tab, ↑/↓ and Escape only while it is open; Enter always runs the command | When the list is closed, Tab is the shell's completion and ↑ its history. Recalling history doesn't open the list, so ↑ keeps walking history. |
+| The list takes Enter, Tab, ↑/↓ and Escape only while it is shown; Enter types the highlighted entry and runs the command when none is highlighted | Issue #71 (until then Enter always ran the command, and people who never press Tab ran `cd doc` as typed). When the list is closed, or hidden behind the scrollback, Tab is the shell's completion and ↑ its history. Recalling history doesn't open the list, so ↑ keeps walking history. Tab types an entry as before, the first when none is highlighted, so which key does it was not made a setting. |
+| An entry is highlighted before ↑ or ↓ is pressed only after `cd`, `pushd` and `rmdir`, and only while what is typed is not a folder's whole name | There the word has to be a folder that exists, so Enter changes only a command that would have failed. After other commands the word may not be a path (`cargo test` beside `tests/`, `git add .` beside `.git/`) or may be a new name (`mv a notes` beside `notes.txt`, where the next Enter would overwrite a file), so ↓ has to pick an entry first. `cd src` typed in full (in any case, the same folder on a Mac's disk), `cd .` and `cd ` alone highlight nothing: Enter runs them. A folder typed by Enter lists its own folders with none highlighted, so the next Enter runs the command. The list's last line says which keys pick, so it shows whether Enter will. |
 | A folder is read once per command line, and only when a word names it | No watcher and no timer: work happens only on a keystroke at the prompt, so idle and output-heavy terminals cost the same as before. |
 | Terminals as a list or as tabs is a setting (`terminalList.layout`), the list by default | Both ways of working stay available, and nothing changes for anyone who doesn't switch. Asked whether "side by side" meant split panes or tabs, the user chose tabs on top. |
 | A project is a group; the terminals in no group form one more project, named after the folder of the terminal it shows | No new saved data: the tabs layout reuses the groups already in `state.json`, so switching layouts changes only the setting, and a project made in one layout is a group in the other. That project has the same right-click menu as the others; renaming or colouring it first makes its terminals a group, since only a group keeps a name and colour. (It first shipped without a menu, and right-clicking it did nothing.) |
@@ -462,6 +475,7 @@ Scope rule: few features. A new feature has to serve one of the four above.
 | Other tabs with unsaved changes are read as they are open for a click, and from disk while the pointer moves | A declaration is where it is in the tab, not where it was when the file was last saved. The component asks for the underline from inside its own update, where other tabs can't be read, so the pointer goes by the disk; a click with such a tab open asks again. |
 | `tree-sitter` and `lsp-types` are named in Cargo.toml | gpui-component builds both already and hands out the grammars, so naming them adds no crate and changes no feature (`cargo tree` lists the same packages). They have to stay the versions it uses. |
 | Windows: the Chocolatey package is written but not published | Asked for, with Windows marked "coming soon" on the website and in the README: Tern doesn't build for Windows yet (issue #5), so there is nothing to install. `packaging/chocolatey` expects a release file `Tern-windows-x64.zip` with `Tern.exe` in it. |
+| Changes builds only the rows on screen, with an element of Tern's own (`ui::Rows`) rather than `uniform_list` | Issue #88. Every changed file had a row, built and laid out again for each frame the window drew, and a terminal draws a frame for each line it prints and each key it echoes. One frame, release build: 20 ms with 2,000 changed files and 63 ms with 6,000 (71 ms as a tree), against 0.4 to 0.7 ms with no changes or the panel closed. A terminal printing a line every 20 ms then took 70% of a core with 2,000 files listed and all of one with 6,000, and the main thread answered after 17 and 49 ms. Now a frame is 0.4 to 0.9 ms whatever the count (25 rows built of 6,000), and that terminal takes 9 to 10% with the main thread answering in 0.1 ms. `uniform_list` builds visible rows too, but scrolls by itself: here "Changes" and its count scroll with the rows, and in a workspace each repository's rows sit under its commit box in one panel that scrolls them all. `Rows` is as tall as all its rows and builds those inside what the scrolling element around it shows (GPUI's content mask), so both stay as they were. What a frame used to work out is now kept: `git::status` gives the files in path order, the folder tree is built when the status, the view or a folder changes, and a folder's files (one run of the ordered list) are looked up when its button is clicked. |
 
 Measure memory and CPU (`node tests/measure.mjs`) before and after changes: several obvious choices measured worse.
 
@@ -546,13 +560,17 @@ Measure memory and CPU (`node tests/measure.mjs`) before and after changes: seve
   (issue #55). Each tab now has an id, which questions and menus look it up by; the key only says what a tab shows
   (`tests/filetabs.mjs`).
 - Closing a project's last terminal closed the project (issue #74): see item 36 (`tests/empty-project.mjs`).
+- With thousands of changed files and the Git panel open, typing in the terminal lagged and the panel was slow to
+  scroll, stage and refresh (issue #88): the list built a row for every file on every frame. It builds the rows on
+  screen; see "Changes builds only the rows on screen" above (`tests/git-many-changes.mjs`). Staged or not made no
+  difference, and neither did the files themselves: with the panel closed, or on Files, nothing was slow.
 
 ## Left out on purpose
 
 - Tern's open terminals on the phone: Tether runs terminals of its own. Handing it Tern's projects needs a way in on
   Tether's side first (issue #64).
 - Search across the editor tabs on the right: declined.
-- A language server, and what only one can do (types, find references, rename): see item 37.
+- A language server, and what only one can do (types, find references, rename): see item 38.
 - Go to definition into Rust's standard library, Go's module cache and Python's own library: they are outside the
   project and its lock files, and may not be on the Mac as source. A crate cargo downloaded and a package in
   `node_modules` or the project's `.venv` are followed into.
