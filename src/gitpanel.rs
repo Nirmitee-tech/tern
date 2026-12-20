@@ -173,6 +173,12 @@ pub struct GitPanel {
     /// The panel is on screen (history is read only then).
     visible: bool,
     closed_dirs: HashSet<String>,
+    /// The folder tree of the changed files, row by row. It is built when the status, the view or a
+    /// folder changes, not for each frame: a frame builds only the rows on screen (see ui::Rows).
+    /// Empty while Changes is a list, whose rows are the files.
+    tree_rows: Vec<TreeItem>,
+    /// The rows of Changes built for the last frame (for tests).
+    drawn: std::ops::Range<usize>,
     message: Entity<TextareaState>,
     /// What is running: "Committing…", "Pushing…".
     busy: Option<&'static str>,
@@ -293,6 +299,8 @@ impl GitPanel {
             tree,
             visible: false,
             closed_dirs: HashSet::new(),
+            tree_rows: vec![],
+            drawn: 0..0,
             message,
             busy: None,
             problem: None,
@@ -404,7 +412,11 @@ impl GitPanel {
                 if left(&status) < left(&this.status) && this.problem.as_ref().is_some_and(|p| p.why == Why::Conflicts) {
                     this.problem = None;
                 }
-                this.status = status;
+                // An edit to a file that had changes already leaves the list as it is.
+                if this.status != status {
+                    this.status = status;
+                    this.build_tree();
+                }
                 if switched {
                     this.fetch(false, cx);
                 }
@@ -485,6 +497,7 @@ impl GitPanel {
     pub fn follow_tree(&mut self, tree: bool, cx: &mut Context<Self>) {
         if self.tree != tree {
             self.tree = tree;
+            self.build_tree();
             cx.notify();
         }
     }
@@ -496,6 +509,7 @@ impl GitPanel {
 
     fn set_tree(&mut self, tree: bool, cx: &mut Context<Self>) {
         self.tree = tree;
+        self.build_tree();
         cx.emit(GitPanelEvent::TreeView(tree));
         cx.notify();
     }
@@ -504,7 +518,21 @@ impl GitPanel {
         if !self.closed_dirs.remove(&path) {
             self.closed_dirs.insert(path);
         }
+        self.build_tree();
         cx.notify();
+    }
+
+    /// Builds the folder tree's rows again: the status, the view or a folder changed.
+    fn build_tree(&mut self) {
+        self.tree_rows = match &self.status {
+            Some(s) if self.tree => file_tree(&s.files, &|p| self.closed_dirs.contains(p)),
+            _ => vec![],
+        };
+    }
+
+    /// The changed files in a folder, as last read.
+    fn files_in_dir(&self, dir: &str) -> Vec<FileStatus> {
+        self.status.as_ref().map(|s| git::files_in(&s.files, dir).to_vec()).unwrap_or_default()
     }
 
     // ---------- staging, reverting, committing ----------
@@ -706,8 +734,8 @@ impl GitPanel {
     /// Opens the first conflicted file's conflicts.
     fn view_conflicts(&mut self, cx: &mut Context<Self>) {
         let Some(s) = &self.status else { return };
-        if let Some(f) = sorted_files(s).into_iter().find(|f| f.kind == Kind::Conflict) {
-            cx.emit(GitPanelEvent::OpenConflict { root: s.root.clone(), file: f.path });
+        if let Some(f) = s.files.iter().find(|f| f.kind == Kind::Conflict) {
+            cx.emit(GitPanelEvent::OpenConflict { root: s.root.clone(), file: f.path.clone() });
         }
     }
 
@@ -1131,7 +1159,8 @@ impl GitPanel {
         div()
             .id(("git-row", ix))
             .group(group.clone())
-            .h(px(26.))
+            .h(px(ROW_H))
+            .w_full()
             .flex()
             .items_center()
             .gap(px(9.))
@@ -1186,11 +1215,9 @@ impl GitPanel {
 
     // One row's worth of values, used once: a struct for them would only be passed straight through.
     #[allow(clippy::too_many_arguments)]
-    fn dir_row(&self, ix: usize, path: &str, label: &str, depth: usize, open: bool, files: Vec<FileStatus>, cx: &mut Context<Self>) -> AnyElement {
+    fn dir_row(&self, ix: usize, path: &str, label: &str, depth: usize, open: bool, unstaged: bool, cx: &mut Context<Self>) -> AnyElement {
         let path = path.to_string();
         let group: SharedString = format!("git-dir-{ix}").into();
-        // Conflicts are left out of a folder's staging: each is marked as resolved on its own.
-        let unstaged = files.iter().any(|f| f.kind != Kind::Conflict && has_unstaged(f));
         let hover_button = |id: &'static str, icon: &'static str, tip: &'static str| {
             div()
                 .id((id, ix))
@@ -1206,17 +1233,20 @@ impl GitPanel {
                 .child(svg().path(icon).size(px(14.)).text_color(c(theme::MUTED)))
                 .tooltip(ui::tooltip(tip))
         };
+        // A folder's files are looked up when a button is clicked: a row is built for every frame.
         let revert = {
-            let (dir, files) = (path.clone(), files.clone());
+            let dir = path.clone();
             hover_button("git-dir-revert", "icons/undo-2.svg", "Revert everything in this folder").on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
-                this.confirm_discard_dir(dir.clone(), files.clone(), window, cx)
+                this.confirm_discard_dir(dir.clone(), this.files_in_dir(&dir), window, cx)
             }))
         };
+        let dir = path.clone();
         div()
             .id(("git-dir", ix))
             .group(group.clone())
-            .h(px(26.))
+            .h(px(ROW_H))
+            .w_full()
             .flex()
             .items_center()
             .gap(px(4.))
@@ -1241,28 +1271,36 @@ impl GitPanel {
                 )
                 .on_click(cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
-                    if unstaged { this.stage_many(files.clone(), window, cx) } else { this.unstage(files.clone(), window, cx) }
+                    let files = this.files_in_dir(&dir);
+                    if unstaged { this.stage_many(files, window, cx) } else { this.unstage(files, window, cx) }
                 })),
             )
             .into_any_element()
     }
 
-    /// The changed files, as a list or a tree.
-    fn file_rows(&self, files: &[FileStatus], root: &Path, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        if !self.tree {
-            return files.iter().enumerate().map(|(i, f)| self.row(i, f, root, None, cx)).collect();
-        }
-        let closed = |p: &str| self.closed_dirs.contains(p);
-        file_tree(files, &closed)
-            .into_iter()
-            .enumerate()
-            .map(|(n, item)| match item {
-                TreeItem::Dir { path, label, depth, open } => {
-                    let prefix = format!("{path}/");
-                    let inside = files.iter().filter(|f| f.path.starts_with(&prefix)).cloned().collect();
-                    self.dir_row(n, &path, &label, depth, open, inside, cx)
+    /// The changed files, as a list or a tree. Only the rows on screen are built, however many
+    /// files changed.
+    fn file_rows(&self, cx: &mut Context<Self>) -> ui::Rows {
+        let count = if self.tree { self.tree_rows.len() } else { self.count().unwrap_or(0) };
+        ui::rows("git-changes", count, ROW_H, cx.processor(Self::render_file_rows))
+    }
+
+    fn render_file_rows(&mut self, range: std::ops::Range<usize>, _: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        self.drawn = range.clone();
+        let Some(s) = &self.status else { return vec![] };
+        range
+            .filter_map(|r| {
+                if !self.tree {
+                    return Some(self.row(r, s.files.get(r)?, &s.root, None, cx));
                 }
-                TreeItem::File { ix, depth } => self.row(n, &files[ix], root, Some(depth), cx),
+                Some(match self.tree_rows.get(r)? {
+                    TreeItem::Dir { path, label, depth, open } => {
+                        // Conflicts are left out of a folder's staging: each is marked as resolved on its own.
+                        let unstaged = git::files_in(&s.files, path).iter().any(|f| f.kind != Kind::Conflict && has_unstaged(f));
+                        self.dir_row(r, path, label, *depth, *open, unstaged, cx)
+                    }
+                    TreeItem::File { ix, depth } => self.row(r, s.files.get(*ix)?, &s.root, Some(*depth), cx),
+                })
             })
             .collect()
     }
@@ -1377,19 +1415,15 @@ impl GitPanel {
             Some(s) => Some(match self.commit_box(s, cx) {
                 // Nothing to commit or push.
                 None if s.files.is_empty() && banner.is_none() => quiet("No changes."),
-                commit => {
-                    let files = sorted_files(s);
-                    let root = s.root.clone();
-                    div()
-                        .flex()
-                        .flex_col()
-                        .pb(px(6.))
-                        .children(banner)
-                        .children(commit)
-                        .children(self.changes_header(&files, cx))
-                        .children(self.file_rows(&files, &root, cx))
-                        .into_any_element()
-                }
+                commit => div()
+                    .flex()
+                    .flex_col()
+                    .pb(px(6.))
+                    .children(banner)
+                    .children(commit)
+                    .children(self.changes_header(&s.files, cx))
+                    .child(self.file_rows(cx))
+                    .into_any_element(),
             }),
         };
         div().flex().flex_col().flex_none().border_b_1().border_color(c(theme::LINE)).child(row).children(body).into_any_element()
@@ -1618,7 +1652,7 @@ impl GitPanel {
                 .collect();
         }
         let Some(s) = &self.status else { return vec![] };
-        let files = sorted_files(s);
+        let files = &s.files;
         let mark = |f: &FileStatus| match (is_staged(f), has_unstaged(f)) {
             (true, false) => " (staged)",
             (true, true) => " (partly staged)",
@@ -1627,12 +1661,16 @@ impl GitPanel {
         if !self.tree {
             return files.iter().map(|f| format!("{}{}", f.path, mark(f))).collect();
         }
-        let closed = |p: &str| self.closed_dirs.contains(p);
-        file_tree(&files, &closed)
-            .into_iter()
-            .map(|item| match item {
-                TreeItem::Dir { label, depth, .. } => format!("{}{label}/", "  ".repeat(depth)),
-                TreeItem::File { ix, depth } => format!("{}{}{}", "  ".repeat(depth), split_path(&files[ix].path).1, mark(&files[ix])),
+        self.tree_rows
+            .iter()
+            .filter_map(|item| {
+                Some(match item {
+                    TreeItem::Dir { label, depth, .. } => format!("{}{label}/", "  ".repeat(*depth)),
+                    TreeItem::File { ix, depth } => {
+                        let f = files.get(*ix)?;
+                        format!("{}{}{}", "  ".repeat(*depth), split_path(&f.path).1, mark(f))
+                    }
+                })
             })
             .collect()
     }
@@ -1656,6 +1694,8 @@ impl GitPanel {
             "why": why, "output": self.problem.as_ref().and_then(|p| p.output.clone()), "outputShown": self.show_output,
             "done": self.done, "fetching": self.is_fetching(),
             "upstream": s.and_then(|s| s.upstream.clone()), "ahead": s.map(|s| s.ahead), "behind": s.map(|s| s.behind),
+            // The rows of Changes built for the last frame: [first, one past the last].
+            "drawn": [self.drawn.start, self.drawn.end],
             "conflicts": s.map(|s| s.conflicts()), "stopped": s.and_then(|s| s.stopped.as_ref()).map(|st| st.headline()),
             "goOn": s.and_then(|s| s.stopped.as_ref()).filter(|_| s.is_some_and(|s| s.conflicts() == 0)).map(|st| st.op().go_on()),
         })
@@ -1681,9 +1721,7 @@ impl GitPanel {
             // A folder of the tree, as its revert button does once you confirm.
             "discard_dir" => {
                 let dir = arg.as_str().unwrap_or("").trim_end_matches('/').to_string();
-                let prefix = format!("{dir}/");
-                let files: Vec<FileStatus> =
-                    self.status.as_ref().map(|s| s.files.iter().filter(|f| f.path.starts_with(&prefix)).cloned().collect()).unwrap_or_default();
+                let files = self.files_in_dir(&dir);
                 self.discard_dir(dir, files, window, cx);
             }
             "pull" => self.pull(window, cx),
@@ -1721,13 +1759,6 @@ impl GitPanel {
             _ => {}
         }
     }
-}
-
-/// Changed files in path order.
-fn sorted_files(s: &Status) -> Vec<FileStatus> {
-    let mut files = s.files.clone();
-    files.sort_by(|a, b| a.path.cmp(&b.path));
-    files
 }
 
 /// git's "[main 1a2b3c4] Fix typo" as "Committed 1a2b3c4: Fix typo."
@@ -1924,31 +1955,25 @@ impl Render for GitPanel {
                     div().flex_1().min_h_0().flex().flex_col().children(banner).children(line).child(list).into_any_element()
                 }
             }
-            (Some(s), Tab::Changes) => {
-                let files = sorted_files(s);
-                let root = s.root.clone();
-                let rows = self.file_rows(&files, &root, cx);
-                let list_header = self.changes_header(&files, cx);
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .flex_col()
-                    .children(banner)
-                    .children(self.commit_box(s, cx))
-                    .child(
-                        div()
-                            .id("git-body")
-                            .flex_1()
-                            .min_h_0()
-                            .overflow_y_scroll()
-                            .pb(px(16.))
-                            .children(list_header)
-                            .children(rows)
-                            .when(files.is_empty(), |d| d.child(note(&["No changes.", "Your files match the last commit."]))),
-                    )
-                    .into_any_element()
-            }
+            (Some(s), Tab::Changes) => div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .children(banner)
+                .children(self.commit_box(s, cx))
+                .child(
+                    div()
+                        .id("git-body")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .pb(px(16.))
+                        .children(self.changes_header(&s.files, cx))
+                        .child(self.file_rows(cx))
+                        .when(s.files.is_empty(), |d| d.child(note(&["No changes.", "Your files match the last commit."]))),
+                )
+                .into_any_element(),
         };
         let count = self.status.as_ref().map(|s| s.files.len()).filter(|n| *n > 0);
         let tab = |id: &'static str, label: &'static str, which: Tab, badge: Option<usize>, cx: &mut Context<Self>| {

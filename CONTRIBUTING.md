@@ -89,6 +89,7 @@ checksums, and `--universal` to build one app for Apple silicon and Intel Macs, 
 | `src/conflict.rs` | A file git couldn't merge: which kind of conflict it is, what its tab shows, and the text that keeping a side leaves |
 | `src/watch.rs` | Watching a repository for changes (FSEvents), so git, diffs and files follow along |
 | `src/editor.rs` | Open files, diffs and conflicts |
+| `src/definition/` | Go to definition, with no language server: what a source file declares and imports (`outline.rs`), the file an import names (`modules.rs`), following a name to where it is declared (`mod.rs`) |
 | `src/markdown.rs` | A Markdown file shown formatted: checking it before it is drawn, its links and pictures |
 | `src/palette.rs`, `src/format.rs` | The command palette and quick open; Format document (finding and running formatters) |
 | `src/store.rs` | Saved workspaces (`state.json`) |
@@ -112,7 +113,7 @@ Tern is built on [GPUI](https://www.gpui.rs) through [GPUI Kit](https://github.c
 ## Tests
 
 ```sh
-cargo test                                   # unit tests: git parsing, graph layout, search, paths, keys, store, settings
+cargo test                                   # unit tests: git parsing, graph layout, search, paths, keys, store, settings, definitions
 cargo build --features test-support          # a debug build the end-to-end tests drive (adds screenshots)
 node tests/smoke.mjs                         # terminals, files, editor and git against a throwaway repository
 node tests/tabs.mjs                          # the terminal menu, colours and groups, with real clicks
@@ -126,7 +127,7 @@ node tests/memory.mjs                        # the memory of pictures and big fi
 node tests/git.mjs                           # git list and tree, history, branches, live updates, stage/revert/commit/push
 node tests/settings.mjs                      # tinted rows, what the list shows, the light theme, settings.json reloads, the Settings page
 node tests/bindings.mjs                      # Settings → Input bindings: choosing keys and mouse buttons, taken ones, parts of the window, a restart
-node tests/complete.mjs                      # Tab reaching the shell, path suggestions after cd, cat, ls
+node tests/complete.mjs                      # Tab reaching the shell, path suggestions after cd, cat, ls, Enter typing one or running the command
 node tests/projects.mjs                      # the tabs layout: projects, tabs, ⌘T, ⌘1…⌘9, a new project, ⇧⌘N, each project's own files and panels
 node tests/drag.mjs                          # dragging projects, sections and tabs, and terminals into groups, with real drags
 node tests/empty-project.mjs                 # a project with no terminal: it stays in the list, its screen, ⌘T, Close project, a restart
@@ -135,9 +136,11 @@ node tests/update.mjs                        # the updater against a release mad
 node tests/remote.mjs                        # Remote Access with stand-ins for brew and tether: install, start, a Tether account, the link, stop (uses your clipboard)
 node tests/paste.mjs                         # ⌘V: text, and an image as Ctrl+V for Claude Code and Codex (uses your clipboard)
 node tests/gitpanel.mjs                      # the Git header: a long branch name, pull and push; reverting a folder
+node tests/git-many-changes.mjs              # 3,000 changed files: only the rows on screen are built, a frame stays fast, rows still scroll, open, stage and revert
 node tests/conflicts.mjs                     # conflicts: a merge, rebase and cherry-pick that stop, choosing sides, a pull that stops, a rejected push
 node tests/palette.mjs                       # ⇧⌘P and ⌘P with real keys, Format document (rustfmt), ⌘1…⌘9 and ⌥⌘1…⌥⌘9
 node tests/markdown.mjs                      # a Markdown file shown formatted: palette, edits, links, pictures, a document the parser can't read (uses your clipboard)
+node tests/definition.mjs                    # Go to definition: ⌘ over a name, ⌘-click on calls, imports and import paths, F12, the palette, a name found through the project
 node tests/sidebar.mjs                       # the list collapsed to project squares: real clicks, ⌘1…⌘9, both layouts, a restart
 node tests/welcome.mjs                       # the welcome window: a recent workspace opens in its place; ⌘W and ⇧⌘W close windows
 node tests/agents.mjs                        # the dots for agents working, waiting and finished: hidden projects, kill -9, closing, quitting
@@ -157,7 +160,7 @@ The control socket accepts test commands only when Tern was started with `TERN_T
 `type`, `key` (with `mods` such as `"cmd-shift"`), `mouse` (click, move, scroll, drag, file drop), `open_urls` (as
 macOS hands over what is dropped on the Dock icon), `action`, `tab`,
 `project`, `explorer`, `git`, `branch`,
-`settings`, `settings_page`, `update`, `screenshot` and `quit`. They're implemented in `src/control.rs` and `test_command` in `src/workspace.rs`. A new
+`settings`, `settings_page`, `editor_bounds` (where some of the open file's text is, to point at it), `update`, `screenshot` and `quit`. They're implemented in `src/control.rs` and `test_command` in `src/workspace.rs`. A new
 feature should come with a test in this style, and new logic with unit tests.
 
 ## Keep it small and fast
