@@ -9,6 +9,7 @@ mod bindings_page;
 mod branches;
 mod browser;
 mod control;
+mod definition;
 mod editor;
 mod explorer;
 mod format;
