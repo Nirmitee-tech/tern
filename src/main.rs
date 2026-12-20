@@ -61,7 +61,8 @@ gpui_kit::assets::icon_assets!(
         Clock,
         Keyboard,
         RotateCcw,
-        Layers
+        Layers,
+        CornerDownRight
     ]
 );
 
