@@ -316,8 +316,8 @@ Scope rule: few features. A new feature has to serve one of the four above.
     after; idle 61–81 MB before, and after 57–96 MB in six runs and 158 MB in one, over the 140 MB budget (its
     readings were 158 MB for six seconds after launch, then 80: the wait of entry 34, which any build has); idle CPU
     0–0.4% and 0–0.3%; every project open 57–119 MB and 57–112 MB; four hidden projects printing 0.3–0.6% and
-    0.4–0.7%; the burst 0.96–1.12 s of CPU and 0.45–1.09 s; settled 89–121 MB and 89–119 MB. Release binary 180 KB
-    larger.
+    0.4–0.7%; the burst 0.96–1.12 s of CPU and 0.45–1.09 s; settled 89–121 MB and 89–119 MB. Release binary 150 KB
+    larger, stripped as a release is.
 
 ## Decisions and why
 
