@@ -110,9 +110,10 @@ pub struct ProjectView {
     pub preview: Option<PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub panel: Option<Panel>,
-    /// Its terminals split into panes, by terminal id; None shows one terminal at a time.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub splits: Option<crate::splits::Node>,
+    /// Its terminals split into panes, by terminal id: each split shows when one of its terminals is
+    /// picked, and a terminal in none shows alone.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub splits: Vec<crate::splits::Node>,
 }
 
 impl ProjectView {
@@ -337,7 +338,7 @@ impl Workspace {
                 open_files: self.open_files.clone(),
                 active_file: self.active_file.clone(),
                 preview: None,
-                splits: None,
+                splits: vec![],
                 panel: self.layout.panel,
             };
             self.projects.insert(shown, view);
@@ -675,7 +676,7 @@ mod tests {
                 open_files: vec![PathBuf::from("/q/b.ts")],
                 active_file: Some(PathBuf::from("/q/b.ts")),
                 preview: None,
-                splits: None,
+                splits: vec![],
                 panel: Some(Panel::Git)
             }
         );

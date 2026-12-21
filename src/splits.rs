@@ -133,26 +133,6 @@ impl Node {
         }
     }
 
-    /// Show `new` in the pane that shows `old`. False when no pane shows `old`, or `new` already
-    /// has a pane.
-    pub fn replace(&mut self, old: &str, new: &str) -> bool {
-        if self.contains(new) {
-            return false;
-        }
-        self.replace_leaf(old, new)
-    }
-
-    fn replace_leaf(&mut self, old: &str, new: &str) -> bool {
-        match self {
-            Node::Pane(id) if id == old => {
-                *id = new.to_string();
-                true
-            }
-            Node::Pane(_) => false,
-            Node::Split(s) => s.first.replace_leaf(old, new) || s.second.replace_leaf(old, new),
-        }
-    }
-
     /// The tree without the pane showing `id`: the other part of its split takes the split's
     /// place. Also the terminal that took its space (the nearest in that other part), to move to.
     /// None for the tree when `id` was its only pane.
@@ -323,9 +303,6 @@ mod tests {
         // d moves from the bottom right to beside a.
         assert!(t.split("a", Axis::Right, "d"));
         assert_eq!(t.leaves(), ["a", "d", "c", "b"]);
-        assert!(!t.replace("a", "b"), "b already has a pane");
-        assert!(t.replace("a", "e"));
-        assert_eq!(t.leaves(), ["e", "d", "c", "b"]);
     }
 
     #[test]

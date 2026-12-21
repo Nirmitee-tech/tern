@@ -102,8 +102,9 @@ their history. How both comparisons were measured, and how to run them yourself,
   bar, and the commands are also in **View** and the command palette. Split again inside a pane for any mix: two side by side,
   two stacked, a 2×2 grid. **Split right** or **Split down** in another tab's menu shows that terminal beside the one
   you're in. Click a pane or press ⌥⌘ and an arrow to move between them, drag the line between two to resize them, and
-  press ⇧⌘↩ to show the pane you're in alone and again to bring the others back. A tab that has no pane, picked from
-  the tab bar, shows in the pane you're in. Closing a terminal closes its pane. Each project keeps its own layout.
+  press ⇧⌘↩ to show the pane you're in alone and again to bring the others back. The tabs of the panes on screen are
+  underlined. A tab that has no pane shows alone, and picking one of the split's tabs brings the split back. Closing a
+  terminal closes its pane. Each project keeps its own layout.
 - **Tab menus and colours.** Every tab has a menu (a right-click) to rename it, copy its path, colour it (the tab is
   tinted), make its folder's terminals a project, move it to another project or close it.
 - **Workspaces that save themselves.** Terminals, folders, names, groups, sections, their order, open files and layout come back when you

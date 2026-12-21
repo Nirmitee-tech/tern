@@ -1,6 +1,6 @@
 // End-to-end check of a project's terminals split into panes: right and down, nested, moving between them, a
-// click, a tab picked into a pane, a divider dragged, maximize, closing a pane, and the layout coming back after a
-// restart. Build first: cargo build --features test-support
+// click, a divider dragged, maximize, a tab with no pane shown alone, a second split, closing a pane, the layout
+// coming back after a restart, and a terminal moved to another project leaving the panes. Build first: cargo build --features test-support
 // Usage: node tests/splits.mjs [path-to-binary]   Screenshots go to $TERN_SHOTS (default /tmp).
 import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -85,10 +85,11 @@ try {
   const action = (name) => send({ cmd: 'action', name });
   const active = (s) => s.terminals.find((t) => t.active);
   const byId = (s, id) => s.terminals.find((t) => t.id === id);
-  const leaves = (s) => {
-    const walk = (n) => (n == null ? [] : n.pane ? [n.pane] : [...walk(n.split.first), ...walk(n.split.second)]);
-    return walk(s.splits.tree);
-  };
+  const walk = (n) => (n == null ? [] : n.pane ? [n.pane] : [...walk(n.split.first), ...walk(n.split.second)]);
+  const leaves = (s) => walk(s.splits.tree);
+  const splitsOf = (s) => JSON.stringify(s.splits.all.map(walk));
+  const beside = (s) => s.terminals.filter((t) => t.beside).map((t) => t.id);
+  const pick = (s, id) => action(`select_terminal:${s.terminals.findIndex((t) => t.id === id)}`);
   const prompt = (t) => /[%$] *$/m.test(t?.screen ?? '');
   // The rows and columns the shell in the active terminal sees.
   const size = async () => {
@@ -112,7 +113,7 @@ try {
   check(JSON.stringify(leaves(s)) === JSON.stringify(['t1', t2]) && s.splits.tree.split.axis === 'right', `split right puts a new terminal beside the first (${JSON.stringify(s.splits.tree)})`);
   check(active(s)?.cwd === repo, `in the same folder (${active(s)?.cwd})`);
   const half = await size();
-  check(half && half.rows === whole.rows && half.cols < whole.cols * 0.6, `side by side, each has half the columns (${JSON.stringify(half)} of ${JSON.stringify(whole)})`);
+  check(half && half.rows >= whole.rows - 1 && half.cols < whole.cols * 0.6, `side by side, each has half the columns and (but for the outline) every row (${JSON.stringify(half)} of ${JSON.stringify(whole)})`);
 
   // Split that one down: one on the left beside two stacked.
   await action('split_down');
@@ -170,15 +171,29 @@ try {
   s = await state();
   check(s.splits.tree.split.ratio > 0.55, `and the split keeps its new ratio (${s.splits.tree.split.ratio})`);
 
-  // A tab with no pane, picked from the tab bar, shows in the pane you're in.
+  // The tabs of the panes beside the one you're in are marked as on screen.
+  check(JSON.stringify(beside(s).sort()) === JSON.stringify([t2, t3].sort()), `the other panes' tabs are marked on screen (${beside(s)})`);
+
+  // A tab with no pane shows alone, at full size, and the split is kept for when one of its tabs is picked.
   await action('new_terminal');
   s = await waitFor((s) => s.terminals.length === 4 && prompt(active(s)));
   const t4 = active(s)?.id;
-  check(JSON.stringify(leaves(s)) === JSON.stringify([t4, t2, t3]), `a new terminal takes the place of the one in the pane you were in (${JSON.stringify(leaves(s))})`);
-  const i1 = s.terminals.findIndex((t) => t.id === 't1');
-  await action(`select_terminal:${i1}`);
+  check(s.splits.tree === null && splitsOf(s) === JSON.stringify([['t1', t2, t3]]), `a new terminal shows alone and the split is kept (${JSON.stringify(s.splits)})`);
+  check(beside(s).length === 0, `and no tab is marked on screen beside it (${beside(s)})`);
+  const solo = await size();
+  check(solo?.cols === whole.cols && solo?.rows === whole.rows, `at the window's size (${JSON.stringify(solo)})`);
+  await pick(s, t2);
   s = await state();
-  check(JSON.stringify(leaves(s)) === JSON.stringify(['t1', t2, t3]) && active(s)?.id === 't1', `picking its tab brings t1 back into that pane (${JSON.stringify(leaves(s))})`);
+  check(JSON.stringify(leaves(s)) === JSON.stringify(['t1', t2, t3]) && active(s)?.id === t2, `picking a tab of the split brings the split back, at that pane (${JSON.stringify(leaves(s))}, ${active(s)?.id})`);
+  await pick(s, t4);
+  s = await state();
+  check(s.splits.tree === null && active(s)?.id === t4, `picking the lone tab again shows it alone (${JSON.stringify(s.splits.tree)})`);
+  // Cycling through the tabs shows each where it is, and leaves the layout as it was.
+  for (let i = 0; i < 4; i++) await action('next_terminal');
+  s = await state();
+  check(active(s)?.id === t4 && splitsOf(s) === JSON.stringify([['t1', t2, t3]]), `cycling through every tab changes no pane (${splitsOf(s)})`);
+  await pick(s, 't1');
+  s = await state();
   // From a tab's menu, another terminal goes beside the one you're in.
   await action(`split_with:down:${t4}`);
   s = await state();
@@ -194,7 +209,7 @@ try {
   await sleep(1200);
   const saved = JSON.parse(fs.readFileSync(path.join(userData, 'state.json'), 'utf8')).workspaces[0];
   const savedSplits = Object.values(saved.projects ?? {}).find((p) => p.splits)?.splits;
-  check(savedSplits?.split?.axis === 'right', `the layout is saved with the project (${JSON.stringify(savedSplits)})`);
+  check(savedSplits?.length === 1 && savedSplits[0].split?.axis === 'right', `the layout is saved with the project (${JSON.stringify(savedSplits)})`);
   await send({ cmd: 'quit' });
   close();
   await new Promise((r) => child.once('exit', r));
@@ -214,6 +229,32 @@ try {
   check(s.splits.tree === null && !s.splits.maximized, `with one terminal left there is no split (${JSON.stringify(s.splits)})`);
   const last = await size();
   check(last?.cols === whole.cols && last?.rows === whole.rows, `and it fills the window again (${JSON.stringify(last)})`);
+
+  // A project keeps more than one split: one picked shows, the other waits.
+  s = await state();
+  const a1 = active(s).id;
+  await action('split_right');
+  s = await waitFor((s) => s.terminals.length === 2 && leaves(s).length === 2);
+  const a2 = active(s).id;
+  await action('new_terminal');
+  s = await waitFor((s) => s.terminals.length === 3 && prompt(active(s)));
+  const b1 = active(s).id;
+  await action('split_down');
+  s = await waitFor((s) => s.terminals.length === 4 && leaves(s).length === 2);
+  const b2 = active(s).id;
+  check(splitsOf(s) === JSON.stringify([[a1, a2], [b1, b2]]) && JSON.stringify(leaves(s)) === JSON.stringify([b1, b2]), `a terminal shown alone splits into a second split (${splitsOf(s)})`);
+  await pick(s, a2);
+  s = await state();
+  check(JSON.stringify(leaves(s)) === JSON.stringify([a1, a2]), `and picking a tab of the first shows the first (${JSON.stringify(leaves(s))})`);
+
+  // A terminal moved to another project leaves this one's panes at once.
+  await action('focus_pane:left');
+  s = await state();
+  await send({ cmd: 'tab', index: s.terminals.findIndex((t) => t.id === a2), op: 'new_group' });
+  s = await waitFor((s) => s.splits.tree === null);
+  check(s.splits.tree === null && active(s)?.id === a1 && splitsOf(s) === JSON.stringify([[b1, b2]]), `moving a pane's terminal to another project takes it out of the panes (${JSON.stringify(s.splits)}, ${active(s)?.id})`);
+  const moved = await size();
+  check(moved?.cols === whole.cols && moved?.rows === whole.rows, `and the one left fills the window (${JSON.stringify(moved)})`);
   close();
 } catch (e) {
   failures.push(String(e?.stack ?? e));

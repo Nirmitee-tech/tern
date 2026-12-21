@@ -55,9 +55,10 @@ enum Drag {
         f0: f32,
         total: f32,
     },
-    /// The divider of the split at `path` in the shown project's panes: where the pointer started
+    /// The divider of the split at `path` in the shown project's split `tree`: where the pointer started
     /// (x or y, along `axis`), the ratio then, and the split's length in pixels.
     Pane {
+        tree: usize,
         path: splits::Path,
         axis: Axis,
         start: f32,
@@ -166,16 +167,20 @@ struct Pane {
     /// The Git panel: a project's repository, or each of a workspace's.
     git: Entity<Repos>,
     panel: Option<Panel>,
-    /// Its terminals split into panes, while there are two or more.
-    splits: Option<Node>,
-    /// The pane last typed in: a terminal picked from the tab bar that has no pane shows there.
-    split_focus: Option<String>,
+    /// Its terminals split into panes: each split two or more of them. A terminal is in one at most;
+    /// one in none shows alone.
+    splits: Vec<Node>,
     /// The pane typed in shows alone, until maximized again.
     maximized: bool,
     _subs: Vec<Subscription>,
 }
 
 impl Pane {
+    /// The split `id` has a pane in.
+    fn split_of(&self, id: &str) -> Option<usize> {
+        self.splits.iter().position(|t| t.contains(id))
+    }
+
     fn view(&self, cx: &App) -> ProjectView {
         let ed = self.editor.read(cx);
         ProjectView { open_files: ed.open_files(), active_file: ed.active_file(), preview: ed.preview_file(), panel: self.panel, splits: self.splits.clone() }
@@ -578,8 +583,8 @@ impl WorkspaceView {
         let editor = cx.new(EditorArea::new);
         let _subs = Self::pane_subs(&explorer, &git, &editor, cx);
         editor.update(cx, |ed, cx| ed.restore(&saved.open_files, saved.active_file.as_ref(), saved.preview.as_ref(), window, cx));
-        let splits = saved.splits.map(Node::repaired).filter(Node::is_split);
-        Pane { editor, explorer, git, panel: saved.panel, splits, split_focus: None, maximized: false, _subs }
+        let splits = saved.splits.into_iter().map(Node::repaired).filter(Node::is_split).collect();
+        Pane { editor, explorer, git, panel: saved.panel, splits, maximized: false, _subs }
     }
 
     fn pane_subs(explorer: &Entity<Explorer>, git: &Entity<Repos>, editor: &Entity<EditorArea>, cx: &mut Context<Self>) -> Vec<Subscription> {
@@ -813,6 +818,7 @@ impl WorkspaceView {
         if ix >= self.terminals.len() {
             return;
         }
+        let before = self.active_id(cx);
         if let Some(prev) = self.active.and_then(|i| self.terminals.get(i)).filter(|_| self.active != Some(ix)) {
             prev.update(cx, |t, cx| t.set_visible(false, cx));
         }
@@ -829,8 +835,10 @@ impl WorkspaceView {
         term.update(cx, |t, cx| t.set_visible(true, cx));
         window.focus(&term.focus_handle(cx), cx);
         self.sync_shown(window, cx);
-        if let Some(id) = self.active_id(cx) {
-            self.fit_splits(&id, cx);
+        self.fit_splits(cx);
+        // Maximized holds for the split it was pressed in.
+        if before.and_then(|b| self.pane.split_of(&b)) != self.shown_split(cx) {
+            self.pane.maximized = false;
         }
         self.sync_visible(cx);
         self.sync_component_accent(cx);
@@ -872,38 +880,35 @@ impl WorkspaceView {
         self.active.and_then(|ix| self.term_id(ix, cx))
     }
 
-    /// The shown project's panes, kept to its own terminals that are still open, with `shown` (the
-    /// active terminal) in one of them: picked from the tab bar, it takes the place of the terminal
-    /// in the pane last typed in. A split of one pane is no split.
-    fn fit_splits(&mut self, shown: &str, cx: &App) {
+    /// The split the active terminal is in, by its place in the shown project's splits. None when
+    /// it shows alone.
+    fn shown_split(&self, cx: &App) -> Option<usize> {
+        self.active_id(cx).and_then(|id| self.pane.split_of(&id))
+    }
+
+    /// The terminal has a pane in the split on screen, and isn't the one typed in.
+    fn beside_active(&self, id: &str, cx: &App) -> bool {
+        !self.pane.maximized && self.active_id(cx).as_deref() != Some(id) && self.shown_split(cx).is_some_and(|t| self.pane.splits[t].contains(id))
+    }
+
+    /// Keep the shown project's splits to its own terminals that are still open. A split left with
+    /// one pane is no split.
+    fn fit_splits(&mut self, cx: &App) {
         let ours: HashSet<String> =
             self.terminals.iter().map(|t| &t.read(cx).state).filter(|st| self.owner_of(&st.group) == self.shown).map(|st| st.id.clone()).collect();
-        let Some(tree) = self.pane.splits.take().and_then(|t| t.retain(&|id| ours.contains(id))) else {
-            self.pane.split_focus = None;
-            self.pane.maximized = false;
-            return;
-        };
-        let mut tree = tree;
-        if !tree.contains(shown) {
-            let leaves = tree.leaves();
-            let into = self.pane.split_focus.clone().filter(|f| leaves.contains(&f.as_str())).or_else(|| leaves.first().map(|s| s.to_string()));
-            if let Some(into) = into {
-                tree.replace(&into, shown);
-            }
-        }
-        self.pane.split_focus = Some(shown.to_string()).filter(|s| tree.contains(s));
-        self.pane.splits = Some(tree).filter(Node::is_split);
-        if self.pane.splits.is_none() {
+        let splits = std::mem::take(&mut self.pane.splits);
+        self.pane.splits = splits.into_iter().filter_map(|t| t.retain(&|id| ours.contains(id))).filter(Node::is_split).collect();
+        if self.shown_split(cx).is_none() {
             self.pane.maximized = false;
         }
     }
 
-    /// The terminals on screen: each pane's while the shown project is split, else the active one.
-    /// Only those draw and count as looked at.
+    /// The terminals on screen: each pane's while the active terminal is in a split, else the active
+    /// one alone. Only those draw and count as looked at.
     fn sync_visible(&mut self, cx: &mut Context<Self>) {
         let active = self.active_id(cx);
-        let shown: Vec<String> = match (&self.pane.splits, &active) {
-            (Some(tree), Some(_)) if !self.pane.maximized => tree.leaves().into_iter().map(String::from).collect(),
+        let shown: Vec<String> = match (self.shown_split(cx), &active) {
+            (Some(t), Some(_)) if !self.pane.maximized => self.pane.splits[t].leaves().into_iter().map(String::from).collect(),
             (_, Some(id)) => vec![id.clone()],
             _ => vec![],
         };
@@ -913,34 +918,42 @@ impl WorkspaceView {
         }
     }
 
-    /// Split the pane you're in: to the right or below it goes `with` (another of the project's
-    /// terminals, which leaves its own pane), or a new terminal in the same folder.
+    /// Split the pane you're in (or the terminal shown alone, which starts a split of its own): to
+    /// the right or below it goes `with` (another of the project's terminals, which leaves the pane
+    /// it had), or a new terminal in the same folder.
     fn split(&mut self, axis: Axis, with: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(at) = self.active_id(cx) else { return };
-        let mut tree = self.pane.splits.take().unwrap_or_else(|| Node::Pane(at.clone()));
         self.pane.maximized = false;
+        let t = self.pane.split_of(&at).unwrap_or_else(|| {
+            self.pane.splits.push(Node::Pane(at.clone()));
+            self.pane.splits.len() - 1
+        });
         let other = with.filter(|w| *w != at).and_then(|w| self.term_ix(&w, cx).map(|ix| (w, ix)));
         match other {
             Some((w, ix)) if self.owner_of(&self.terminals[ix].read(cx).state.group) == self.shown => {
-                tree.split(&at, axis, &w);
-                self.pane.splits = Some(tree);
+                for (i, tree) in self.pane.splits.iter_mut().enumerate() {
+                    if i != t && tree.contains(&w) {
+                        *tree = tree.clone().without(&w).0.unwrap_or_else(|| Node::Pane(String::new()));
+                    }
+                }
+                self.pane.splits[t].split(&at, axis, &w);
+                self.pane.splits.retain(Node::is_split);
                 self.activate(ix, window, cx);
             }
-            Some(_) => self.pane.splits = Some(tree).filter(Node::is_split),
+            Some(_) => self.pane.splits.retain(Node::is_split),
             None => {
                 let dir = self.current_dir(cx);
                 let group = self.shown_project(cx).flatten();
                 let term = self.new_terminal_in(dir, group, cx);
-                tree.split(&at, axis, &term.read(cx).state.id);
-                self.pane.splits = Some(tree);
+                self.pane.splits[t].split(&at, axis, &term.read(cx).state.id);
                 cx.notify();
             }
         }
     }
 
-    /// Show the pane you're in alone, or all the panes again.
+    /// Show the pane you're in alone, or all its split's panes again.
     fn toggle_maximize(&mut self, cx: &mut Context<Self>) {
-        if self.pane.splits.is_some() {
+        if self.shown_split(cx).is_some() {
             self.pane.maximized = !self.pane.maximized;
             self.sync_visible(cx);
             self.save(cx);
@@ -950,24 +963,25 @@ impl WorkspaceView {
 
     /// Move to the pane next to the one you're in.
     fn focus_pane(&mut self, dir: Dir, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(tree), Some(at)) = (&self.pane.splits, self.active_id(cx)) else { return };
+        let (Some(t), Some(at)) = (self.shown_split(cx), self.active_id(cx)) else { return };
         if self.pane.maximized {
             return;
         }
-        if let Some(ix) = tree.neighbour(&at, dir).and_then(|id| self.term_ix(&id, cx)) {
+        if let Some(ix) = self.pane.splits[t].neighbour(&at, dir).and_then(|id| self.term_ix(&id, cx)) {
             self.activate(ix, window, cx);
         }
     }
 
-    fn start_pane_drag(&mut self, path: splits::Path, e: &MouseDownEvent) {
-        let Some((split, area)) = self.pane.splits.as_ref().and_then(|t| t.split_at(&path, splits::Rect::WHOLE)) else { return };
+    fn start_pane_drag(&mut self, path: splits::Path, e: &MouseDownEvent, cx: &App) {
+        let Some(tree) = self.shown_split(cx) else { return };
+        let Some((split, area)) = self.pane.splits[tree].split_at(&path, splits::Rect::WHOLE) else { return };
         let b = self.split_bounds.get();
         let (start, total) = match split.axis {
             Axis::Right => (f32::from(e.position.x), area.w * f32::from(b.size.width)),
             Axis::Down => (f32::from(e.position.y), area.h * f32::from(b.size.height)),
         };
         if total > 1. {
-            self.drag = Some(Drag::Pane { path, axis: split.axis, start, r0: split.ratio, total });
+            self.drag = Some(Drag::Pane { tree, path, axis: split.axis, start, r0: split.ratio, total });
         }
     }
 
@@ -1283,17 +1297,13 @@ impl WorkspaceView {
         let owner = self.owner_of(&group);
         // A pane closes with its terminal; the one that takes its space is shown next.
         let closed = self.terminals[ix].read(cx).state.id.clone();
-        let split_next = match self.pane.splits.take() {
-            Some(tree) if tree.contains(&closed) => {
-                let (tree, next) = tree.without(&closed);
-                self.pane.splits = tree.filter(Node::is_split);
-                next
+        let split_next = self.pane.split_of(&closed).and_then(|t| {
+            let (rest, next) = self.pane.splits.remove(t).without(&closed);
+            if let Some(rest) = rest.filter(Node::is_split) {
+                self.pane.splits.insert(t, rest);
             }
-            other => {
-                self.pane.splits = other;
-                None
-            }
-        };
+            next
+        });
         // Dropping the view ends its shell.
         self.terminals.remove(ix);
         self.prune_groups(cx);
@@ -1492,6 +1502,9 @@ impl WorkspaceView {
     fn after_group_change(&mut self, cx: &mut Context<Self>) {
         self.reorder(cx);
         self.prune_groups(cx);
+        // A terminal moved to another project leaves this one's panes at once.
+        self.fit_splits(cx);
+        self.sync_visible(cx);
         self.sync_component_accent(cx);
         // The active terminal may be in another project now, and a project's files go where its
         // terminals went.
@@ -2515,7 +2528,7 @@ impl WorkspaceView {
                 serde_json::json!({
                     "id": t.state.id, "name": t.display_name(), "cwd": t.info.cwd, "project": t.root(), "branch": t.info.branch,
                     "color": t.state.color, "group": t.state.group,
-                    "process": t.info.process, "status": format!("{:?}", t.status), "active": self.active == Some(i), "screen": t.screen_text(), "selection": t.selection_text(), "grid": t.grid_layout(), "link": t.link_text(), "lookingForLink": t.is_looking(),
+                    "process": t.info.process, "status": format!("{:?}", t.status), "active": self.active == Some(i), "screen": t.screen_text(), "selection": t.selection_text(), "grid": t.grid_layout(), "link": t.link_text(), "lookingForLink": t.is_looking(), "beside": self.beside_active(&t.state.id, cx),
                     "suggestions": suggestions, "suggested": suggested,
                 })
             })
@@ -2569,7 +2582,8 @@ impl WorkspaceView {
         state["emptyScreen"] = self.empty_text(cx).into();
         state["definition"] = ed.test_definition();
         state["conflict"] = ed.test_conflict(cx).unwrap_or_default();
-        state["splits"] = serde_json::json!({"tree": self.pane.splits, "maximized": self.pane.maximized});
+        let shown = self.shown_split(cx).map(|t| &self.pane.splits[t]);
+        state["splits"] = serde_json::json!({"tree": shown, "all": self.pane.splits, "maximized": self.pane.maximized});
         state
     }
 
@@ -3896,7 +3910,7 @@ impl WorkspaceView {
                     .min_h(px(48.))
                     .overflow_hidden()
                     .border_1()
-                    .border_color(if active { theme::ca(theme::AMBER, 0.7) } else { hsla(0., 0., 0., 0.) })
+                    .border_color(if active { theme::ca(theme::AMBER, 0.7) } else { Hsla::transparent_black() })
                     // Before the terminal hears the click (it may take it for a selection).
                     .capture_any_mouse_down(cx.listener(move |this, _: &MouseDownEvent, window, cx| {
                         if this.active != Some(ix) {
@@ -3923,7 +3937,7 @@ impl WorkspaceView {
                     .when(right, |d| d.w(px(5.)).h_full().cursor(CursorStyle::ResizeLeftRight))
                     .when(!right, |d| d.h(px(5.)).w_full().cursor(CursorStyle::ResizeUpDown))
                     .hover(|d| d.bg(theme::ca(theme::AMBER, 0.25)))
-                    .on_mouse_down(MouseButton::Left, cx.listener(move |this, e: &MouseDownEvent, _, _| this.start_pane_drag(drag_path.clone(), e)))
+                    .on_mouse_down(MouseButton::Left, cx.listener(move |this, e: &MouseDownEvent, _, cx| this.start_pane_drag(drag_path.clone(), e, cx)))
                     .child(line);
                 let part = |d: Div| d.min_w_0().min_h_0().overflow_hidden();
                 div()
@@ -3955,7 +3969,7 @@ impl WorkspaceView {
                 .on_click(cx.listener(|this, _, window, cx| this.split(Axis::Down, None, window, cx)))
                 .into_any_element(),
         ];
-        if self.pane.splits.is_some() {
+        if self.shown_split(cx).is_some() {
             let (icon, tip) = if self.pane.maximized { ("icons/minimize-2.svg", "Show all panes") } else { ("icons/maximize-2.svg", "Maximize pane") };
             v.push(
                 ui::icon_button("tab-maximize", icon, bindings::tip(tip, "maximizePane", cx))
@@ -4007,6 +4021,7 @@ impl WorkspaceView {
         let t = self.terminals[ix].read(cx);
         let id = t.state.id.clone();
         let active = self.active == Some(ix);
+        let beside = self.beside_active(&id, cx);
         let name: AnyElement = match &self.rename {
             Some(Rename::Terminal(rid, input)) if *rid == t.state.id => div().w(px(140.)).child(Input::new(input).xsmall()).into_any_element(),
             _ => div()
@@ -4056,6 +4071,8 @@ impl WorkspaceView {
             .rounded(px(7.))
             .when_some(bg_idle.filter(|_| !active), |d, bg| d.bg(bg))
             .when(active, |d| d.bg(bg_active).child(div().absolute().left(px(10.)).right(px(10.)).bottom_0().h(px(2.)).rounded(px(1.)).bg(c(theme::AMBER))))
+            // On screen in a pane beside the one typed in: the same mark, in the line's colour.
+            .when(beside, |d| d.child(div().absolute().left(px(10.)).right(px(10.)).bottom_0().h(px(2.)).rounded(px(1.)).bg(c(theme::LINE_STRONG))))
             .when(!active, |d| d.hover(move |s| s.bg(bg_hover)))
             .tooltip(ui::tooltip(tip))
             .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
@@ -4126,9 +4143,9 @@ impl WorkspaceView {
             Drag::Rail { x0, w0 } => l.rail_width = (w0 + x - x0).clamp(150., 420.),
             Drag::Panel { x0, w0 } => l.panel_width = (w0 + x - x0).clamp(180., 640.),
             Drag::Editor { x0, f0, total } => l.editor_fraction = (f0 - (x - x0) / total).clamp(0.15, 0.85),
-            Drag::Pane { path, axis, start, r0, total } => {
+            Drag::Pane { tree, path, axis, start, r0, total } => {
                 let at = f32::from(if axis == Axis::Right { e.position.x } else { e.position.y });
-                if let Some(tree) = self.pane.splits.as_mut() {
+                if let Some(tree) = self.pane.splits.get_mut(tree) {
                     tree.set_ratio(&path, r0 + (at - start) / total);
                 }
             }
@@ -4148,8 +4165,8 @@ impl Render for WorkspaceView {
         }
         let layout = self.ws.layout.clone();
         let panel = self.pane.panel;
-        let terminal: AnyElement = match (self.active.and_then(|i| self.terminals.get(i)), &self.pane.splits) {
-            (Some(_), Some(tree)) if !self.pane.maximized => self.render_splits(tree.clone(), cx),
+        let terminal: AnyElement = match (self.active.and_then(|i| self.terminals.get(i)), self.shown_split(cx)) {
+            (Some(_), Some(t)) if !self.pane.maximized => self.render_splits(self.pane.splits[t].clone(), cx),
             (Some(t), _) => t.clone().into_any_element(),
             (None, _) => self.render_empty(cx),
         };

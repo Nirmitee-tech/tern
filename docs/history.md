@@ -353,10 +353,12 @@ Scope rule: few features. A new feature has to serve one of the four above.
     0.4–0.7%; the burst 0.96–1.12 s of CPU and 0.45–1.09 s; settled 89–121 MB and 89–119 MB. Release binary 150 KB
     larger, stripped as a release is.
 40. **Split panes for terminals** (2026-12-18, issue #86, from #70). Asked for: seeing two of a project's
-    terminals at once, side by side or stacked, nested to any mix. Each project keeps a tree of splits
+    terminals at once, side by side or stacked, nested to any mix. Each project keeps its splits, each a tree
     (`src/splits.rs`) whose leaves are terminal ids, saved with its files (`projects.<id>.splits`). The tab bar still
-    lists every terminal: one already in a pane is moved to, and one with none takes the place of the terminal in
-    the pane last typed in, so no tab is ever hidden and splitting never adds a second kind of tab. Every pane's
+    lists every terminal, and a picked tab shows where it is: in its split, or alone, the splits kept, as VS Code's
+    terminal groups do. A first version put a tab with no pane into the pane last typed in; in review that read as
+    a click doing nothing when terminals shared a name, and ⇧⌘] reshuffled the layout. The tabs of the panes on
+    screen are underlined, so the tab bar says what shows. Every pane's
     terminal is visible, so all of them draw and their news counts as seen; the others stay hidden as before. A
     pane's outline has its room in every pane, so moving between them resizes no terminal. Closing a terminal
     closes its pane, and the rest of its split takes the space and the keyboard. Keys follow iTerm2 (⌘D, ⇧⌘D, ⌥⌘
