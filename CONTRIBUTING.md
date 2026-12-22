@@ -162,7 +162,8 @@ The control socket accepts test commands only when Tern was started with `TERN_T
 macOS hands over what is dropped on the Dock icon), `action`, `tab`,
 `project`, `explorer`, `git`, `branch`,
 `settings`, `settings_page`, `editor_bounds` (where some of the open file's text is, to point at it), `update`, `screenshot` and `quit`. They're implemented in `src/control.rs` and `test_command` in `src/workspace.rs`. A new
-feature should come with a test in this style, and new logic with unit tests.
+feature should come with a test in this style, and new logic with unit tests. End a test with `cleanUp`
+(`tests/fixtures/cleanup.mjs`), which waits for shells still writing in its temporary folder.
 
 ## Keep it small and fast
 

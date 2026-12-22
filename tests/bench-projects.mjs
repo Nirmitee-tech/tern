@@ -24,6 +24,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { cleanUp } from './fixtures/cleanup.mjs';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const args = process.argv.slice(2);
@@ -259,7 +260,7 @@ try {
   error = exited === null ? e.message : `Tern quit during the benchmark (${exited})`;
 } finally {
   child.kill();
-  if (!process.env.TERN_KEEP) fs.rmSync(work, { recursive: true, force: true });
+  await cleanUp(work);
 }
 
 // ---------- report ----------
