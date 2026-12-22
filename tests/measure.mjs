@@ -6,6 +6,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { cleanUp } from './fixtures/cleanup.mjs';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const bin = process.argv[2] ?? path.join(root, 'target/release/tern');
@@ -111,6 +112,6 @@ breakdown('after burst');
 await send({ cmd: 'quit' });
 await sleep(500);
 child.kill();
-fs.rmSync(work, { recursive: true, force: true });
+await cleanUp(work);
 console.log(`\n=== ${label} (one process) ===`);
 for (const [k, v] of Object.entries(results)) console.log(k.padEnd(11), JSON.stringify(v));
