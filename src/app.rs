@@ -111,9 +111,15 @@ fn window_options(ws: Option<&Workspace>, cx: &App) -> WindowOptions {
 /// Make Tern the active app, unless a test drives it: tests send input straight to the windows, and a
 /// run shouldn't take the keyboard from the person at the Mac. (A window raised within Tern doesn't.)
 pub fn activate(cx: &mut App) {
-    if !crate::control::testing() {
+    if !crate::control::in_background() {
         cx.activate(true);
     }
+}
+
+/// Bring a window in front of Tern's others.
+pub fn raise(window: &mut Window, cx: &mut App) {
+    window.activate_window();
+    raised(window.window_handle(), cx);
 }
 
 /// Note that Tern brought `handle` forward (see `AppState::raised`).
@@ -129,8 +135,7 @@ fn raised(handle: AnyWindowHandle, cx: &mut App) {
 /// window, so the workspace takes its place).
 pub fn open_workspace(id: &str, replace: Option<AnyWindowHandle>, cx: &mut App) {
     if let Some((handle, _)) = cx.global::<AppState>().windows.iter().find(|(_, w)| w.as_deref() == Some(id)).cloned() {
-        let _ = handle.update(cx, |_, window, _| window.activate_window());
-        raised(handle, cx);
+        let _ = handle.update(cx, |_, window, cx| raise(window, cx));
         return;
     }
     let Some(mut ws) = cx.global::<AppState>().store.get(id).cloned() else { return };
@@ -180,7 +185,7 @@ pub fn open_urls(urls: &[String], cx: &mut App) {
     }
     let Some((handle, view)) = front_workspace(cx) else { return };
     let _ = handle.update(cx, |_, window, cx| {
-        window.activate_window();
+        raise(window, cx);
         view.update(cx, |v, cx| v.open_dropped(&dropped, window, cx));
     });
 }
@@ -244,7 +249,7 @@ pub fn quit_then_open(app: Option<PathBuf>, cx: &mut App) {
     // cannot be updated again until they are handled, so the question would never show.
     cx.defer(move |cx| {
         let _ = handle.update(cx, |_, window, cx| {
-            window.activate_window();
+            raise(window, cx);
             let answer = window.prompt(PromptLevel::Warning, &message, Some("Quit anyway? Your changes will be lost."), &["Quit without saving", "Cancel"], cx);
             cx.spawn(async move |cx| {
                 if answer.await == Ok(0) {
@@ -399,7 +404,7 @@ fn open_settings_section(section: Option<crate::settings_page::Section>, cx: &mu
         // Deferred: a menu click runs inside that window's update, which cannot be re-entered.
         Some((handle, view)) => cx.defer(move |cx| {
             let _ = handle.update(cx, |_, window, cx| {
-                window.activate_window();
+                raise(window, cx);
                 view.update(cx, |v, cx| {
                     v.open_settings_page(window, cx);
                     if let Some(section) = section {

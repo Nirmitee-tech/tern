@@ -75,6 +75,13 @@ pub fn testing() -> bool {
     std::env::var_os("TERN_TEST").is_some()
 }
 
+/// Whether to stay behind other apps: under a test, so a run doesn't take the keyboard from the person at the
+/// Mac. Not under a benchmark (TERN_TEST=front): GPUI draws a window less often while its app isn't the active
+/// one, and not at all while others cover it, so it would measure a lighter Tern than people use.
+pub fn in_background() -> bool {
+    std::env::var_os("TERN_TEST").is_some_and(|v| v != "front")
+}
+
 fn welcome_window(cx: &App) -> Option<AnyWindowHandle> {
     cx.global::<AppState>().windows.iter().find(|(_, id)| id.is_none()).map(|(h, _)| *h)
 }
@@ -103,7 +110,7 @@ fn handle(req: &Value, testing: bool, cx: &mut App) -> Value {
             match target {
                 Some((handle, view)) => {
                     let _ = handle.update(cx, |_, window, cx| {
-                        window.activate_window();
+                        app::raise(window, cx);
                         let _ = view.update(cx, |v, cx| v.open_path(path, line, window, cx));
                     });
                     json!({"ok": true})
