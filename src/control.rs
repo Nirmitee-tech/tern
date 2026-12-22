@@ -186,7 +186,7 @@ fn handle(req: &Value, testing: bool, cx: &mut App) -> Value {
             handle.update(cx, |_, window, cx| send_input(&req, window, cx)).unwrap_or(json!({"error": "window closed"}))
         }
         "type" | "action" | "editor_set" | "editor_bounds" | "editor_save_as" | "git_open" | "conflict" | "screenshot" | "tab" | "project" | "explorer"
-        | "git" | "branch" | "settings_page" | "palette" => {
+        | "git" | "branch" | "settings_page" | "palette" | "focus" => {
             let Some((handle, view)) = target else { return json!({"error": "no workspace window"}) };
             let req = req.clone();
             handle
@@ -246,7 +246,11 @@ fn send_input(req: &Value, window: &mut Window, cx: &mut App) -> Value {
         }
         let key_char = req["char"].as_str().map(String::from);
         let keystroke = Keystroke { modifiers, key, key_char };
-        window.dispatch_event(PlatformInput::KeyDown(KeyDownEvent { keystroke, is_held: false, prefer_character_input: false }), cx);
+        window.dispatch_event(PlatformInput::KeyDown(KeyDownEvent { keystroke: keystroke.clone(), is_held: false, prefer_character_input: false }), cx);
+        // With `up`, the key is let go again: a button acts on that, not on the press.
+        if req["up"] == true {
+            window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke }), cx);
+        }
         return json!({"ok": true});
     }
     let position = point(px(req["x"].as_f64().unwrap_or(0.) as f32), px(req["y"].as_f64().unwrap_or(0.) as f32));

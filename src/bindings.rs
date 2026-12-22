@@ -361,6 +361,10 @@ pub fn commands() -> Vec<Command> {
         cmd("previousTerminal", "Previous terminal", Terminal, &["shift-cmd-["], Box::new(PrevTerminal)).listed("icons/terminal.svg", &["tab", "switch"]),
         cmd("nextProject", "Next project", Projects, &[], Box::new(NextProject)).listed("icons/folder.svg", &["switch"]),
         cmd("previousProject", "Previous project", Projects, &[], Box::new(PrevProject)).listed("icons/folder.svg", &["switch"]),
+        cmd("focusMode", "Focus Mode", Projects, &["alt-cmd-f"], Box::new(ToggleFocusMode))
+            .listed("icons/focus.svg", &["tasks", "concentrate", "multitask", "hide", "exit"]),
+        cmd("switchTask", "Switch task", Projects, &["cmd-e"], Box::new(SwitchTask)).listed("icons/focus.svg", &["focus", "last", "previous", "back"]),
+        cmd("addTask", "Add task…", Projects, &[], Box::new(AddTask)).listed("icons/plus.svg", &["focus", "new"]),
         cmd("biggerText", "Bigger text", General, &["cmd-=", "cmd-+"], Box::new(FontBigger)).listed("icons/a-large-small.svg", &["font", "zoom", "size"]),
         cmd("smallerText", "Smaller text", General, &["cmd--"], Box::new(FontSmaller)).listed("icons/a-large-small.svg", &["font", "zoom", "size"]),
         cmd("defaultTextSize", "Default text size", General, &["cmd-0"], Box::new(FontReset)).listed("icons/a-large-small.svg", &["font", "zoom", "reset"]),
@@ -696,7 +700,7 @@ mod tests {
     fn every_default_is_valid_and_unique() {
         let commands = commands();
         // `commands` leaves out a default that doesn't parse, so the ones with a shortcut are counted.
-        assert_eq!(commands.iter().map(|c| c.defaults.len()).sum::<usize>(), 49);
+        assert_eq!(commands.iter().map(|c| c.defaults.len()).sum::<usize>(), 51);
         for (i, c) in commands.iter().enumerate() {
             assert!(commands[..i].iter().all(|o| o.id != c.id), "{} twice", c.id);
             for d in &c.defaults {

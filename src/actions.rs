@@ -44,6 +44,9 @@ actions!(
         GoToDefinition,
         ToggleRendered,
         ToggleSidebar,
+        ToggleFocusMode,
+        AddTask,
+        SwitchTask,
     ]
 );
 

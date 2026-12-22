@@ -118,6 +118,131 @@ impl ProjectView {
     }
 }
 
+/// A piece of work in Focus Mode: what it is, and the terminals of its project that it needs.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct FocusTask {
+    pub id: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    /// Id of the project (group) it is in.
+    pub project: String,
+    /// Ids of its terminals. The others of its project have no tab while it is shown.
+    #[serde(default)]
+    pub terminals: Vec<String>,
+    /// The one of them last on screen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recent: Option<String>,
+}
+
+/// Focus Mode: the window shows a few tasks in place of its projects.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Focus {
+    pub on: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tasks: Vec<FocusTask>,
+    /// Id of the task on screen.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shown: Option<String>,
+    /// The one on screen before it, which Switch task goes back to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub previous: Option<String>,
+    /// The tasks there were when Focus Mode was last left. A session starts with none, and offers these.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub ended: Vec<FocusTask>,
+}
+
+impl Focus {
+    fn is_default(&self) -> bool {
+        *self == Focus::default()
+    }
+
+    pub fn task(&self, id: &str) -> Option<&FocusTask> {
+        self.tasks.iter().find(|t| t.id == id)
+    }
+
+    pub fn task_mut(&mut self, id: &str) -> Option<&mut FocusTask> {
+        self.tasks.iter_mut().find(|t| t.id == id)
+    }
+
+    /// The task on screen.
+    pub fn shown_task(&self) -> Option<&FocusTask> {
+        self.task(self.shown.as_deref().filter(|_| self.on)?)
+    }
+
+    /// Start a session, with no task in it.
+    pub fn begin(&mut self) {
+        *self = Focus { on: true, ended: std::mem::take(&mut self.ended), ..Default::default() };
+    }
+
+    /// End it. Its tasks are kept for the next one to offer; a session that had none leaves those there were.
+    pub fn end(&mut self) {
+        let tasks = std::mem::take(&mut self.tasks);
+        let ended = if tasks.is_empty() { std::mem::take(&mut self.ended) } else { tasks };
+        *self = Focus { ended, ..Default::default() };
+    }
+
+    /// Take up the last session's tasks again, the first of them on screen.
+    pub fn bring_back(&mut self) {
+        self.tasks.append(&mut self.ended);
+        self.shown = self.tasks.first().map(|t| t.id.clone());
+    }
+
+    /// Put a task on screen. Returns whether there is one with that id.
+    pub fn show(&mut self, id: &str) -> bool {
+        if self.task(id).is_none() {
+            return false;
+        }
+        if self.shown.as_deref() != Some(id) {
+            self.previous = self.shown.replace(id.to_string());
+        }
+        true
+    }
+
+    /// The task Switch task goes to: the one shown before, else the next in the list.
+    pub fn switch_to(&self) -> Option<&str> {
+        let at = self.tasks.iter().position(|t| self.shown.as_ref() == Some(&t.id));
+        let next = || self.tasks.get(at.map_or(0, |i| (i + 1) % self.tasks.len())).map(|t| t.id.as_str());
+        let last = self.previous.as_deref().filter(|id| self.task(id).is_some() && self.shown.as_deref() != Some(id));
+        last.or_else(next).filter(|id| self.shown.as_deref() != Some(id))
+    }
+
+    /// Take a task out of the list. If it was on screen, the one shown before it is, else the one that takes its
+    /// place, or the last.
+    pub fn remove(&mut self, id: &str) {
+        let Some(at) = self.tasks.iter().position(|t| t.id == id) else { return };
+        self.tasks.remove(at);
+        self.previous = self.previous.take().filter(|p| p != id);
+        if self.shown.as_deref() == Some(id) {
+            let near = || self.tasks.get(at).or(self.tasks.last()).map(|t| t.id.clone());
+            self.shown = self.previous.take().or_else(near);
+        }
+    }
+
+    /// Drop what is gone: tasks whose project `stays` says is not there, and terminals that aren't.
+    fn normalize(&mut self, stays: impl Fn(&str) -> bool, terminals: &std::collections::HashSet<String>) {
+        if !self.on && !self.tasks.is_empty() {
+            self.end();
+        }
+        let mut seen = std::collections::HashSet::new();
+        for list in [&mut self.tasks, &mut self.ended] {
+            list.retain(|t| !t.id.is_empty() && stays(&t.project) && seen.insert(t.id.clone()));
+            for t in list {
+                if t.title.trim().is_empty() {
+                    t.title = "Task".into();
+                }
+                t.terminals.retain(|id| terminals.contains(id));
+                t.recent = t.recent.take().filter(|id| t.terminals.contains(id));
+            }
+        }
+        let known = |id: &String| self.tasks.iter().any(|t| t.id == *id);
+        self.previous = self.previous.take().filter(known);
+        self.shown = self.shown.take().filter(known).or_else(|| self.tasks.first().map(|t| t.id.clone()));
+    }
+}
+
 /// A project's key in `Workspace::projects`: its group's id, or "" for the terminals in no group.
 pub fn project_key(group: &Option<String>) -> String {
     group.clone().unwrap_or_default()
@@ -173,6 +298,8 @@ pub struct Workspace {
     /// Each project's open files and side panel, by `project_key`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub projects: BTreeMap<String, ProjectView>,
+    #[serde(default, skip_serializing_if = "Focus::is_default")]
+    pub focus: Focus,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bounds: Option<Bounds>,
     #[serde(default)]
@@ -210,6 +337,7 @@ impl Workspace {
             active_file: None,
             layout: Layout::default(),
             projects: BTreeMap::new(),
+            focus: Focus::default(),
             bounds: None,
             created_at: now,
             last_opened_at: now,
@@ -315,6 +443,8 @@ impl Workspace {
             v.preview = v.preview.take().filter(|f| v.open_files.contains(f));
         }
         self.projects.retain(|_, v| !v.is_empty());
+        let open = self.terminals.iter().map(|t| t.id.clone()).collect();
+        self.focus.normalize(|project| self.groups.iter().any(|g| g.id == project), &open);
         let l = &mut self.layout;
         l.panel_width = l.panel_width.clamp(180., 700.);
         l.rail_width = l.rail_width.clamp(150., 480.);
@@ -711,6 +841,81 @@ mod tests {
         let got: Vec<(&str, &Path)> = ws.groups.iter().map(|g| (g.id.as_str(), g.folder.as_path())).collect();
         assert_eq!(got, [("gb", Path::new("/p/b")), ("ga", Path::new("/p/a"))]);
         assert!(!serde_json::to_string(ws).unwrap().contains("shown"), "saved only when no terminal is on screen");
+    }
+
+    fn focus(ids: &[&str]) -> Focus {
+        let task = |id: &&str| FocusTask { id: id.to_string(), title: id.to_string(), project: "g".into(), ..Default::default() };
+        Focus { on: true, tasks: ids.iter().map(task).collect(), ..Default::default() }
+    }
+
+    #[test]
+    fn switching_goes_between_the_last_two_tasks() {
+        let mut f = focus(&["a", "b", "c"]);
+        assert!(f.show("a"));
+        assert_eq!(f.switch_to(), Some("b"), "with none shown before it, the next in the list");
+        f.show("c");
+        assert_eq!(f.switch_to(), Some("a"));
+        f.show("a");
+        f.show("a");
+        assert_eq!(f.switch_to(), Some("c"), "showing a task again is not a switch");
+        assert!(!f.show("gone"));
+        assert_eq!(f.shown.as_deref(), Some("a"));
+        let mut one = focus(&["a"]);
+        one.show("a");
+        assert_eq!(one.switch_to(), None, "nothing to switch to");
+        assert_eq!(focus(&[]).switch_to(), None);
+    }
+
+    #[test]
+    fn a_removed_task_gives_its_place_to_the_one_shown_before() {
+        let mut f = focus(&["a", "b", "c"]);
+        f.show("c");
+        f.show("a");
+        f.remove("a");
+        assert_eq!((f.shown.as_deref(), f.previous.as_deref()), (Some("c"), None));
+        f.remove("c");
+        assert_eq!(f.shown.as_deref(), Some("b"), "with none shown before, the nearest");
+        f.remove("b");
+        assert_eq!(f.shown, None);
+        let mut f = focus(&["a", "b", "c"]);
+        f.show("a");
+        f.show("b");
+        f.remove("a");
+        assert_eq!((f.shown.as_deref(), f.previous.as_deref()), (Some("b"), None), "one off screen changes nothing on it");
+    }
+
+    #[test]
+    fn a_session_starts_empty_and_can_take_up_the_last_ones_tasks() {
+        let mut f = focus(&["a", "b"]);
+        f.show("b");
+        f.end();
+        assert!(!f.on && f.tasks.is_empty() && f.shown.is_none());
+        f.begin();
+        assert!(f.on && f.tasks.is_empty() && f.shown_task().is_none());
+        // Turned on and off again by mistake: the tasks are still there to bring back.
+        f.end();
+        f.begin();
+        assert_eq!(f.ended.len(), 2);
+        f.bring_back();
+        assert_eq!((f.tasks.len(), f.ended.len(), f.shown.as_deref()), (2, 0, Some("a")));
+    }
+
+    #[test]
+    fn focus_mode_is_read_back_without_what_is_gone() {
+        let text = r#"{"workspaces":[{"id":"w","name":"w","folder":"/p/a",
+            "terminals":[{"id":"t","cwd":"/p/a","group":"ga"},{"id":"u","cwd":"/p/a","group":"ga"}],"groups":[{"id":"ga","name":"a"}],
+            "focus":{"on":true,"shown":"gone","previous":"y","tasks":[
+              {"id":"x","title":"Fix it","description":"Next: the index","project":"ga","terminals":["t","closed"],"recent":"closed"},
+              {"id":"x","title":"Twice","project":"ga"},{"id":"y","title":" ","project":"closed"}]}}]}"#;
+        let ws = &parse_state(text).workspaces[0];
+        assert_eq!(ws.focus.tasks.len(), 1, "one whose project is gone is dropped, and so is a second with the same id");
+        let task = ws.focus.shown_task().expect("the first task takes the screen of one that is gone");
+        assert_eq!((task.title.as_str(), task.description.as_str()), ("Fix it", "Next: the index"));
+        assert_eq!((task.terminals.as_slice(), &task.recent), (["t".to_string()].as_slice(), &None));
+        assert_eq!(ws.focus.previous, None);
+        assert_eq!(parse_state(&format!(r#"{{"workspaces":[{}]}}"#, serde_json::to_string(ws).unwrap())).workspaces[0], *ws);
+        let plain = Workspace::new(Path::new("/p/a"));
+        assert!(!serde_json::to_string(&plain).unwrap().contains("focus"), "nothing is saved for a window that never used it");
     }
 
     #[test]

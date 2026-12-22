@@ -91,6 +91,14 @@ their history. How both comparisons were measured, and how to run them yourself,
   and push, commit box and changes. A block's clock shows that repository on its own, at its history. The branch
   button in the title bar names the shown tab's repository, and the Git badge counts every repository's changes.
   The section's chevron still folds its projects away.
+- **Focus Mode: only the tasks you are on.** ⌥⌘F (or the button beside the gear, or **View → Focus Mode**) swaps the
+  project list for a list of tasks, empty to begin with. **Add task** asks for a title, a line or two on where it
+  stands, a project (or **Open folder…** for one that isn't open) and which of its terminals the task needs. Click a
+  task and its project is on screen with only those terminals as tabs; Files, Git and the editor show the whole
+  project as always. ⌘E goes back to the task you were on before, the way ⌘Tab does between apps, at the tab you left.
+  Click the description to change it, double-click the title, or use the task's **⋯** to pick other terminals. The
+  terminals you don't see keep running, and leaving Focus Mode brings every project and terminal back. The next session
+  starts empty and offers to bring the last tasks back.
 - **Project colours.** Give a project (or group) a colour and it becomes the window's accent while that project is
   shown: the cursor, the marker on the active row and tab, the Files and Git buttons, the editor's caret and buttons.
   A project with no colour uses the theme's amber. Each window follows its own project, and each project's row in the
@@ -317,6 +325,8 @@ without warnings.
 | ⌘J | Focus the terminal |
 | ⌘K | Clear the terminal |
 | Enter or Tab, ↑ ↓, Escape | In the path suggestion list: type the highlighted entry (Tab: the first, when none is), move, close |
+| ⌥⌘F | Focus Mode: turn it on, or leave it |
+| ⌘E | In Focus Mode: back to the task shown before this one |
 | ⌃⌘S | Collapse the project list on the left to squares, or expand it |
 | ⌘B | Files |
 | ⇧⌘G | Git |
