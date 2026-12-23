@@ -404,6 +404,18 @@ Scope rule: few features. A new feature has to serve one of the four above.
     saved with the workspace's layout (`editorHeight`) apart from its width, so switching back and forth keeps both.
     It is one setting for every window rather than per workspace: it is a habit, not a property of a project. #70
     also described nested splits (several terminals or editors side by side, a 2×2 grid); those were not built here.
+44. **Split panes for terminals** (2026-12-18, issue #86, from #70). Asked for: seeing two of a project's
+    terminals at once, side by side or stacked, nested to any mix. Each project keeps its splits, each a tree
+    (`src/splits.rs`) whose leaves are terminal ids, saved with its files (`projects.<id>.splits`). The tab bar still
+    lists every terminal, and a picked tab shows where it is: in its split, or alone, the splits kept, as VS Code's
+    terminal groups do. A first version put a tab with no pane into the pane last typed in; in review that read as
+    a click doing nothing when terminals shared a name, and ⇧⌘] reshuffled the layout. The tabs of the panes on
+    screen are underlined, so the tab bar says what shows. Every pane's
+    terminal is visible, so all of them draw and their news counts as seen; the others stay hidden as before. A
+    pane's outline has its room in every pane, so moving between them resizes no terminal. Closing a terminal
+    closes its pane, and the rest of its split takes the space and the keyboard. Keys follow iTerm2 (⌘D, ⇧⌘D, ⌥⌘
+    and an arrow, ⇧⌘↩), only in a terminal, so ⌘D in the editor keeps whatever it does there. Two editor panes are
+    left out: the editor holds one text state per open file, so one file in two panes needs a shared document first.
 
 ## Decisions and why
 

@@ -78,6 +78,7 @@ checksums, and `--universal` to build one app for Apple silicon and Intel Macs, 
 | `src/workspace.rs` | A window: the projects (a list on the left or a bar on top) and their tabs, sections, dragging, panels, editor area, saving |
 | `src/workspace/focus.rs` | Focus Mode: tasks in place of the projects, the card that adds one, switching between them |
 | `src/arrange.rs` | The order of terminals: keeping sections and projects together, moving dragged ones |
+| `src/splits.rs` | A project's terminals split into panes: the tree of splits, closing a pane, the pane next to another |
 | `src/terminal/mod.rs` | Starting a shell in a pseudo-terminal (alacritty_terminal) |
 | `src/terminal/view.rs` | Drawing a terminal, selection, scrolling, ⌘-click, dropped files |
 | `src/terminal/keys.rs`, `src/terminal/mouse.rs` | Keystrokes and mouse wheel to bytes for the program |

@@ -34,6 +34,7 @@ use crate::remote::{self, RemoteEvent, RemotePanel};
 use crate::repos::Repos;
 use crate::settings::{self, EditorPosition, NewTerminalIn, ProjectList, Settings};
 use crate::settings_page::{SettingsEvent, SettingsPage};
+use crate::splits::{self, Axis, Dir, Node};
 use crate::store::{FocusTask, Group, Panel, ProjectView, Section, TAB_COLORS, TerminalState, WORKSPACE_KEY, Workspace, new_id, project_key, workspace_key};
 use crate::terminal::status::Tally;
 use crate::terminal::view::{TerminalEvent, TerminalView};
@@ -41,7 +42,7 @@ use crate::theme::{self, c};
 use crate::ui;
 use crate::watch::{self, RepoWatcher};
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Drag {
     Rail {
         x0: f32,
@@ -63,6 +64,16 @@ enum Drag {
         f0: f32,
         total: f32,
         down: f32,
+    },
+    /// The divider of the split at `path` in the shown project's split `tree`: where the pointer started
+    /// (x or y, along `axis`), the ratio then, and the split's length in pixels.
+    Pane {
+        tree: usize,
+        path: splits::Path,
+        axis: Axis,
+        start: f32,
+        r0: f32,
+        total: f32,
     },
 }
 
@@ -176,13 +187,23 @@ struct Pane {
     /// The Git panel: a project's repository, or each of a workspace's.
     git: Entity<Repos>,
     panel: Option<Panel>,
+    /// Its terminals split into panes: each split two or more of them. A terminal is in one at most;
+    /// one in none shows alone.
+    splits: Vec<Node>,
+    /// The pane typed in shows alone, until maximized again.
+    maximized: bool,
     _subs: Vec<Subscription>,
 }
 
 impl Pane {
+    /// The split `id` has a pane in.
+    fn split_of(&self, id: &str) -> Option<usize> {
+        self.splits.iter().position(|t| t.contains(id))
+    }
+
     fn view(&self, cx: &App) -> ProjectView {
         let ed = self.editor.read(cx);
-        ProjectView { open_files: ed.open_files(), active_file: ed.active_file(), preview: ed.preview_file(), panel: self.panel }
+        ProjectView { open_files: ed.open_files(), active_file: ed.active_file(), preview: ed.preview_file(), panel: self.panel, splits: self.splits.clone() }
     }
 }
 
@@ -226,6 +247,8 @@ pub struct WorkspaceView {
     tab_drop: DropAt,
     started: bool,
     window_active: bool,
+    /// Where the shown project's panes were last drawn, to turn a divider's drag into a ratio.
+    split_bounds: Rc<std::cell::Cell<Bounds<Pixels>>>,
     handle: AnyWindowHandle,
     /// The Settings page, made when first opened; shown in place of the terminals while open.
     settings_page: Option<Entity<SettingsPage>>,
@@ -388,6 +411,7 @@ impl WorkspaceView {
             tab_drop: None,
             started: false,
             window_active: true,
+            split_bounds: Rc::default(),
             handle: window.window_handle(),
             settings_page: None,
             settings_open: false,
@@ -586,7 +610,8 @@ impl WorkspaceView {
         let editor = cx.new(EditorArea::new);
         let _subs = Self::pane_subs(&explorer, &git, &editor, cx);
         editor.update(cx, |ed, cx| ed.restore(&saved.open_files, saved.active_file.as_ref(), saved.preview.as_ref(), window, cx));
-        Pane { editor, explorer, git, panel: saved.panel, _subs }
+        let splits = saved.splits.into_iter().map(Node::repaired).filter(Node::is_split).collect();
+        Pane { editor, explorer, git, panel: saved.panel, splits, maximized: false, _subs }
     }
 
     fn pane_subs(explorer: &Entity<Explorer>, git: &Entity<Repos>, editor: &Entity<EditorArea>, cx: &mut Context<Self>) -> Vec<Subscription> {
@@ -832,6 +857,7 @@ impl WorkspaceView {
             self.offer_task(ix, window, cx);
             return;
         }
+        let before = self.active_id(cx);
         if let Some(prev) = self.active.and_then(|i| self.terminals.get(i)).filter(|_| self.active != Some(ix)) {
             prev.update(cx, |t, cx| t.set_visible(false, cx));
         }
@@ -848,6 +874,12 @@ impl WorkspaceView {
         term.update(cx, |t, cx| t.set_visible(true, cx));
         window.focus(&term.focus_handle(cx), cx);
         self.sync_shown(window, cx);
+        self.fit_splits(cx);
+        // Maximized holds for the split it was pressed in.
+        if before.and_then(|b| self.pane.split_of(&b)) != self.shown_split(cx) {
+            self.pane.maximized = false;
+        }
+        self.sync_visible(cx);
         self.sync_component_accent(cx);
         self.save(cx);
         cx.notify();
@@ -871,9 +903,125 @@ impl WorkspaceView {
         }
         self.focus_active(window, cx);
         self.show_owner(owner, window, cx);
+        self.sync_visible(cx);
         self.sync_component_accent(cx);
         self.save(cx);
         cx.notify();
+    }
+
+    // ---------- panes ----------
+
+    fn term_id(&self, ix: usize, cx: &App) -> Option<String> {
+        self.terminals.get(ix).map(|t| t.read(cx).state.id.clone())
+    }
+
+    fn active_id(&self, cx: &App) -> Option<String> {
+        self.active.and_then(|ix| self.term_id(ix, cx))
+    }
+
+    /// The split the active terminal is in, by its place in the shown project's splits. None when
+    /// it shows alone.
+    fn shown_split(&self, cx: &App) -> Option<usize> {
+        self.active_id(cx).and_then(|id| self.pane.split_of(&id))
+    }
+
+    /// The terminal has a pane in the split on screen, and isn't the one typed in.
+    fn beside_active(&self, id: &str, cx: &App) -> bool {
+        !self.pane.maximized && self.active_id(cx).as_deref() != Some(id) && self.shown_split(cx).is_some_and(|t| self.pane.splits[t].contains(id))
+    }
+
+    /// Keep the shown project's splits to its own terminals that are still open. A split left with
+    /// one pane is no split.
+    fn fit_splits(&mut self, cx: &App) {
+        let ours: HashSet<String> =
+            self.terminals.iter().map(|t| &t.read(cx).state).filter(|st| self.owner_of(&st.group) == self.shown).map(|st| st.id.clone()).collect();
+        let splits = std::mem::take(&mut self.pane.splits);
+        self.pane.splits = splits.into_iter().filter_map(|t| t.retain(&|id| ours.contains(id))).filter(Node::is_split).collect();
+        if self.shown_split(cx).is_none() {
+            self.pane.maximized = false;
+        }
+    }
+
+    /// The terminals on screen: each pane's while the active terminal is in a split, else the active
+    /// one alone. Only those draw and count as looked at.
+    fn sync_visible(&mut self, cx: &mut Context<Self>) {
+        let active = self.active_id(cx);
+        let shown: Vec<String> = match (self.shown_split(cx), &active) {
+            (Some(t), Some(_)) if !self.pane.maximized => self.pane.splits[t].leaves().into_iter().map(String::from).collect(),
+            (_, Some(id)) => vec![id.clone()],
+            _ => vec![],
+        };
+        for t in self.terminals.clone() {
+            let on = shown.contains(&t.read(cx).state.id);
+            t.update(cx, |t, cx| t.set_visible(on, cx));
+        }
+    }
+
+    /// Split the pane you're in (or the terminal shown alone, which starts a split of its own): to
+    /// the right or below it goes `with` (another of the project's terminals, which leaves the pane
+    /// it had), or a new terminal in the same folder.
+    fn split(&mut self, axis: Axis, with: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(at) = self.active_id(cx) else { return };
+        self.pane.maximized = false;
+        let t = self.pane.split_of(&at).unwrap_or_else(|| {
+            self.pane.splits.push(Node::Pane(at.clone()));
+            self.pane.splits.len() - 1
+        });
+        let other = with.filter(|w| *w != at).and_then(|w| self.term_ix(&w, cx).map(|ix| (w, ix)));
+        match other {
+            Some((w, ix)) if self.owner_of(&self.terminals[ix].read(cx).state.group) == self.shown => {
+                for (i, tree) in self.pane.splits.iter_mut().enumerate() {
+                    if i != t && tree.contains(&w) {
+                        *tree = tree.clone().without(&w).0.unwrap_or_else(|| Node::Pane(String::new()));
+                    }
+                }
+                self.pane.splits[t].split(&at, axis, &w);
+                self.pane.splits.retain(Node::is_split);
+                self.activate(ix, window, cx);
+            }
+            Some(_) => self.pane.splits.retain(Node::is_split),
+            None => {
+                let dir = self.current_dir(cx);
+                let group = self.shown_project(cx).flatten();
+                let term = self.new_terminal_in(dir, group, cx);
+                self.pane.splits[t].split(&at, axis, &term.read(cx).state.id);
+                cx.notify();
+            }
+        }
+    }
+
+    /// Show the pane you're in alone, or all its split's panes again.
+    fn toggle_maximize(&mut self, cx: &mut Context<Self>) {
+        if self.shown_split(cx).is_some() {
+            self.pane.maximized = !self.pane.maximized;
+            self.sync_visible(cx);
+            self.save(cx);
+            cx.notify();
+        }
+    }
+
+    /// Move to the pane next to the one you're in.
+    fn focus_pane(&mut self, dir: Dir, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(t), Some(at)) = (self.shown_split(cx), self.active_id(cx)) else { return };
+        if self.pane.maximized {
+            return;
+        }
+        if let Some(ix) = self.pane.splits[t].neighbour(&at, dir).and_then(|id| self.term_ix(&id, cx)) {
+            self.activate(ix, window, cx);
+        }
+    }
+
+    fn start_pane_drag(&mut self, path: splits::Path, e: &MouseDownEvent, cx: &App) {
+        let Some(tree) = self.shown_split(cx) else { return };
+        let Some((split, area)) = self.pane.splits[tree].split_at(&path, splits::Rect::WHOLE) else { return };
+        let b = self.split_bounds.get();
+        let (start, total) = match split.axis {
+            Axis::Right => (f32::from(e.position.x), area.w * f32::from(b.size.width)),
+            Axis::Down => (f32::from(e.position.y), area.h * f32::from(b.size.height)),
+        };
+        if total > 1. {
+            self.drag = Some(Drag::Pane { tree, path, axis: split.axis, start, r0: split.ratio, total });
+        }
     }
 
     /// Give the keyboard to the terminal on screen, or with none to the window, for its shortcuts.
@@ -1063,26 +1211,28 @@ impl WorkspaceView {
     /// Open a terminal in `dir`, on the folder the project on screen shows and optionally in a group,
     /// and show it. It goes after the group's last terminal, not after the active one, so the tabs
     /// people already have keep their order.
-    fn new_terminal_in(&mut self, dir: PathBuf, group: Option<String>, cx: &mut Context<Self>) {
+    fn new_terminal_in(&mut self, dir: PathBuf, group: Option<String>, cx: &mut Context<Self>) -> Entity<TerminalView> {
         let at = self.project_end(&group, cx);
         let project = match self.active {
             Some(_) => self.pane_roots(cx).map(|roots| roots.active),
             None => self.shown_project(cx).and_then(|p| self.group_folder(&p)),
         };
-        self.add_terminal(dir, project, group, at, cx);
+        self.add_terminal(dir, project, group, at, cx)
     }
 
     /// Open a terminal in `dir` at position `at` in the list and show it. Its project, which the
     /// file browser and Git panel show, is `project`, or `dir` when that is None.
-    fn add_terminal(&mut self, dir: PathBuf, project: Option<PathBuf>, group: Option<String>, at: usize, cx: &mut Context<Self>) {
+    fn add_terminal(&mut self, dir: PathBuf, project: Option<PathBuf>, group: Option<String>, at: usize, cx: &mut Context<Self>) -> Entity<TerminalView> {
         self.leave_settings(cx);
         let term = self.open_terminal(dir, project, group, at, cx);
         self.join_task(&term, cx);
+        let shown = term.clone();
         self.later(cx, move |this, window, cx| {
-            if let Some(ix) = this.terminals.iter().position(|t| *t == term) {
+            if let Some(ix) = this.terminals.iter().position(|t| *t == shown) {
                 this.activate(ix, window, cx);
             }
         });
+        term
     }
 
     /// The same without showing it.
@@ -1205,6 +1355,15 @@ impl WorkspaceView {
             group = self.keep_project(ix, cx);
         }
         let owner = self.owner_of(&group);
+        // A pane closes with its terminal; the one that takes its space is shown next.
+        let closed = self.terminals[ix].read(cx).state.id.clone();
+        let split_next = self.pane.split_of(&closed).and_then(|t| {
+            let (rest, next) = self.pane.splits.remove(t).without(&closed);
+            if let Some(rest) = rest.filter(Node::is_split) {
+                self.pane.splits.insert(t, rest);
+            }
+            next
+        });
         // Dropping the view ends its shell.
         self.terminals.remove(ix);
         for task in &mut self.ws.focus.tasks {
@@ -1222,10 +1381,16 @@ impl WorkspaceView {
         let was_active = self.active == Some(ix);
         self.active = match self.active {
             Some(a) if a > ix => Some(a - 1),
-            Some(a) if a == ix => match self.ws.focus.on {
-                true => self.ws.focus.shown_task().and_then(|task| nearest(&|t| in_task(task, t))),
-                false => nearest(&|t| t.group == group).or_else(|| nearest(&|t| self.owner_of(&t.group) == owner)),
-            },
+            Some(a) if a == ix => {
+                let split_next = split_next.and_then(|id| self.term_ix(&id, cx));
+                match self.ws.focus.on {
+                    true => self.ws.focus.shown_task().and_then(|task| {
+                        let beside = split_next.filter(|i| in_task(task, &self.terminals[*i].read(cx).state));
+                        beside.or_else(|| nearest(&|t| in_task(task, t)))
+                    }),
+                    false => split_next.or_else(|| nearest(&|t| t.group == group)).or_else(|| nearest(&|t| self.owner_of(&t.group) == owner)),
+                }
+            }
             other => other,
         };
         // Both read what is active by then: closing a project's terminals runs this once for each.
@@ -1408,6 +1573,9 @@ impl WorkspaceView {
     fn after_group_change(&mut self, cx: &mut Context<Self>) {
         self.reorder(cx);
         self.prune_groups(cx);
+        // A terminal moved to another project leaves this one's panes at once.
+        self.fit_splits(cx);
+        self.sync_visible(cx);
         self.sync_component_accent(cx);
         // The active terminal may be in another project now, and a project's files go where its
         // terminals went.
@@ -2465,7 +2633,7 @@ impl WorkspaceView {
                 serde_json::json!({
                     "id": t.state.id, "name": t.display_name(), "cwd": t.info.cwd, "project": t.root(), "branch": t.info.branch,
                     "color": t.state.color, "group": t.state.group,
-                    "process": t.info.process, "status": format!("{:?}", t.status), "active": self.active == Some(i), "screen": t.screen_text(), "selection": t.selection_text(), "grid": t.grid_layout(), "link": t.link_text(), "lookingForLink": t.is_looking(),
+                    "process": t.info.process, "status": format!("{:?}", t.status), "active": self.active == Some(i), "screen": t.screen_text(), "selection": t.selection_text(), "grid": t.grid_layout(), "link": t.link_text(), "lookingForLink": t.is_looking(), "beside": self.beside_active(&t.state.id, cx),
                     "suggestions": suggestions, "suggested": suggested,
                 })
             })
@@ -2525,6 +2693,8 @@ impl WorkspaceView {
         let (marks, minimap) = ed.test_marks(cx);
         state["marks"] = marks.unwrap_or_default();
         state["minimap"] = minimap.unwrap_or_default();
+        let shown = self.shown_split(cx).map(|t| &self.pane.splits[t]);
+        state["splits"] = serde_json::json!({"tree": shown, "all": self.pane.splits, "maximized": self.pane.maximized});
         state
     }
 
@@ -2778,10 +2948,25 @@ impl WorkspaceView {
                         }
                     }
                     "focus_terminal" => self.focus_terminal(&FocusTerminal, window, cx),
+                    "split_right" => self.split(Axis::Right, None, window, cx),
+                    "split_down" => self.split(Axis::Down, None, window, cx),
+                    "maximize_pane" => self.toggle_maximize(cx),
                     "format_document" => self.format_document(window, cx),
                     "go_to_definition" => self.pane.editor.update(cx, |ed, cx| ed.go_to_definition(window, cx)),
                     "toggle_sidebar" => self.toggle_sidebar(window, cx),
                     "toggle_full_screen" => window.toggle_fullscreen(),
+                    _ if name.starts_with("focus_pane:") => {
+                        if let Some(dir) = Dir::from_key(&name["focus_pane:".len()..]) {
+                            self.focus_pane(dir, window, cx);
+                        }
+                    }
+                    _ if name.starts_with("split_with:") => {
+                        // "split_with:right:<terminal id>": that terminal beside the one shown.
+                        let rest = &name["split_with:".len()..];
+                        let (axis, id) = rest.split_once(':').unwrap_or((rest, ""));
+                        let axis = if axis == "down" { Axis::Down } else { Axis::Right };
+                        self.split(axis, Some(id.to_string()), window, cx);
+                    }
                     _ => match (name.strip_prefix("select_terminal:"), name.strip_prefix("select_nth:")) {
                         (Some(n), _) if n.parse::<usize>().is_ok() => self.activate(n.parse().unwrap_or(0), window, cx),
                         (_, Some(n)) if n.parse::<usize>().is_ok() => self.select_nth(n.parse().unwrap_or(0), window, cx),
@@ -3881,9 +4066,105 @@ impl WorkspaceView {
             )
             // With no task in Focus Mode there is nothing to add a tab to.
             .when(!self.ws.focus.on || self.ws.focus.shown.is_some(), |d| d.child(new_button))
+            .child(div().flex_1())
+            .children(self.split_buttons(cx))
             .children(ui::drop_light(cx))
             .child(bindings::layer(Scope::TerminalTabs, |_, _| {}))
             .into_any_element()
+    }
+
+    /// The shown project's panes, each with its terminal. The one typed in has a line in the
+    /// accent around it; every pane has the line's room, so moving between them resizes none.
+    fn render_splits(&self, tree: Node, cx: &mut Context<Self>) -> AnyElement {
+        let bounds = self.split_bounds.clone();
+        div()
+            .size_full()
+            .relative()
+            .child(canvas(move |b, _, _| bounds.set(b), |_, _, _, _| {}).absolute().size_full())
+            .child(self.render_node(&tree, vec![], cx))
+            .into_any_element()
+    }
+
+    fn render_node(&self, node: &Node, path: splits::Path, cx: &mut Context<Self>) -> AnyElement {
+        match node {
+            Node::Pane(id) => {
+                let Some(ix) = self.term_ix(id, cx) else { return div().into_any_element() };
+                let active = self.active == Some(ix);
+                div()
+                    .id(SharedString::from(format!("pane-{id}")))
+                    .size_full()
+                    .min_w(px(80.))
+                    .min_h(px(48.))
+                    .overflow_hidden()
+                    .border_1()
+                    .border_color(if active { theme::ca(theme::AMBER, 0.7) } else { Hsla::transparent_black() })
+                    // Before the terminal hears the click (it may take it for a selection).
+                    .capture_any_mouse_down(cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                        if this.active != Some(ix) {
+                            this.activate(ix, window, cx);
+                        }
+                    }))
+                    .child(self.terminals[ix].clone())
+                    .into_any_element()
+            }
+            Node::Split(s) => {
+                let right = s.axis == Axis::Right;
+                let (mut first, mut second) = (path.clone(), path.clone());
+                first.push(false);
+                second.push(true);
+                let drag_path = path.clone();
+                let key = path.iter().map(|&b| if b { '1' } else { '0' }).collect::<String>();
+                let line = div().bg(c(theme::LINE)).when(right, |d| d.w(px(1.)).h_full()).when(!right, |d| d.h(px(1.)).w_full());
+                let divider = div()
+                    .id(SharedString::from(format!("pane-divider-{key}")))
+                    .flex_none()
+                    .flex()
+                    .justify_center()
+                    .items_center()
+                    .when(right, |d| d.w(px(5.)).h_full().cursor(CursorStyle::ResizeLeftRight))
+                    .when(!right, |d| d.h(px(5.)).w_full().cursor(CursorStyle::ResizeUpDown))
+                    .hover(|d| d.bg(theme::ca(theme::AMBER, 0.25)))
+                    .on_mouse_down(MouseButton::Left, cx.listener(move |this, e: &MouseDownEvent, _, cx| this.start_pane_drag(drag_path.clone(), e, cx)))
+                    .child(line);
+                let part = |d: Div| d.min_w_0().min_h_0().overflow_hidden();
+                div()
+                    .size_full()
+                    .flex()
+                    .when(!right, |d| d.flex_col())
+                    .child(
+                        part(div().flex_none().when(right, |d| d.h_full().w(relative(s.ratio))).when(!right, |d| d.w_full().h(relative(s.ratio))))
+                            .child(self.render_node(&s.first, first, cx)),
+                    )
+                    .child(divider)
+                    .child(part(div().flex_1()).child(self.render_node(&s.second, second, cx)))
+                    .into_any_element()
+            }
+        }
+    }
+
+    /// At the tab bar's end, with a terminal shown: split it right or down, and while split, show the
+    /// pane typed in alone or all of them again.
+    fn split_buttons(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        if self.active.is_none() {
+            return vec![];
+        }
+        let mut v = vec![
+            ui::icon_button("tab-split-right", "icons/columns-2.svg", bindings::tip("Split right", "splitRight", cx))
+                .on_click(cx.listener(|this, _, window, cx| this.split(Axis::Right, None, window, cx)))
+                .into_any_element(),
+            ui::icon_button("tab-split-down", "icons/rows-2.svg", bindings::tip("Split down", "splitDown", cx))
+                .on_click(cx.listener(|this, _, window, cx| this.split(Axis::Down, None, window, cx)))
+                .into_any_element(),
+        ];
+        if self.shown_split(cx).is_some() {
+            let (icon, tip) = if self.pane.maximized { ("icons/minimize-2.svg", "Show all panes") } else { ("icons/maximize-2.svg", "Maximize pane") };
+            v.push(
+                ui::icon_button("tab-maximize", icon, bindings::tip(tip, "maximizePane", cx))
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_maximize(cx)))
+                    .into_any_element(),
+            );
+        }
+        v
     }
 
     /// What the screen says when no terminal is on it.
@@ -3933,6 +4214,7 @@ impl WorkspaceView {
         let t = self.terminals[ix].read(cx);
         let id = t.state.id.clone();
         let active = self.active == Some(ix);
+        let beside = self.beside_active(&id, cx);
         let name: AnyElement = match &self.rename {
             Some(Rename::Terminal(rid, input)) if *rid == t.state.id => div().w(px(140.)).child(Input::new(input).xsmall()).into_any_element(),
             _ => div()
@@ -3982,6 +4264,8 @@ impl WorkspaceView {
             .rounded(px(7.))
             .when_some(bg_idle.filter(|_| !active), |d, bg| d.bg(bg))
             .when(active, |d| d.bg(bg_active).child(div().absolute().left(px(10.)).right(px(10.)).bottom_0().h(px(2.)).rounded(px(1.)).bg(c(theme::AMBER))))
+            // On screen in a pane beside the one typed in: the same mark, in the line's colour.
+            .when(beside, |d| d.child(div().absolute().left(px(10.)).right(px(10.)).bottom_0().h(px(2.)).rounded(px(1.)).bg(c(theme::LINE_STRONG))))
             .when(!active, |d| d.hover(move |s| s.bg(bg_hover)))
             .tooltip(ui::tooltip(tip))
             .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
@@ -4083,7 +4367,7 @@ impl WorkspaceView {
     }
 
     fn drag_move(&mut self, e: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(drag) = self.drag else { return };
+        let Some(drag) = self.drag.clone() else { return };
         if e.pressed_button != Some(MouseButton::Left) {
             self.drag = None;
             self.save(cx);
@@ -4096,6 +4380,12 @@ impl WorkspaceView {
             Drag::Panel { x0, w0 } => l.panel_width = (w0 + x - x0).clamp(180., 640.),
             Drag::Editor { x0, f0, total } => l.editor_fraction = (f0 - (x - x0) / total).clamp(0.15, 0.85),
             Drag::EditorHeight { y0, f0, total, down } => l.editor_height = (f0 + down * (f32::from(e.position.y) - y0) / total).clamp(0.15, 0.85),
+            Drag::Pane { tree, path, axis, start, r0, total } => {
+                let at = f32::from(if axis == Axis::Right { e.position.x } else { e.position.y });
+                if let Some(tree) = self.pane.splits.get_mut(tree) {
+                    tree.set_ratio(&path, r0 + (at - start) / total);
+                }
+            }
         }
         cx.notify();
     }
@@ -4112,9 +4402,10 @@ impl Render for WorkspaceView {
         }
         let layout = self.ws.layout.clone();
         let panel = self.pane.panel;
-        let terminal: AnyElement = match self.active.and_then(|i| self.terminals.get(i)) {
-            Some(t) => t.clone().into_any_element(),
-            None => self.render_empty(cx),
+        let terminal: AnyElement = match (self.active.and_then(|i| self.terminals.get(i)), self.shown_split(cx)) {
+            (Some(_), Some(t)) if !self.pane.maximized => self.render_splits(self.pane.splits[t].clone(), cx),
+            (Some(t), _) => t.clone().into_any_element(),
+            (None, _) => self.render_empty(cx),
         };
         let terminal = div().size_full().flex().flex_col().child(self.render_tab_bar(cx)).child(div().flex_1().min_h_0().child(terminal)).into_any_element();
         let editor = self.pane.editor.clone();
@@ -4176,6 +4467,14 @@ impl Render for WorkspaceView {
             .on_action(cx.listener(|this, _: &ToggleGit, window, cx| this.toggle_panel(Panel::Git, window, cx)))
             .on_action(cx.listener(|this, _: &ToggleRemote, window, cx| this.toggle_remote(window, cx)))
             .on_action(cx.listener(|this, _: &NextTerminal, window, cx| this.cycle(1, window, cx)))
+            .on_action(cx.listener(|this, _: &SplitRight, window, cx| this.split(Axis::Right, None, window, cx)))
+            .on_action(cx.listener(|this, _: &SplitDown, window, cx| this.split(Axis::Down, None, window, cx)))
+            .on_action(cx.listener(|this, _: &ToggleMaximizePane, _, cx| this.toggle_maximize(cx)))
+            .on_action(cx.listener(|this, a: &FocusPane, window, cx| {
+                if let Some(dir) = Dir::from_key(&a.dir) {
+                    this.focus_pane(dir, window, cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &PrevTerminal, window, cx| this.cycle(-1, window, cx)))
             .on_action(cx.listener(|this, _: &NextProject, window, cx| this.cycle_project(1, window, cx)))
             .on_action(cx.listener(|this, _: &PrevProject, window, cx| this.cycle_project(-1, window, cx)))
@@ -4351,6 +4650,11 @@ fn terminal_menu(ws: WeakEntity<WorkspaceView>, id: String, menu: PopupMenu, win
     menu = menu.item(PopupMenuItem::new("Copy path").on_click(on_ws(&ws, move |v, _, cx| v.copy_path(&i, cx))));
     let i = id.clone();
     menu = menu.item(PopupMenuItem::new("Show in Finder").on_click(on_ws(&ws, move |v, _, cx| v.reveal_terminal(&i, cx)))).separator();
+    // On the tab shown: a new terminal beside it. On another: that terminal beside the one shown.
+    let i = id.clone();
+    menu = menu.item(PopupMenuItem::new("Split right").on_click(on_ws(&ws, move |v, w, cx| v.split(Axis::Right, Some(i.clone()), w, cx))));
+    let i = id.clone();
+    menu = menu.item(PopupMenuItem::new("Split down").on_click(on_ws(&ws, move |v, w, cx| v.split(Axis::Down, Some(i.clone()), w, cx)))).separator();
 
     let (w, i) = (ws.clone(), id.clone());
     let pick: PickColor = Rc::new(move |color, _, cx| {
