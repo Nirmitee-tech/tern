@@ -8,6 +8,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { cleanUp } from './fixtures/cleanup.mjs';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const bin = process.argv[2] ?? path.join(root, 'target/debug/tern');
@@ -88,7 +89,7 @@ try {
   const walk = (n) => (n == null ? [] : n.pane ? [n.pane] : [...walk(n.split.first), ...walk(n.split.second)]);
   const leaves = (s) => walk(s.splits.tree);
   const splitsOf = (s) => JSON.stringify(s.splits.all.map(walk));
-  const beside = (s) => s.terminals.filter((t) => t.beside).map((t) => t.id);
+  const beside = (s) => s.splits.onScreen.filter((id) => id !== active(s)?.id);
   const pick = (s, id) => action(`select_terminal:${s.terminals.findIndex((t) => t.id === id)}`);
   const prompt = (t) => /[%$] *$/m.test(t?.screen ?? '');
   // The rows and columns the shell in the active terminal sees.
@@ -205,11 +206,10 @@ try {
   s = await waitFor((s) => s.terminals.length === 3);
   check(JSON.stringify(leaves(s)) === JSON.stringify(['t1', t2, t3]) && active(s)?.id === 't1', `closing a pane's terminal gives its space to its neighbour (${JSON.stringify(leaves(s))}, ${active(s)?.id})`);
 
-  // The layout is saved with the project and comes back with its terminals.
+  // The layout is saved and comes back with its terminals.
   await sleep(1200);
   const saved = JSON.parse(fs.readFileSync(path.join(userData, 'state.json'), 'utf8')).workspaces[0];
-  const savedSplits = Object.values(saved.projects ?? {}).find((p) => p.splits)?.splits;
-  check(savedSplits?.length === 1 && savedSplits[0].split?.axis === 'right', `the layout is saved with the project (${JSON.stringify(savedSplits)})`);
+  check(saved.splits?.length === 1 && saved.splits[0].split?.axis === 'right', `the layout is saved with the window (${JSON.stringify(saved.splits)})`);
   await send({ cmd: 'quit' });
   close();
   await new Promise((r) => child.once('exit', r));
@@ -261,7 +261,7 @@ try {
   console.log(e);
 } finally {
   child.kill();
-  fs.rmSync(work, { recursive: true, force: true });
+  await cleanUp(work);
 }
 console.log(failures.length ? `${failures.length} check(s) failed` : 'All checks passed');
 process.exit(failures.length ? 1 : 0);

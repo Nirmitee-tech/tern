@@ -7,6 +7,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::splits::{self, Node};
+
 /// Colours a terminal or group can be marked with (see theme::tab_color).
 pub const TAB_COLORS: [&str; 9] = ["red", "orange", "yellow", "green", "cyan", "blue", "violet", "pink", "gray"];
 
@@ -112,10 +114,6 @@ pub struct ProjectView {
     pub preview: Option<PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub panel: Option<Panel>,
-    /// Its terminals split into panes, by terminal id: each split shows when one of its terminals is
-    /// picked, and a terminal in none shows alone.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub splits: Vec<crate::splits::Node>,
 }
 
 impl ProjectView {
@@ -304,6 +302,10 @@ pub struct Workspace {
     /// Each project's open files and side panel, by `project_key`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub projects: BTreeMap<String, ProjectView>,
+    /// Its terminals split into panes, by terminal id: each split shows when one of its terminals is picked, and a
+    /// terminal in none shows alone.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub splits: Vec<Node>,
     #[serde(default, skip_serializing_if = "Focus::is_default")]
     pub focus: Focus,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -343,6 +345,7 @@ impl Workspace {
             active_file: None,
             layout: Layout::default(),
             projects: BTreeMap::new(),
+            splits: vec![],
             focus: Focus::default(),
             bounds: None,
             created_at: now,
@@ -449,6 +452,7 @@ impl Workspace {
             v.preview = v.preview.take().filter(|f| v.open_files.contains(f));
         }
         self.projects.retain(|_, v| !v.is_empty());
+        splits::repair(&mut self.splits, |id| self.terminals.iter().any(|t| t.id == id));
         let open = self.terminals.iter().map(|t| t.id.clone()).collect();
         self.focus.normalize(|project| self.groups.iter().any(|g| g.id == project), &open);
         let l = &mut self.layout;
@@ -467,13 +471,7 @@ impl Workspace {
     fn adopt_legacy_view(mut self) -> Self {
         if self.projects.is_empty() && (!self.open_files.is_empty() || self.layout.panel.is_some()) {
             let shown = self.terminals.iter().find(|t| self.active_terminal_id.as_ref() == Some(&t.id)).map(|t| project_key(&t.group)).unwrap_or_default();
-            let view = ProjectView {
-                open_files: self.open_files.clone(),
-                active_file: self.active_file.clone(),
-                preview: None,
-                splits: vec![],
-                panel: self.layout.panel,
-            };
+            let view = ProjectView { open_files: self.open_files.clone(), active_file: self.active_file.clone(), preview: None, panel: self.layout.panel };
             self.projects.insert(shown, view);
         }
         self
@@ -805,13 +803,7 @@ mod tests {
         assert_eq!(w.projects.len(), 1);
         assert_eq!(
             w.projects["g2"],
-            ProjectView {
-                open_files: vec![PathBuf::from("/q/b.ts")],
-                active_file: Some(PathBuf::from("/q/b.ts")),
-                preview: None,
-                splits: vec![],
-                panel: Some(Panel::Git)
-            }
+            ProjectView { open_files: vec![PathBuf::from("/q/b.ts")], active_file: Some(PathBuf::from("/q/b.ts")), preview: None, panel: Some(Panel::Git) }
         );
     }
 

@@ -54,7 +54,7 @@ pub enum NewTerminalIn {
 #[serde(rename_all = "lowercase")]
 pub enum EditorPosition {
     #[default]
-    Right,
+    Beside,
     Above,
     Below,
 }
@@ -62,19 +62,19 @@ pub enum EditorPosition {
 impl EditorPosition {
     pub fn key(self) -> &'static str {
         match self {
-            EditorPosition::Right => "right",
+            EditorPosition::Beside => "beside",
             EditorPosition::Above => "above",
             EditorPosition::Below => "below",
         }
     }
 
     pub fn from_key(key: &str) -> Option<EditorPosition> {
-        [EditorPosition::Right, EditorPosition::Above, EditorPosition::Below].into_iter().find(|p| p.key() == key)
+        [EditorPosition::Beside, EditorPosition::Above, EditorPosition::Below].into_iter().find(|p| p.key() == key)
     }
 
     /// The editor and the terminal are stacked, one above the other.
     pub fn stacked(self) -> bool {
-        self != EditorPosition::Right
+        self != EditorPosition::Beside
     }
 }
 
@@ -126,6 +126,7 @@ impl Default for TerminalList {
 pub struct TextEditor {
     /// An outline of the whole file beside its text (src/minimap.rs).
     pub minimap: bool,
+    pub position: EditorPosition,
 }
 
 /// Colours to use instead of the theme's, by token name (theme::NAMES): `"accent": "#e9a84c"`.
@@ -146,7 +147,6 @@ pub struct SettingsFile {
     pub font_size: f32,
     pub terminal_list: TerminalList,
     pub editor: TextEditor,
-    pub editor_position: EditorPosition,
     pub colors: ColorOverrides,
     /// Keys and mouse buttons of commands changed from their defaults (src/bindings.rs).
     pub bindings: crate::bindings::Chosen,
@@ -166,7 +166,6 @@ impl Default for SettingsFile {
             font_size: DEFAULT_FONT_SIZE,
             terminal_list: TerminalList::default(),
             editor: TextEditor::default(),
-            editor_position: EditorPosition::default(),
             colors: ColorOverrides::default(),
             bindings: Default::default(),
             open_links_in: LinkBrowser::default(),
@@ -447,18 +446,18 @@ mod tests {
         assert!(!parse("{}").unwrap().0.editor.minimap);
         let (f, problems) = parse(r#"{"editor": {"minimap": true}}"#).unwrap();
         assert!(f.editor.minimap && problems.is_empty(), "{problems:?}");
-        assert!(serde_json::to_string(&f).unwrap().contains(r#""editor":{"minimap":true}"#));
+        assert!(serde_json::to_string(&f).unwrap().contains(r#""editor":{"minimap":true,"position":"beside"}"#));
     }
 
     #[test]
     fn the_editor_beside_above_or_below() {
-        assert_eq!(parse("{}").unwrap().0.editor_position, EditorPosition::Right);
-        for p in [EditorPosition::Right, EditorPosition::Above, EditorPosition::Below] {
-            let (f, problems) = parse(&format!(r#"{{"editorPosition": "{}"}}"#, p.key())).unwrap();
-            assert_eq!((f.editor_position, problems.len()), (p, 0));
+        assert_eq!(parse("{}").unwrap().0.editor.position, EditorPosition::Beside);
+        for p in [EditorPosition::Beside, EditorPosition::Above, EditorPosition::Below] {
+            let (f, problems) = parse(&format!(r#"{{"editor": {{"position": "{}"}}}}"#, p.key())).unwrap();
+            assert_eq!((f.editor.position, problems.len()), (p, 0));
             assert_eq!(EditorPosition::from_key(p.key()), Some(p));
         }
-        assert!(EditorPosition::Below.stacked() && !EditorPosition::Right.stacked());
+        assert!(EditorPosition::Below.stacked() && !EditorPosition::Beside.stacked());
         assert_eq!(EditorPosition::from_key("left"), None);
     }
 

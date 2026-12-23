@@ -303,9 +303,9 @@ pub fn set_menus(cx: &mut App) {
         |name: &str, value: &str, at: ProjectList| MenuItem::action(name.to_string(), SetProjectList { at: value.into() }).checked(list.projects == at);
     let places = vec![place_item("On the left", "left", ProjectList::Left), place_item("On top", "top", ProjectList::Top)];
     let editor_item =
-        |name: &str, at: EditorPosition| MenuItem::action(name.to_string(), SetEditorPosition { at: at.key().into() }).checked(file.editor_position == at);
+        |name: &str, at: EditorPosition| MenuItem::action(name.to_string(), SetEditorPosition { at: at.key().into() }).checked(file.editor.position == at);
     let editor_places = vec![
-        editor_item("Beside the terminal", EditorPosition::Right),
+        editor_item("Beside the terminal", EditorPosition::Beside),
         editor_item("Above the terminal", EditorPosition::Above),
         editor_item("Below the terminal", EditorPosition::Below),
     ];
@@ -471,7 +471,7 @@ pub fn set_project_list(at: &str, cx: &mut App) {
 /// Where the editor goes. An unknown place changes nothing.
 pub fn set_editor_position(at: &str, cx: &mut App) {
     if let Some(at) = EditorPosition::from_key(at) {
-        settings::update(cx, |f| f.editor_position = at);
+        settings::update(cx, |f| f.editor.position = at);
     }
 }
 

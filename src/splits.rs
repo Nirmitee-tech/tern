@@ -1,6 +1,7 @@
-//! A project's terminals split into panes: a tree whose leaves each show one terminal (by id) and
-//! whose inner nodes put two parts side by side or one above the other. Splitting a part again
-//! nests, so any mix of rows and columns can be made, a 2×2 grid among them.
+//! Terminals split into panes: a tree whose leaves each show one terminal (by id) and whose inner nodes put two parts
+//! side by side or one above the other. Splitting a pane again nests, so any mix of rows and columns can be made, a
+//! 2×2 grid among them. A window keeps a list of these trees; a terminal has a pane in one of them at most, and one
+//! in none shows alone.
 
 use serde::{Deserialize, Serialize};
 
@@ -33,7 +34,7 @@ impl Dir {
     }
 }
 
-/// In settings: `{"pane": "t1"}`, or `{"split": {"axis": "right", "ratio": 0.5, "first": …, "second": …}}`.
+/// In state.json: `{"pane": "t1"}`, or `{"split": {"axis": "right", "ratio": 0.5, "first": …, "second": …}}`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Node {
@@ -62,7 +63,8 @@ pub struct Rect {
 impl Rect {
     pub const WHOLE: Rect = Rect { x: 0., y: 0., w: 1., h: 1. };
 
-    fn parts(self, axis: Axis, ratio: f32) -> (Rect, Rect) {
+    /// The places of a split's two parts in it.
+    pub fn parts(self, axis: Axis, ratio: f32) -> (Rect, Rect) {
         match axis {
             Axis::Right => {
                 let w = self.w * ratio;
@@ -77,17 +79,14 @@ impl Rect {
 }
 
 /// How far a divider can be dragged: each part keeps at least this share of the split.
-pub const MIN_RATIO: f32 = 0.1;
+const MIN_RATIO: f32 = 0.1;
 
-pub fn clamp_ratio(r: f32) -> f32 {
+fn clamp_ratio(r: f32) -> f32 {
     if r.is_finite() { r.clamp(MIN_RATIO, 1. - MIN_RATIO) } else { 0.5 }
 }
 
-/// Which part of a split to go into, from the root: false for the first, true for the second.
-pub type Path = Vec<bool>;
-
 impl Node {
-    /// The terminals shown, in reading order (left to right, top to bottom within each split).
+    /// The terminals that have a pane, in reading order (left to right, top to bottom within each split).
     pub fn leaves(&self) -> Vec<&str> {
         match self {
             Node::Pane(id) => vec![id.as_str()],
@@ -100,108 +99,75 @@ impl Node {
     }
 
     pub fn contains(&self, id: &str) -> bool {
-        self.leaves().contains(&id)
+        match self {
+            Node::Pane(p) => p == id,
+            Node::Split(s) => s.first.contains(id) || s.second.contains(id),
+        }
     }
 
     pub fn is_split(&self) -> bool {
         matches!(self, Node::Split(_))
     }
 
-    /// Split the pane showing `at`: `new` goes to its right or below it, each with half the space.
-    /// A terminal shows in one pane only, so `new` leaves the pane it was in first. False when no
-    /// pane shows `at`, or `new` is `at`.
-    pub fn split(&mut self, at: &str, axis: Axis, new: &str) -> bool {
-        if at == new || !self.contains(at) {
-            return false;
+    /// The tree with only the panes `keep` accepts, asked in reading order: where one part of a split has none left,
+    /// the other takes its place. None when no pane is left.
+    pub fn only(&self, keep: &mut dyn FnMut(&str) -> bool) -> Option<Node> {
+        match self {
+            Node::Pane(id) => keep(id).then(|| self.clone()),
+            Node::Split(s) => match (s.first.only(keep), s.second.only(keep)) {
+                (Some(first), Some(second)) => Some(Node::Split(Box::new(Split { axis: s.axis, ratio: s.ratio, first, second }))),
+                (first, second) => first.or(second),
+            },
         }
-        if self.contains(new) {
-            let Some(rest) = self.clone().without(new).0 else { return false };
-            *self = rest;
-        }
-        self.split_leaf(at, axis, new)
     }
 
-    fn split_leaf(&mut self, at: &str, axis: Axis, new: &str) -> bool {
+    /// The pane to move to when `id`'s closes: the nearest of those that take its space.
+    pub fn heir(&self, id: &str) -> Option<&str> {
+        let Node::Split(s) = self else { return None };
+        match (&s.first, &s.second) {
+            (Node::Pane(p), rest) if p == id => rest.leaves().first().copied(),
+            (rest, Node::Pane(p)) if p == id => rest.leaves().last().copied(),
+            (first, second) => first.heir(id).or_else(|| second.heir(id)),
+        }
+    }
+
+    /// Split `at`'s pane: `new` goes to its right or below it, each with half the space.
+    fn split(&mut self, at: &str, axis: Axis, new: &str) {
         match self {
             Node::Pane(id) if id == at => {
-                let first = Node::Pane(id.clone());
-                *self = Node::Split(Box::new(Split { axis, ratio: 0.5, first, second: Node::Pane(new.to_string()) }));
-                true
+                let (first, second) = (Node::Pane(id.clone()), Node::Pane(new.to_string()));
+                *self = Node::Split(Box::new(Split { axis, ratio: 0.5, first, second }));
             }
-            Node::Pane(_) => false,
-            Node::Split(s) => s.first.split_leaf(at, axis, new) || s.second.split_leaf(at, axis, new),
-        }
-    }
-
-    /// The tree without the pane showing `id`: the other part of its split takes the split's
-    /// place. Also the terminal that took its space (the nearest in that other part), to move to.
-    /// None for the tree when `id` was its only pane.
-    pub fn without(self, id: &str) -> (Option<Node>, Option<String>) {
-        match self {
-            Node::Pane(p) if p == id => (None, None),
-            Node::Pane(_) => (Some(self), None),
+            Node::Pane(_) => {}
             Node::Split(s) => {
-                let Split { axis, ratio, first, second } = *s;
-                if first.contains(id) {
-                    match first.without(id) {
-                        (None, _) => {
-                            let next = second.leaves().first().map(|s| s.to_string());
-                            (Some(second), next)
-                        }
-                        (Some(first), next) => (Some(Node::Split(Box::new(Split { axis, ratio, first, second }))), next),
-                    }
-                } else if second.contains(id) {
-                    match second.without(id) {
-                        (None, _) => {
-                            let next = first.leaves().last().map(|s| s.to_string());
-                            (Some(first), next)
-                        }
-                        (Some(second), next) => (Some(Node::Split(Box::new(Split { axis, ratio, first, second }))), next),
-                    }
-                } else {
-                    (Some(Node::Split(Box::new(Split { axis, ratio, first, second }))), None)
-                }
+                s.first.split(at, axis, new);
+                s.second.split(at, axis, new);
             }
         }
     }
 
-    /// The tree with only the panes whose terminal `keep` accepts, and each terminal shown once.
-    /// None when none is left.
-    pub fn retain(self, keep: &dyn Fn(&str) -> bool) -> Option<Node> {
-        let mut seen = std::collections::HashSet::new();
-        let drop: Vec<String> = self.leaves().into_iter().filter(|id| !keep(id) || !seen.insert(id.to_string())).map(String::from).collect();
-        let mut tree = Some(self);
-        for id in drop {
-            tree = tree.and_then(|t| t.without_one(&id));
+    /// Set the ratio of the split whose divider is between the panes of `a` (in its first part) and `b` (in its
+    /// second). Naming a divider by two panes finds it in the whole tree too when only some of the panes are shown,
+    /// and finds nothing once either has closed.
+    pub fn set_ratio(&mut self, a: &str, b: &str, ratio: f32) {
+        let Node::Split(s) = self else { return };
+        match (s.first.contains(a), s.second.contains(b)) {
+            (true, true) => s.ratio = clamp_ratio(ratio),
+            (true, false) => s.first.set_ratio(a, b, ratio),
+            (false, _) => s.second.set_ratio(a, b, ratio),
         }
-        tree
     }
 
-    /// Like `without`, but takes out only the last pane showing `id` (a tree read from a file may
-    /// show one twice).
-    fn without_one(self, id: &str) -> Option<Node> {
-        match self {
-            Node::Pane(p) if p == id => None,
-            Node::Pane(_) => Some(self),
-            Node::Split(s) => {
-                let Split { axis, ratio, first, second } = *s;
-                if second.contains(id) {
-                    match second.without_one(id) {
-                        None => Some(first),
-                        Some(second) => Some(Node::Split(Box::new(Split { axis, ratio, first, second }))),
-                    }
-                } else {
-                    match first.without_one(id) {
-                        None => Some(second),
-                        Some(first) => Some(Node::Split(Box::new(Split { axis, ratio, first, second }))),
-                    }
-                }
-            }
+    fn repair_ratios(&mut self) {
+        if let Node::Split(s) = self {
+            s.ratio = clamp_ratio(s.ratio);
+            s.first.repair_ratios();
+            s.second.repair_ratios();
         }
     }
 
     /// Each pane's terminal and place in the whole.
-    pub fn rects(&self, area: Rect) -> Vec<(&str, Rect)> {
+    fn rects(&self, area: Rect) -> Vec<(&str, Rect)> {
         match self {
             Node::Pane(id) => vec![(id.as_str(), area)],
             Node::Split(s) => {
@@ -213,59 +179,74 @@ impl Node {
         }
     }
 
-    /// The split at `path` and its place in the whole.
-    pub fn split_at(&self, path: &[bool], area: Rect) -> Option<(&Split, Rect)> {
-        let Node::Split(s) = self else { return None };
-        match path.split_first() {
-            None => Some((s, area)),
-            Some((&second, rest)) => {
-                let (a, b) = area.parts(s.axis, s.ratio);
-                if second { s.second.split_at(rest, b) } else { s.first.split_at(rest, a) }
-            }
-        }
-    }
-
-    pub fn set_ratio(&mut self, path: &[bool], ratio: f32) {
-        let Node::Split(s) = self else { return };
-        match path.split_first() {
-            None => s.ratio = clamp_ratio(ratio),
-            Some((&second, rest)) => (if second { &mut s.second } else { &mut s.first }).set_ratio(rest, ratio),
-        }
-    }
-
-    /// Ratios read from a file kept within what a drag allows.
-    pub fn repaired(mut self) -> Node {
-        if let Node::Split(s) = &mut self {
-            s.ratio = clamp_ratio(s.ratio);
-            s.first = s.first.clone().repaired();
-            s.second = s.second.clone().repaired();
-        }
-        self
-    }
-
-    /// The pane next to `from`'s in `dir`: of those whose edge touches its edge on that side and
-    /// that overlap it along that edge, the one that overlaps it most, else the nearest.
-    pub fn neighbour(&self, from: &str, dir: Dir) -> Option<String> {
+    /// The pane next to `from`'s in `dir`: of those that touch its edge on that side, the one that shares most of that
+    /// edge; between equals, the first in reading order.
+    pub fn neighbour(&self, from: &str, dir: Dir) -> Option<&str> {
         const EPS: f32 = 1e-4;
         let rects = self.rects(Rect::WHOLE);
         let (_, a) = *rects.iter().find(|(id, _)| *id == from)?;
-        let overlap = |lo1: f32, hi1: f32, lo2: f32, hi2: f32| (hi1.min(hi2) - lo1.max(lo2)).max(0.);
-        rects
-            .iter()
-            .filter(|(id, _)| *id != from)
-            .filter_map(|(id, b)| {
-                let (touches, along) = match dir {
-                    Dir::Right => ((b.x - (a.x + a.w)).abs() < EPS, overlap(a.y, a.y + a.h, b.y, b.y + b.h)),
-                    Dir::Left => (((b.x + b.w) - a.x).abs() < EPS, overlap(a.y, a.y + a.h, b.y, b.y + b.h)),
-                    Dir::Down => ((b.y - (a.y + a.h)).abs() < EPS, overlap(a.x, a.x + a.w, b.x, b.x + b.w)),
-                    Dir::Up => (((b.y + b.h) - a.y).abs() < EPS, overlap(a.x, a.x + a.w, b.x, b.x + b.w)),
-                };
-                (touches && along > EPS).then_some((*id, along, b))
-            })
-            // Most overlap; between equals the one nearest the top left, as reading goes.
-            .max_by(|(_, o1, b1), (_, o2, b2)| o1.total_cmp(o2).then((b2.y, b2.x).partial_cmp(&(b1.y, b1.x)).unwrap_or(std::cmp::Ordering::Equal)))
-            .map(|(id, ..)| id.to_string())
+        let overlap = |lo1: f32, len1: f32, lo2: f32, len2: f32| (lo1 + len1).min(lo2 + len2) - lo1.max(lo2);
+        let mut best: Option<(&str, f32)> = None;
+        for (id, b) in rects {
+            let (gap, shared) = match dir {
+                Dir::Right => (b.x - (a.x + a.w), overlap(a.y, a.h, b.y, b.h)),
+                Dir::Left => (a.x - (b.x + b.w), overlap(a.y, a.h, b.y, b.h)),
+                Dir::Down => (b.y - (a.y + a.h), overlap(a.x, a.w, b.x, b.w)),
+                Dir::Up => (a.y - (b.y + b.h), overlap(a.x, a.w, b.x, b.w)),
+            };
+            if gap.abs() < EPS && shared > EPS && best.is_none_or(|(_, most)| shared > most + EPS) {
+                best = Some((id, shared));
+            }
+        }
+        best.map(|(id, _)| id)
     }
+}
+
+/// Put `new` in a pane to the right of `at`'s or below it. A terminal has one pane, so `new` leaves the one it had; if
+/// `at` shows alone, this starts a split of its own.
+pub fn put_beside(splits: &mut Vec<Node>, at: &str, axis: Axis, new: &str) {
+    if at == new {
+        return;
+    }
+    let mut rest: Vec<Node> = splits.iter().filter_map(|t| t.only(&mut |id| id != new)).collect();
+    match rest.iter_mut().find(|t| t.contains(at)) {
+        Some(tree) => tree.split(at, axis, new),
+        None => {
+            let mut tree = Node::Pane(at.to_string());
+            tree.split(at, axis, new);
+            rest.push(tree);
+        }
+    }
+    rest.retain(Node::is_split);
+    *splits = rest;
+}
+
+/// Close a terminal's pane. A split left with one pane is no split.
+pub fn close(splits: &mut Vec<Node>, id: &str) {
+    *splits = splits.iter().filter_map(|t| t.only(&mut |p| p != id)).filter(Node::is_split).collect();
+}
+
+/// Keep together only the terminals that share an owner (`owner` says whose each is, None for one that is gone):
+/// a split whose terminals went different ways comes apart, and one whose terminals moved together stays.
+pub fn part<O: PartialEq>(splits: &mut Vec<Node>, owner: impl Fn(&str) -> Option<O>) {
+    let mut parted = vec![];
+    for tree in splits.iter() {
+        let mut owners: Vec<O> = vec![];
+        for o in tree.leaves().into_iter().filter_map(&owner) {
+            if !owners.contains(&o) {
+                owners.push(o);
+            }
+        }
+        parted.extend(owners.iter().filter_map(|o| tree.only(&mut |id| owner(id).as_ref() == Some(o))).filter(Node::is_split));
+    }
+    *splits = parted;
+}
+
+/// Repair splits read from a file: only terminals there are, each in one pane, and dividers where a drag can put them.
+pub fn repair(splits: &mut Vec<Node>, exists: impl Fn(&str) -> bool) {
+    let mut seen = std::collections::HashSet::new();
+    *splits = splits.iter().filter_map(|t| t.only(&mut |id| exists(id) && seen.insert(id.to_string()))).filter(Node::is_split).collect();
+    splits.iter_mut().for_each(Node::repair_ratios);
 }
 
 #[cfg(test)]
@@ -276,97 +257,136 @@ mod tests {
         Node::Pane(id.into())
     }
 
-    /// a | b, then each split down: a 2×2 grid of a c / b d.
-    fn grid() -> Node {
-        let mut t = pane("a");
-        assert!(t.split("a", Axis::Right, "b"));
-        assert!(t.split("a", Axis::Down, "c"));
-        assert!(t.split("b", Axis::Down, "d"));
-        t
+    /// a | b, then each split down: a 2×2 grid of a b over c d.
+    fn grid() -> Vec<Node> {
+        let mut splits = vec![];
+        put_beside(&mut splits, "a", Axis::Right, "b");
+        put_beside(&mut splits, "a", Axis::Down, "c");
+        put_beside(&mut splits, "b", Axis::Down, "d");
+        splits
+    }
+
+    fn leaves(splits: &[Node]) -> Vec<Vec<&str>> {
+        splits.iter().map(Node::leaves).collect()
     }
 
     #[test]
     fn splitting_nests_into_any_layout() {
-        let t = grid();
-        assert_eq!(t.leaves(), ["a", "c", "b", "d"]);
-        let r: Vec<_> = t.rects(Rect::WHOLE).into_iter().map(|(id, r)| (id, r.x, r.y, r.w, r.h)).collect();
+        let splits = grid();
+        assert_eq!(leaves(&splits), [["a", "c", "b", "d"]]);
+        let r: Vec<_> = splits[0].rects(Rect::WHOLE).into_iter().map(|(id, r)| (id, r.x, r.y, r.w, r.h)).collect();
         assert_eq!(r, [("a", 0., 0., 0.5, 0.5), ("c", 0., 0.5, 0.5, 0.5), ("b", 0.5, 0., 0.5, 0.5), ("d", 0.5, 0.5, 0.5, 0.5)]);
-        let mut t = pane("a");
-        assert!(!t.split("x", Axis::Right, "b"), "no pane shows x");
-        assert!(!t.split("a", Axis::Right, "a"), "a terminal can't sit beside itself");
-        assert_eq!(t, pane("a"));
+        let mut same = grid();
+        put_beside(&mut same, "a", Axis::Right, "a");
+        assert_eq!(same, splits, "a terminal can't sit beside itself");
     }
 
     #[test]
-    fn a_terminal_shows_in_one_pane_only() {
-        let mut t = grid();
-        // d moves from the bottom right to beside a.
-        assert!(t.split("a", Axis::Right, "d"));
-        assert_eq!(t.leaves(), ["a", "d", "c", "b"]);
+    fn a_terminal_has_one_pane() {
+        // From the bottom right to beside a, in the same split.
+        let mut splits = grid();
+        put_beside(&mut splits, "a", Axis::Right, "d");
+        assert_eq!(leaves(&splits), [["a", "d", "c", "b"]]);
+        // Beside a terminal shown alone, which starts a second split; taking one of a pair's leaves no split of it.
+        put_beside(&mut splits, "e", Axis::Down, "d");
+        assert_eq!(leaves(&splits), [vec!["a", "c", "b"], vec!["e", "d"]]);
+        put_beside(&mut splits, "b", Axis::Down, "d");
+        assert_eq!(leaves(&splits), [["a", "c", "b", "d"]]);
+        // The other of a pair, put on its other side.
+        let mut pair = vec![];
+        put_beside(&mut pair, "a", Axis::Right, "b");
+        put_beside(&mut pair, "b", Axis::Down, "a");
+        assert_eq!(leaves(&pair), [["b", "a"]]);
     }
 
     #[test]
     fn closing_a_pane_gives_its_space_to_its_neighbour() {
-        let (t, next) = grid().without("c");
-        let t = t.unwrap();
-        assert_eq!(next.as_deref(), Some("a"));
-        assert_eq!(t.rects(Rect::WHOLE)[0], ("a", Rect { x: 0., y: 0., w: 0.5, h: 1. }));
-        let (t, next) = t.without("a");
-        assert_eq!(next.as_deref(), Some("b"));
-        let (t, next) = t.unwrap().without("b");
-        assert_eq!((t, next.as_deref()), (Some(pane("d")), Some("d")));
-        assert_eq!(pane("d").without("d"), (None, None));
-        assert_eq!(pane("d").without("x"), (Some(pane("d")), None));
+        let mut splits = grid();
+        assert_eq!(splits[0].heir("c"), Some("a"));
+        close(&mut splits, "c");
+        assert_eq!(splits[0].rects(Rect::WHOLE)[0], ("a", Rect { x: 0., y: 0., w: 0.5, h: 1. }));
+        // a's space goes to the two stacked beside it, of which the top one is next.
+        assert_eq!(splits[0].heir("a"), Some("b"));
+        close(&mut splits, "a");
+        assert_eq!(leaves(&splits), [["b", "d"]]);
+        assert_eq!(splits[0].heir("x"), None);
+        close(&mut splits, "d");
+        assert!(splits.is_empty(), "one pane is no split");
     }
 
     #[test]
-    fn closed_terminals_and_repeats_are_dropped() {
-        let t = grid().retain(&|id| id != "b" && id != "d").unwrap();
-        assert_eq!(t.leaves(), ["a", "c"]);
-        assert_eq!(grid().retain(&|_| false), None);
-        let twice = Node::Split(Box::new(Split { axis: Axis::Right, ratio: 0.5, first: pane("a"), second: pane("a") }));
-        assert_eq!(twice.retain(&|_| true), Some(pane("a")));
+    fn terminals_moved_together_stay_split() {
+        // All four moved, as when their project becomes part of a workspace.
+        let mut splits = grid();
+        part(&mut splits, |_| Some("there"));
+        assert_eq!(splits, grid());
+        // Two of them went to another project: two splits, each with its own.
+        part(&mut splits, |id| Some(if id == "a" || id == "d" { "here" } else { "there" }));
+        assert_eq!(leaves(&splits), [["a", "d"], ["c", "b"]]);
+        // One left alone, and one that is gone.
+        part(&mut splits, |id| (id != "d").then_some("here"));
+        assert_eq!(leaves(&splits), [["c", "b"]]);
     }
 
     #[test]
     fn moving_to_the_pane_next_door() {
-        let t = grid();
-        assert_eq!(t.neighbour("a", Dir::Right).as_deref(), Some("b"));
-        assert_eq!(t.neighbour("a", Dir::Down).as_deref(), Some("c"));
-        assert_eq!(t.neighbour("d", Dir::Up).as_deref(), Some("b"));
-        assert_eq!(t.neighbour("d", Dir::Left).as_deref(), Some("c"));
-        assert_eq!(t.neighbour("a", Dir::Left), None);
-        assert_eq!(t.neighbour("a", Dir::Up), None);
-        // One pane on the left beside two stacked: from either of the stacked, left is the tall one;
-        // from the tall one, right is the top one.
-        let mut t = pane("a");
-        t.split("a", Axis::Right, "b");
-        t.split("b", Axis::Down, "c");
-        assert_eq!(t.neighbour("c", Dir::Left).as_deref(), Some("a"));
-        assert_eq!(t.neighbour("a", Dir::Right).as_deref(), Some("b"));
+        let splits = grid();
+        let next = |from: &str, dir| splits[0].neighbour(from, dir);
+        assert_eq!((next("a", Dir::Right), next("a", Dir::Down)), (Some("b"), Some("c")));
+        assert_eq!((next("d", Dir::Up), next("d", Dir::Left)), (Some("b"), Some("c")));
+        assert_eq!((next("a", Dir::Left), next("a", Dir::Up)), (None, None));
+        // One on the left beside two stacked: from either of those left is the tall one, and from it right is the top
+        // one, or the taller once their divider has moved.
+        let mut splits = vec![];
+        put_beside(&mut splits, "a", Axis::Right, "b");
+        put_beside(&mut splits, "b", Axis::Down, "c");
+        assert_eq!(splits[0].neighbour("c", Dir::Left), Some("a"));
+        assert_eq!(splits[0].neighbour("a", Dir::Right), Some("b"));
+        splits[0].set_ratio("b", "c", 0.3);
+        assert_eq!(splits[0].neighbour("a", Dir::Right), Some("c"));
     }
 
     #[test]
-    fn dividers_move_within_limits() {
-        let mut t = grid();
-        t.set_ratio(&[], 0.7);
-        t.set_ratio(&[true], 2.);
-        let (root, area) = t.split_at(&[], Rect::WHOLE).unwrap();
-        assert_eq!((root.ratio, area), (0.7, Rect::WHOLE));
-        let (right, area) = t.split_at(&[true], Rect::WHOLE).unwrap();
-        assert_eq!(right.ratio, 1. - MIN_RATIO);
-        assert!((area.x - 0.7).abs() < 1e-6 && (area.w - 0.3).abs() < 1e-6);
-        assert!(t.split_at(&[true, false], Rect::WHOLE).is_none(), "a pane is no split");
+    fn a_divider_is_named_by_the_panes_on_its_sides() {
+        let mut splits = grid();
+        let ratio = |t: &Node| match t {
+            Node::Split(s) => s.ratio,
+            Node::Pane(_) => 0.,
+        };
+        let parts = |t: &Node| match t {
+            Node::Split(s) => (ratio(&s.first), ratio(&s.second)),
+            Node::Pane(_) => (0., 0.),
+        };
+        splits[0].set_ratio("c", "d", 0.7);
+        assert_eq!((ratio(&splits[0]), parts(&splits[0])), (0.7, (0.5, 0.5)));
+        splits[0].set_ratio("b", "d", 2.);
+        assert_eq!((ratio(&splits[0]), parts(&splits[0])), (0.7, (0.5, 1. - MIN_RATIO)));
+        // With c not shown, a and d are on the sides of the same divider as before.
+        let shown = splits[0].only(&mut |id| id != "c").unwrap();
+        assert_eq!((shown.leaves(), ratio(&shown)), (vec!["a", "b", "d"], 0.7));
+        splits[0].set_ratio("a", "d", 0.4);
+        assert_eq!(ratio(&splits[0]), 0.4);
+        // One that closed while it was dragged.
+        splits[0].set_ratio("a", "x", 0.8);
+        assert_eq!((ratio(&splits[0]), parts(&splits[0])), (0.4, (0.5, 1. - MIN_RATIO)));
         assert_eq!(clamp_ratio(f32::NAN), 0.5);
     }
 
     #[test]
-    fn saved_as_json() {
-        let mut t = pane("a");
-        t.split("a", Axis::Down, "b");
-        let json = serde_json::to_string(&t).unwrap();
-        assert_eq!(json, r#"{"split":{"axis":"down","ratio":0.5,"first":{"pane":"a"},"second":{"pane":"b"}}}"#);
-        let back: Node = serde_json::from_str(&json.replace("0.5", "7")).unwrap();
-        assert_eq!(back.repaired().split_at(&[], Rect::WHOLE).unwrap().0.ratio, 1. - MIN_RATIO);
+    fn saved_as_json_and_repaired() {
+        let mut splits = vec![];
+        put_beside(&mut splits, "a", Axis::Down, "b");
+        let json = serde_json::to_string(&splits).unwrap();
+        assert_eq!(json, r#"[{"split":{"axis":"down","ratio":0.5,"first":{"pane":"a"},"second":{"pane":"b"}}}]"#);
+        let mut back: Vec<Node> = serde_json::from_str(&json.replace("0.5", "7")).unwrap();
+        repair(&mut back, |_| true);
+        splits[0].set_ratio("a", "b", 1.);
+        assert_eq!(back, splits);
+        // A terminal that is gone, and one in two splits.
+        let mut broken = [grid(), back].concat();
+        repair(&mut broken, |id| id != "d");
+        assert_eq!(leaves(&broken), [["a", "c", "b"]]);
+        repair(&mut broken, |id| id == "a");
+        assert_eq!((broken.is_empty(), pane("a").is_split()), (true, false));
     }
 }

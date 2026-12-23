@@ -397,25 +397,23 @@ Scope rule: few features. A new feature has to serve one of the four above.
     for failing. A file for another version isn't shown: the section then says there are no notes and links to the
     releases. Report an issue only opens GitHub's template chooser, in the default browser whatever `openLinksIn`
     says, since that is for links in terminals; the versions a report needs are there to copy, and nothing is sent.
-43. **The editor above or below the terminal** (2026-12-18, issue #70). Asked for: the editor only
-    went beside the terminal, and many people are used to it above or below, as most editors have it. **Show the
-    editor** (Settings → Projects, View → Show the editor, the palette, `editorPosition`) puts it beside the terminal
-    (`"right"`, as before), or across the window `"above"` or `"below"` it, with a divider to drag. Its height is
-    saved with the workspace's layout (`editorHeight`) apart from its width, so switching back and forth keeps both.
-    It is one setting for every window rather than per workspace: it is a habit, not a property of a project. #70
-    also described nested splits (several terminals or editors side by side, a 2×2 grid); those were not built here.
-44. **Split panes for terminals** (2026-12-18, issue #86, from #70). Asked for: seeing two of a project's
-    terminals at once, side by side or stacked, nested to any mix. Each project keeps its splits, each a tree
-    (`src/splits.rs`) whose leaves are terminal ids, saved with its files (`projects.<id>.splits`). The tab bar still
-    lists every terminal, and a picked tab shows where it is: in its split, or alone, the splits kept, as VS Code's
-    terminal groups do. A first version put a tab with no pane into the pane last typed in; in review that read as
-    a click doing nothing when terminals shared a name, and ⇧⌘] reshuffled the layout. The tabs of the panes on
-    screen are underlined, so the tab bar says what shows. Every pane's
-    terminal is visible, so all of them draw and their news counts as seen; the others stay hidden as before. A
-    pane's outline has its room in every pane, so moving between them resizes no terminal. Closing a terminal
-    closes its pane, and the rest of its split takes the space and the keyboard. Keys follow iTerm2 (⌘D, ⇧⌘D, ⌥⌘
-    and an arrow, ⇧⌘↩), only in a terminal, so ⌘D in the editor keeps whatever it does there. Two editor panes are
-    left out: the editor holds one text state per open file, so one file in two panes needs a shared document first.
+43. **Split panes, and the editor above or below the terminal** (2026-12-23, issues #70 and #86, from pull requests
+    #85 and #87). Asked for: seeing two of a project's terminals at once, side by side or stacked, nested to any mix,
+    and the editor above or below the terminal, where many people are used to it. A split is a tree whose leaves are
+    terminal ids (`src/splits.rs`). The tab bar still lists every terminal, and a picked tab shows where it is: in its
+    split, or alone, the split kept, as VS Code's terminal groups do. A first version put a tab with no pane into the
+    pane last typed in; in review that read as a click doing nothing when terminals shared a name, and ⇧⌘] reshuffled
+    the layout. The tabs of the panes on screen are underlined. All of those terminals are visible, so they draw and
+    their news counts as seen. A pane's outline has its room in every pane, so moving between them resizes no terminal.
+    Keys follow iTerm2 (⌘D, ⇧⌘D, ⌥⌘ and an arrow, ⇧⌘↩), only in a terminal.
+    The splits were first kept with each project's files, and were lost whenever terminals changed hands: made a group,
+    or their section opened as a workspace. They are now one list for the window (`Workspace::splits`), which only names
+    terminals, and what shows is worked out from the tabs there are (`src/workspace/panes.rs`): a task in Focus Mode
+    shows the panes of its own terminals, with the others back when it ends. So a divider is known by a terminal on
+    each side of it, not by its place in the tree, which is another one when some panes don't show.
+    The editor's place is `editor.position`, one setting for every window: it is a habit, not a property of a project.
+    Its height is saved with the window's layout (`editorHeight`) apart from its width. Two editor panes are left out:
+    the editor holds one text state per open file, so one file in two panes needs a shared document first.
 
 ## Decisions and why
 

@@ -95,7 +95,7 @@ pub struct ToggleListDetail {
     pub detail: String,
 }
 
-/// Where the editor goes: "right" (beside the terminal), "above" or "below" it.
+/// Where the editor goes: "beside" the terminal, "above" or "below" it.
 #[derive(Clone, PartialEq, Deserialize, schemars::JsonSchema, Action)]
 #[action(namespace = tern)]
 pub struct SetEditorPosition {
