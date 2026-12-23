@@ -3,6 +3,8 @@
 //! as one workspace: its projects share one pane, with every folder in Files, every repository in
 //! Git and every terminal as a tab.
 
+mod focus;
+
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -12,7 +14,7 @@ use futures::StreamExt as _;
 
 use gpui_kit::component::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{Input, InputEvent, InputState, TextareaState};
 use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{Icon, Sizable, TitleBar};
 use gpui_kit::prelude::*;
@@ -32,7 +34,7 @@ use crate::remote::{self, RemoteEvent, RemotePanel};
 use crate::repos::Repos;
 use crate::settings::{self, NewTerminalIn, ProjectList, Settings};
 use crate::settings_page::{SettingsEvent, SettingsPage};
-use crate::store::{Group, Panel, ProjectView, Section, TAB_COLORS, TerminalState, WORKSPACE_KEY, Workspace, new_id, project_key, workspace_key};
+use crate::store::{FocusTask, Group, Panel, ProjectView, Section, TAB_COLORS, TerminalState, WORKSPACE_KEY, Workspace, new_id, project_key, workspace_key};
 use crate::terminal::status::Tally;
 use crate::terminal::view::{TerminalEvent, TerminalView};
 use crate::theme::{self, c};
@@ -51,6 +53,10 @@ enum Rename {
     Terminal(String, Entity<InputState>),
     Group(String, Entity<InputState>),
     Section(String, Entity<InputState>),
+    /// A task's title, by the task's id.
+    Task(String, Entity<InputState>),
+    /// A task's description.
+    TaskNote(String, Entity<TextareaState>),
 }
 
 /// Something dragged in the project list or the tab bar.
@@ -64,12 +70,13 @@ enum Dragged {
 }
 
 /// What a dragged item is over: a project or section in the project list, a tab, or the space
-/// after the list.
+/// after the list. In Focus Mode the list holds tasks, which take no drops.
 #[derive(Clone, Debug, PartialEq)]
 enum Target {
     Project(Option<String>),
     Section(String),
     Term(String),
+    Task(String),
     End,
 }
 
@@ -128,6 +135,11 @@ fn owner_in(ws: &Workspace, workspaces: bool, group: &Option<String>) -> Owner {
     }
 }
 
+/// A task's terminal: one picked for it that is still in its project.
+fn in_task(task: &FocusTask, terminal: &TerminalState) -> bool {
+    terminal.group.as_ref() == Some(&task.project) && task.terminals.contains(&terminal.id)
+}
+
 /// What a window opens on when that has no terminal: the project (or workspace) on screen when it was
 /// saved, or the first of its projects when none of them has one. None: it opens on a terminal.
 fn opens_empty(ws: &Workspace, workspaces: bool) -> Option<Owner> {
@@ -183,6 +195,8 @@ pub struct WorkspaceView {
     git_count: Option<usize>,
     drag: Option<Drag>,
     rename: Option<Rename>,
+    /// The card that adds or changes a task in Focus Mode, while open.
+    task_form: Option<focus::TaskForm>,
     /// The project list's rows (or, on top, its items) as last drawn, and where a dragged item
     /// would go there.
     rail_rows: Vec<Target>,
@@ -256,7 +270,10 @@ impl WorkspaceView {
         let workspaces = cx.global::<Settings>().file.terminal_list.workspaces;
         let first = ws.terminals.iter().find(|t| ws.active_terminal_id.as_ref() == Some(&t.id)).or(ws.terminals.first()).and_then(|t| t.group.clone());
         let empty = opens_empty(&ws, workspaces);
-        let shown = empty.clone().unwrap_or_else(|| owner_in(&ws, workspaces, &first));
+        // In Focus Mode, the project of the task on screen, or with no task the project that was.
+        let focused = ws.focus.shown_task().map(|t| owner_in(&ws, workspaces, &Some(t.project.clone())));
+        let left = || ws.shown.as_deref().filter(|_| ws.focus.on).map(Owner::from_key);
+        let shown = focused.or_else(left).or_else(|| empty.clone()).unwrap_or_else(|| owner_in(&ws, workspaces, &first));
         let idle = ws.groups.iter().map(|g| g.id.clone()).filter(|g| !ws.terminals.iter().any(|t| t.group.as_ref() == Some(g))).collect();
         let pane = Self::new_pane(ws.projects.get(&shown.key()).cloned().unwrap_or_default(), ws.layout.git_tree, window, cx);
         let mut subs = vec![
@@ -344,6 +361,7 @@ impl WorkspaceView {
             git_count: None,
             drag: None,
             rename: None,
+            task_form: None,
             rail_rows: vec![],
             rail_scroll: ScrollHandle::new(),
             rail_drop: None,
@@ -387,6 +405,7 @@ impl WorkspaceView {
         view.last_owner = view.owners(cx).map(|(id, owner)| (id.clone(), owner)).collect();
         view.show_pane(window, cx);
         match empty {
+            _ if view.ws.focus.on => view.show_task(window, cx),
             Some(_) => view.show_active(window, cx),
             None => view.activate(active, window, cx),
         }
@@ -645,6 +664,14 @@ impl WorkspaceView {
 
     /// Show the pane of the project on screen (or its workspace).
     fn sync_shown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // In Focus Mode the task says which terminal is on screen, not the project: none, when it has none.
+        if self.ws.focus.on {
+            match self.is_on_task(cx) {
+                true => self.show_owner(self.shown_owner(cx), window, cx),
+                false => self.show_task(window, cx),
+            }
+            return;
+        }
         let owner = self.shown_owner(cx);
         // One with no terminal may have got some: moved into it, or it moved into a workspace with them.
         let tab = match &owner {
@@ -783,6 +810,10 @@ impl WorkspaceView {
         if ix >= self.terminals.len() {
             return;
         }
+        if self.ws.focus.on && !self.show_task_of(ix, cx) {
+            self.offer_task(ix, window, cx);
+            return;
+        }
         if let Some(prev) = self.active.and_then(|i| self.terminals.get(i)).filter(|_| self.active != Some(ix)) {
             prev.update(cx, |t, cx| t.set_visible(false, cx));
         }
@@ -829,6 +860,10 @@ impl WorkspaceView {
 
     /// Give the keyboard to the terminal on screen, or with none to the window, for its shortcuts.
     fn focus_active(&self, window: &mut Window, cx: &mut Context<Self>) {
+        // The card that adds a task keeps the keyboard, whatever terminal is shown behind it.
+        if let Some(form) = &self.task_form {
+            return form.take_keyboard(window, cx);
+        }
         let terminal = self.active.and_then(|i| self.terminals.get(i));
         let handle = terminal.map_or_else(|| self.focus.clone(), |t| t.focus_handle(cx));
         window.focus(&handle, cx);
@@ -868,7 +903,11 @@ impl WorkspaceView {
         let group = self.shown_project(cx)?;
         let root = match self.active.and_then(|i| self.terminals.get(i)) {
             Some(t) => t.read(cx).root(),
-            None => self.group_root(&group)?,
+            // In Focus Mode a project can have terminals with none of them on screen.
+            None => match self.project_tab(&group, cx) {
+                Some(ix) => self.terminals[ix].read(cx).root(),
+                None => self.group_root(&group)?,
+            },
         };
         let Owner::Workspace(sid) = self.owner_of(&group) else {
             return Some(PaneRoots { folders: vec![(root.clone(), group)], active: root, workspace: None });
@@ -1019,6 +1058,17 @@ impl WorkspaceView {
     /// file browser and Git panel show, is `project`, or `dir` when that is None.
     fn add_terminal(&mut self, dir: PathBuf, project: Option<PathBuf>, group: Option<String>, at: usize, cx: &mut Context<Self>) {
         self.leave_settings(cx);
+        let term = self.open_terminal(dir, project, group, at, cx);
+        self.join_task(&term, cx);
+        self.later(cx, move |this, window, cx| {
+            if let Some(ix) = this.terminals.iter().position(|t| *t == term) {
+                this.activate(ix, window, cx);
+            }
+        });
+    }
+
+    /// The same without showing it.
+    fn open_terminal(&mut self, dir: PathBuf, project: Option<PathBuf>, group: Option<String>, at: usize, cx: &mut Context<Self>) -> Entity<TerminalView> {
         let size = self.active.and_then(|i| self.terminals.get(i)).and_then(|t| t.read(cx).grid_size()).unwrap_or((100, 30));
         if let Some(g) = &group {
             self.idle.remove(g);
@@ -1029,11 +1079,7 @@ impl WorkspaceView {
         self._subs.push(sub);
         self.terminals.insert(at.min(self.terminals.len()), term.clone());
         self.reorder(cx);
-        self.later(cx, move |this, window, cx| {
-            if let Some(ix) = this.terminals.iter().position(|t| *t == term) {
-                this.activate(ix, window, cx);
-            }
-        });
+        term
     }
 
     /// A terminal from the file browser's "Open a terminal here". In a workspace it joins the
@@ -1050,9 +1096,9 @@ impl WorkspaceView {
                 let at = self.project_end(&group, cx);
                 self.add_terminal(dir, Some(root), group, at, cx);
             }
-            // A project with no terminal gets its first this way.
+            // A project with no terminal gets its first this way, and in Focus Mode the task one more.
             None => {
-                let group = self.shown_project(cx).flatten().filter(|_| self.active.is_none());
+                let group = self.shown_project(cx).flatten().filter(|_| self.active.is_none() || self.ws.focus.on);
                 self.new_terminal_in(dir, group, cx);
             }
         }
@@ -1063,6 +1109,9 @@ impl WorkspaceView {
     fn shown_project(&self, cx: &App) -> Option<Option<String>> {
         if let Some(t) = self.active.and_then(|i| self.terminals.get(i)) {
             return Some(t.read(cx).state.group.clone());
+        }
+        if let Some(task) = self.ws.focus.shown_task().filter(|t| self.ws.groups.iter().any(|g| g.id == t.project)) {
+            return Some(Some(task.project.clone()));
         }
         match &self.shown {
             Owner::Project(Some(g)) => self.ws.groups.iter().any(|x| &x.id == g).then(|| Some(g.clone())),
@@ -1129,7 +1178,10 @@ impl WorkspaceView {
         if ix >= self.terminals.len() {
             return;
         }
-        let mut group = self.terminals[ix].read(cx).state.group.clone();
+        let (mut group, id) = {
+            let st = &self.terminals[ix].read(cx).state;
+            (st.group.clone(), st.id.clone())
+        };
         // The project stays when its last terminal closes.
         if self.project_members(&group, cx).len() == 1 {
             group = self.keep_project(ix, cx);
@@ -1137,18 +1189,25 @@ impl WorkspaceView {
         let owner = self.owner_of(&group);
         // Dropping the view ends its shell.
         self.terminals.remove(ix);
+        for task in &mut self.ws.focus.tasks {
+            task.terminals.retain(|t| *t != id);
+        }
         self.prune_groups(cx);
         // The next terminal in the same project takes its place, else the one before it in the
         // project, else one of its workspace's. Another project's never does: this one stays shown.
+        // In Focus Mode only the task's own do.
         let n = self.terminals.len();
-        let nearest = |shows: &dyn Fn(&Option<String>) -> bool| {
-            let shows = |i: &usize| shows(&self.terminals[*i].read(cx).state.group);
+        let nearest = |shows: &dyn Fn(&TerminalState) -> bool| {
+            let shows = |i: &usize| shows(&self.terminals[*i].read(cx).state);
             (ix..n).find(shows).or_else(|| (0..ix.min(n)).rev().find(shows))
         };
         let was_active = self.active == Some(ix);
         self.active = match self.active {
             Some(a) if a > ix => Some(a - 1),
-            Some(a) if a == ix => nearest(&|g| *g == group).or_else(|| nearest(&|g| self.owner_of(g) == owner)),
+            Some(a) if a == ix => match self.ws.focus.on {
+                true => self.ws.focus.shown_task().and_then(|task| nearest(&|t| in_task(task, t))),
+                false => nearest(&|t| t.group == group).or_else(|| nearest(&|t| self.owner_of(&t.group) == owner)),
+            },
             other => other,
         };
         // Both read what is active by then: closing a project's terminals runs this once for each.
@@ -1393,6 +1452,8 @@ impl WorkspaceView {
     /// then sections with no groups left.
     fn prune_groups(&mut self, cx: &App) {
         let used: HashSet<String> = self.terminals.iter().filter_map(|t| t.read(cx).state.group.clone()).collect();
+        // One with a task in Focus Mode stays too: the task can be given other terminals.
+        self.idle.extend(self.ws.focus.tasks.iter().map(|t| t.project.clone()).filter(|p| self.ws.groups.iter().any(|g| g.id == *p)));
         self.idle.retain(|g| !used.contains(g));
         let stays = |g: &Group| used.contains(&g.id) || self.idle.contains(&g.id);
         self.ws.loose_at = self.ws.groups.iter().take(self.ws.loose_at).filter(|g| stays(g)).count();
@@ -1421,12 +1482,17 @@ impl WorkspaceView {
     /// A terminal after the project's last one, in the folder of the terminal the project shows and
     /// in that terminal's project; a project with none keeps its folder for its first.
     fn new_terminal_in_project(&mut self, project: Option<String>, cx: &mut Context<Self>) {
-        let shown = self.project_tab(&project, cx).map(|i| self.terminals[i].read(cx));
-        let kept = self.group_folder(&project);
+        let (dir, folder, at) = self.next_terminal(&project, cx);
+        self.add_terminal(dir, folder, project, at, cx);
+    }
+
+    /// Where that terminal starts, the folder it is opened on and its place in the list.
+    fn next_terminal(&self, project: &Option<String>, cx: &App) -> (PathBuf, Option<PathBuf>, usize) {
+        let shown = self.project_tab(project, cx).map(|i| self.terminals[i].read(cx));
+        let kept = self.group_folder(project);
         let dir = shown.map(|t| t.info.cwd.clone()).or_else(|| kept.clone()).unwrap_or_else(|| self.current_dir(cx));
         let folder = shown.map(|t| t.root()).or(kept);
-        let at = self.project_end(&project, cx);
-        self.add_terminal(dir, folder, project, at, cx);
+        (dir, folder, self.project_end(project, cx))
     }
 
     /// Close every terminal in a project (a group, or the terminals in no group), after asking. The
@@ -1486,10 +1552,12 @@ impl WorkspaceView {
         let at = order.iter().position(|p| *p == project).unwrap_or(0);
         let next = order.get(at + 1).or_else(|| order.get(at.checked_sub(1)?)).cloned();
         self.idle.remove(gid);
+        let tasks: Vec<String> = self.ws.focus.tasks.iter().filter(|t| t.project == gid).map(|t| t.id.clone()).collect();
+        tasks.iter().for_each(|id| self.ws.focus.remove(id));
         self.recent_tab.remove(&project);
         self.prune_groups(cx);
         match next {
-            _ if !was_shown => self.sync_shown(window, cx),
+            _ if !was_shown || self.ws.focus.on => self.sync_shown(window, cx),
             Some(next) => self.select_project(next, window, cx),
             None => self.show_empty(Owner::Project(None), window, cx),
         }
@@ -1628,6 +1696,7 @@ impl WorkspaceView {
         match target {
             Target::Project(project) => self.select_project(project.clone(), window, cx),
             Target::Section(sid) => self.select_workspace(sid, window, cx),
+            Target::Task(id) => self.select_task(id, window, cx),
             Target::Term(_) | Target::End => {}
         }
     }
@@ -1648,8 +1717,11 @@ impl WorkspaceView {
     }
 
     /// The tabs on screen, which ⌥⌘1…⌥⌘9 and ⇧⌘[ / ⇧⌘] move through: the shown project's, or its
-    /// workspace's.
+    /// workspace's; in Focus Mode the shown task's.
     fn shown_members(&self, cx: &App) -> Vec<usize> {
+        if self.ws.focus.on {
+            return self.ws.focus.shown_task().map(|t| self.task_members(t, cx)).unwrap_or_default();
+        }
         self.shown_project(cx).map(|p| self.owner_members(&self.owner_of(&p), cx)).unwrap_or_default()
     }
 
@@ -1692,15 +1764,7 @@ impl WorkspaceView {
     /// Shows the project `dir` is open as, or adds it as one. The tab a project shows comes first, so
     /// that a project already on screen stays on its tab.
     fn show_folder(&mut self, dir: &std::path::Path, window: &mut Window, cx: &mut Context<Self>) {
-        let tabs = self.projects(cx).into_iter().filter_map(|p| self.project_tab(&p, cx)).chain(0..self.terminals.len());
-        // In a repository's subfolder a terminal's root is the repository, and `project` is the folder.
-        let open = tabs.into_iter().find(|&ix| {
-            self.terminals.get(ix).is_some_and(|t| {
-                let t = t.read(cx);
-                t.state.project == dir || t.root() == dir
-            })
-        });
-        match open {
+        match self.folder_tab(dir, cx) {
             Some(ix) => {
                 self.leave_settings(cx);
                 self.activate(ix, window, cx);
@@ -1712,6 +1776,18 @@ impl WorkspaceView {
         }
     }
 
+    /// The terminal that shows `dir`, if a project is open on it.
+    fn folder_tab(&self, dir: &std::path::Path, cx: &App) -> Option<usize> {
+        let mut tabs = self.projects(cx).into_iter().filter_map(|p| self.project_tab(&p, cx)).chain(0..self.terminals.len());
+        // In a repository's subfolder a terminal's root is the repository, and `project` is the folder.
+        tabs.find(|&ix| {
+            self.terminals.get(ix).is_some_and(|t| {
+                let t = t.read(cx);
+                t.state.project == dir || t.root() == dir
+            })
+        })
+    }
+
     fn select_nth(&mut self, n: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.leave_settings(cx);
         if let Some(&ix) = self.shown_members(cx).get(n) {
@@ -1719,8 +1795,12 @@ impl WorkspaceView {
         }
     }
 
-    /// The projects in order, a workspace as one: what ⌘1…⌘9 pick and the collapsed list shows.
+    /// The projects in order, a workspace as one: what ⌘1…⌘9 pick and the collapsed list shows. In Focus
+    /// Mode, the tasks.
     fn rail_entries(&self, cx: &App) -> Vec<RailEntry> {
+        if self.ws.focus.on {
+            return self.task_entries(cx);
+        }
         let mut seen = HashSet::new();
         let shown = self.shown_project(cx).map(|p| self.owner_of(&p));
         self.projects(cx)
@@ -1813,6 +1893,8 @@ impl WorkspaceView {
         let terminals = self
             .terminals
             .iter()
+            // In Focus Mode, the tasks' own.
+            .filter(|t| !self.ws.focus.on || self.ws.focus.tasks.iter().any(|task| in_task(task, &t.read(cx).state)))
             .map(|t| {
                 let t = t.read(cx);
                 TerminalEntry { id: t.state.id.clone(), name: t.display_name(), folder: paths::abbreviate(&t.info.cwd, &home, 3) }
@@ -2104,7 +2186,7 @@ impl WorkspaceView {
                 let sid = match &target {
                     Target::Project(q) => self.section_of(q),
                     Target::Section(s) => Some(s.clone()),
-                    Target::Term(_) | Target::End => None,
+                    Target::Term(_) | Target::Task(_) | Target::End => None,
                 };
                 let p = if self.section_of(&p) == sid { p } else { self.file_project(p, sid, cx) };
                 self.move_projects(&[p], &target, side, cx);
@@ -2129,7 +2211,7 @@ impl WorkspaceView {
                 && match target {
                     Target::Project(q) => p == q,
                     Target::Section(s) => self.section_of(p).as_ref() == Some(s),
-                    Target::Term(_) | Target::End => false,
+                    Target::Term(_) | Target::Task(_) | Target::End => false,
                 }
         });
         let to = match side {
@@ -2150,8 +2232,8 @@ impl WorkspaceView {
         let group = match target {
             Target::Term(t) => self.term_ix(t, cx).and_then(|i| self.terminals[i].read(cx).state.group.clone()),
             Target::Project(q) => q.clone(),
-            // Tabs aren't dropped on sections (see `drop_side`).
-            Target::Section(_) => return,
+            // Tabs aren't dropped on sections or tasks (see `drop_side`).
+            Target::Section(_) | Target::Task(_) => return,
             Target::End => {
                 if current.is_some() && self.project_members(&current, cx).len() == 1 {
                     self.file_project(current.clone(), None, cx)
@@ -2167,7 +2249,7 @@ impl WorkspaceView {
             (Target::Term(t), Side::Before) => self.term_ix(t, cx).map(|i| (i, false)),
             (Target::Term(t), _) => self.term_ix(t, cx).map(|i| (i, true)),
             (Target::Project(q), _) => self.joins_at(q, cx),
-            (Target::Section(_) | Target::End, _) => None,
+            (Target::Section(_) | Target::Task(_) | Target::End, _) => None,
         };
         if group != current {
             self.terminals[ix].update(cx, |t, _| t.state.group = group.clone());
@@ -2195,7 +2277,14 @@ impl WorkspaceView {
         .detach();
     }
 
-    fn on_new_terminal(&mut self, _: &NewTerminal, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_new_terminal(&mut self, _: &NewTerminal, window: &mut Window, cx: &mut Context<Self>) {
+        if self.task_form.is_some() {
+            return self.new_form_terminal(cx);
+        }
+        // In Focus Mode a terminal belongs to a task, so with none on screen there is one to add first.
+        if self.ws.focus.on && self.ws.focus.shown.is_none() {
+            return self.add_task(window, cx);
+        }
         // A new terminal opens in the same folder and the same project as the active one.
         let dir = self.current_dir(cx);
         let group = self.shown_project(cx).flatten();
@@ -2219,6 +2308,10 @@ impl WorkspaceView {
         if self.settings_open {
             self.close_settings(window, cx);
             return;
+        }
+        // Nor does it close one behind the card that adds a task.
+        if self.task_form.is_some() {
+            return self.close_form(window, cx);
         }
         let editor = self.pane.editor.clone();
         let editor_focused = editor.read(cx).contains_focus(window, cx);
@@ -2387,6 +2480,8 @@ impl WorkspaceView {
                 Some(Rename::Group(..)) => "group",
                 Some(Rename::Section(..)) => "section",
                 Some(Rename::Workspace(..)) => "workspace",
+                Some(Rename::Task(..)) => "task",
+                Some(Rename::TaskNote(..)) => "taskNote",
                 None => "",
             },
             "panel": self.pane.panel, "gitCount": self.git_count, "panes": 1 + self.away.len(),
@@ -2406,6 +2501,7 @@ impl WorkspaceView {
         });
         // Set apart: the macro takes no more keys than it has above.
         state["emptyScreen"] = self.empty_text(cx).into();
+        state["focusMode"] = self.test_focus(cx);
         state["definition"] = ed.test_definition();
         state["conflict"] = ed.test_conflict(cx).unwrap_or_default();
         state
@@ -2422,6 +2518,7 @@ impl WorkspaceView {
                 let (kind, name) = match t {
                     Target::Project(p) => ("project", self.project_name(p, cx)),
                     Target::Section(s) => ("section", self.ws.sections.iter().find(|x| &x.id == s).map(|x| x.name.clone()).unwrap_or_default()),
+                    Target::Task(id) => ("task", self.ws.focus.task(id).map(|t| t.title.clone()).unwrap_or_default()),
                     Target::Term(id) => ("term", self.term_ix(id, cx).map(|i| self.terminals[i].read(cx).tab_name()).unwrap_or_default()),
                     Target::End => ("end", String::new()),
                 };
@@ -2506,6 +2603,7 @@ impl WorkspaceView {
                 }
                 ok
             }
+            "focus" => self.test_focus_op(req, window, cx),
             // The command palette and quick open: "open" ("commands" or "open"), "query" (as if typed), "close".
             "palette" => {
                 match req["op"].as_str().unwrap_or("") {
@@ -2811,6 +2909,18 @@ impl WorkspaceView {
                     self.sync_panels(window, cx);
                 }
             }
+            Rename::Task(id, input) => {
+                let title = input.read(cx).value().trim().to_string();
+                if let Some(task) = self.ws.focus.task_mut(&id).filter(|_| !title.is_empty()) {
+                    task.title = title;
+                }
+            }
+            Rename::TaskNote(id, input) => {
+                let description = input.read(cx).value().trim().to_string();
+                if let Some(task) = self.ws.focus.task_mut(&id) {
+                    task.description = description;
+                }
+            }
             Rename::Terminal(id, input) => {
                 let name = input.read(cx).value().trim().to_string();
                 if let Some(term) = self.terminals.iter().find(|t| t.read(cx).state.id == id).cloned() {
@@ -2997,7 +3107,13 @@ impl WorkspaceView {
             .into_any_element()
     }
 
+    /// Adds a project, or in Focus Mode a task.
     fn new_project_button(&self, cx: &mut Context<Self>) -> AnyElement {
+        if self.ws.focus.on {
+            return ui::icon_button("rail-new", "icons/plus.svg", bindings::tip("Add a task", "addTask", cx))
+                .on_click(cx.listener(|this, _, window, cx| this.add_task(window, cx)))
+                .into_any_element();
+        }
         ui::icon_button("rail-new", "icons/plus.svg", bindings::tip("Add a folder as a project", "newProject", cx))
             .on_click(cx.listener(|this, _, window, cx| this.on_new_project(&NewProject, window, cx)))
             .into_any_element()
@@ -3098,6 +3214,7 @@ impl WorkspaceView {
                     .border_t_1()
                     .border_color(c(theme::LINE))
                     .child(self.new_project_button(cx))
+                    .child(self.focus_button(cx))
                     .child(self.settings_button(cx)),
             )
             .relative()
@@ -3106,6 +3223,9 @@ impl WorkspaceView {
     }
 
     fn render_rail(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        if self.ws.focus.on {
+            return self.render_task_rail(cx);
+        }
         let (targets, rows): (Vec<Target>, Vec<AnyElement>) = self.project_rows(false, cx).into_iter().unzip();
         self.rail_rows = targets;
         let end_mark = matches!(self.rail_drop, Some((Target::End, _)));
@@ -3162,6 +3282,7 @@ impl WorkspaceView {
                     .border_t_1()
                     .border_color(c(theme::LINE))
                     .child(new_button)
+                    .child(self.focus_button(cx))
                     .child(self.settings_button(cx)),
             )
             .relative()
@@ -3432,7 +3553,9 @@ impl WorkspaceView {
     /// list's order (a section's name comes first and folds its projects away), then new project
     /// and settings. It holds what the list on the left holds and drags the same way, across.
     fn render_project_bar(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let (targets, items): (Vec<Target>, Vec<AnyElement>) = self.project_rows(true, cx).into_iter().unzip();
+        let focus = self.ws.focus.on;
+        let rows = if focus { self.task_chips(cx) } else { self.project_rows(true, cx) };
+        let (targets, items): (Vec<Target>, Vec<AnyElement>) = rows.into_iter().unzip();
         self.rail_rows = targets;
         let end_mark = matches!(self.rail_drop, Some((Target::End, _)));
         div()
@@ -3462,13 +3585,17 @@ impl WorkspaceView {
                     .children(items)
                     // Past the last project: a dragged project, section or tab goes to the end.
                     .when(end_mark, |d| d.child(div().flex_none().w(px(2.)).h(px(20.)).rounded(px(1.)).bg(c(theme::AMBER))))
-                    .on_drag_move(cx.listener(|this, e: &DragMoveEvent<Dragged>, _, cx| this.drag_over(true, e, cx)))
-                    .on_drop(cx.listener(|this, dragged: &Dragged, _, cx| {
-                        let at = this.rail_drop.take();
-                        this.drop_dragged(dragged.clone(), at, cx);
-                    })),
+                    .when(!focus, |d| {
+                        d.on_drag_move(cx.listener(|this, e: &DragMoveEvent<Dragged>, _, cx| this.drag_over(true, e, cx))).on_drop(cx.listener(
+                            |this, dragged: &Dragged, _, cx| {
+                                let at = this.rail_drop.take();
+                                this.drop_dragged(dragged.clone(), at, cx);
+                            },
+                        ))
+                    }),
             )
             .child(self.new_project_button(cx))
+            .child(self.focus_button(cx))
             .child(self.settings_button(cx))
             .relative()
             .child(bindings::layer(Scope::Projects, |_, _| {}))
@@ -3623,7 +3750,8 @@ impl WorkspaceView {
     fn render_tab_bar(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let members = self.shown_members(cx);
         let workspace = self.shown_workspace(cx);
-        let ask = workspace.is_some() && cx.global::<Settings>().file.terminal_list.workspace_new_terminal == NewTerminalIn::Ask;
+        // A task's new terminals are in its own project, so there is nothing to ask.
+        let ask = workspace.is_some() && !self.ws.focus.on && cx.global::<Settings>().file.terminal_list.workspace_new_terminal == NewTerminalIn::Ask;
         let new_button: AnyElement = if ask {
             // A menu of the workspace's projects: the new terminal goes in the one picked.
             let weak = cx.entity().downgrade();
@@ -3687,7 +3815,8 @@ impl WorkspaceView {
                         this.drop_dragged(dragged.clone(), at, cx);
                     })),
             )
-            .child(new_button)
+            // With no task in Focus Mode there is nothing to add a tab to.
+            .when(!self.ws.focus.on || self.ws.focus.shown.is_some(), |d| d.child(new_button))
             .children(ui::drop_light(cx))
             .child(bindings::layer(Scope::TerminalTabs, |_, _| {}))
             .into_any_element()
@@ -3697,6 +3826,9 @@ impl WorkspaceView {
     fn empty_text(&self, cx: &App) -> Option<String> {
         if self.active.is_some() {
             return None;
+        }
+        if self.ws.focus.on {
+            return Some(self.ws.focus.shown_task().map_or_else(|| "No tasks yet.".to_string(), |t| format!("No terminal open in {}.", t.title)));
         }
         let name = match self.shown_workspace(cx) {
             Some(sid) => self.section_name(&sid),
@@ -3708,6 +3840,9 @@ impl WorkspaceView {
     /// The screen of a project with no terminal: Tern's mark, which project it is and a way to open
     /// one.
     fn render_empty(&self, cx: &mut Context<Self>) -> AnyElement {
+        if self.ws.focus.on {
+            return self.render_empty_task(cx);
+        }
         let keys = bindings::shortcut("newTerminal", cx).map(|keys| div().text_size(px(11.5)).text_color(c(theme::FAINT)).child(keys));
         div()
             .size_full()
@@ -3894,6 +4029,7 @@ impl Render for WorkspaceView {
         let page = self.settings_page.clone().filter(|_| self.settings_open);
         // A mouse button pressed for a new binding doesn't run the one it has.
         let choosing = page.as_ref().is_some_and(|p| p.read(cx).is_choosing(cx));
+        let task_form = self.render_task_form(cx);
         let palette = self.palette.as_ref().map(|p| {
             div()
                 .id("palette-backdrop")
@@ -3944,6 +4080,9 @@ impl Render for WorkspaceView {
             .on_action(cx.listener(|this, _: &GoToDefinition, window, cx| this.pane.editor.update(cx, |ed, cx| ed.go_to_definition(window, cx))))
             .on_action(cx.listener(|this, _: &ToggleRendered, window, cx| this.pane.editor.update(cx, |ed, cx| ed.toggle_rendered(window, cx))))
             .on_action(cx.listener(|this, _: &ToggleSidebar, window, cx| this.toggle_sidebar(window, cx)))
+            .on_action(cx.listener(|this, _: &ToggleFocusMode, window, cx| this.toggle_focus_mode(window, cx)))
+            .on_action(cx.listener(|this, _: &AddTask, window, cx| this.add_task(window, cx)))
+            .on_action(cx.listener(|this, _: &SwitchTask, window, cx| this.switch_task(window, cx)))
             .on_action(cx.listener(|this, _: &ClearTerminal, _, cx| {
                 if let Some(t) = this.active.and_then(|i| this.terminals.get(i)).cloned() {
                     t.update(cx, |t, cx| t.clear(cx));
@@ -4026,6 +4165,7 @@ impl Render for WorkspaceView {
             .when(!choosing, |d| d.child(bindings::layer(Scope::Anywhere, |_, _| {})))
             .children(remote)
             .children(corner)
+            .children(task_form)
             .children(palette)
     }
 }

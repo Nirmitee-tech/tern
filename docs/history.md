@@ -352,6 +352,25 @@ Scope rule: few features. A new feature has to serve one of the four above.
     0–0.4% and 0–0.3%; every project open 57–119 MB and 57–112 MB; four hidden projects printing 0.3–0.6% and
     0.4–0.7%; the burst 0.96–1.12 s of CPU and 0.45–1.09 s; settled 89–121 MB and 89–119 MB. Release binary 150 KB
     larger, stripped as a release is.
+40. **Focus Mode: tasks in place of the projects** (2026-12-23, issue #75). Asked for: with several projects open, a way
+    to stay on one or two pieces of work and go between them without losing the thread. A task is a title, a
+    description, one project and the terminals of it that matter (`FocusTask` in `store.rs`); in Focus Mode the list on
+    the left holds tasks, and showing one shows its project with only those terminals as tabs. Nothing is stopped or
+    moved: the others have no tab until Focus Mode is left. Two findings shaped it. People who switch away from work
+    they haven't finished keep thinking about it, and do better at the next thing after about a minute spent writing
+    down where they are and what is left (Leroy and Glomb, 2018,
+    https://www.washington.edu/news/2018/01/16/task-interrupted-a-plan-for-returning-helps-you-move-on/; it wasn't
+    tested whether it helps on the way back). So the empty description asks "Where you stopped, and what comes next",
+    stays in view under the title, and is changed by a click on it. And programmers who came back to interrupted work
+    finished it twice as often with cues made for them as with their own notes alone (Parnin and DeLine, 2010,
+    https://www.microsoft.com/en-us/research/publication/evaluating-cues-for-resuming-interrupted-programming-tasks/).
+    So a task comes back at the terminal it was left on, with its files, its panel and its unsaved edits, and its row
+    shows its terminals' dots, so an agent that waits for an answer is seen from the other task. Measured with
+    `tests/bench-projects.mjs` on an M4 Pro (release builds, three runs each of `main` and this change in turns, with
+    the screen locked, which makes every number lighter than in use, and Focus Mode off, so it measures that nothing
+    else changed): startup 0.57–1.08 s before and 0.56–1.13 s after; idle 57–61 MB and 57–62 MB; idle CPU 0–0.3% and
+    0–0.2%; every project open 64–66 MB and 65–66 MB; four hidden projects printing 0.4% and 0.3–0.4%; the burst
+    0.80–0.86 s of CPU and 0.80–0.84 s; settled 78–79 MB and 79 MB. Release binary 330 KB larger.
 
 ## Decisions and why
 
@@ -508,6 +527,11 @@ Scope rule: few features. A new feature has to serve one of the four above.
 | `tree-sitter` and `lsp-types` are named in Cargo.toml | gpui-component builds both already and hands out the grammars, so naming them adds no crate and changes no feature (`cargo tree` lists the same packages). They have to stay the versions it uses. |
 | Windows: the Chocolatey package is written but not published | Asked for, with Windows marked "coming soon" on the website and in the README: Tern doesn't build for Windows yet (issue #5), so there is nothing to install. `packaging/chocolatey` expects a release file `Tern-windows-x64.zip` with `Tern.exe` in it. |
 | Changes builds only the rows on screen, with an element of Tern's own (`ui::Rows`) rather than `uniform_list` | Issue #88. Every changed file had a row, built and laid out again for each frame the window drew, and a terminal draws a frame for each line it prints and each key it echoes. One frame, release build: 20 ms with 2,000 changed files and 63 ms with 6,000 (71 ms as a tree), against 0.4 to 0.7 ms with no changes or the panel closed. A terminal printing a line every 20 ms then took 70% of a core with 2,000 files listed and all of one with 6,000, and the main thread answered after 17 and 49 ms. Now a frame is 0.4 to 0.9 ms whatever the count (25 rows built of 6,000), and that terminal takes 9 to 10% with the main thread answering in 0.1 ms. `uniform_list` builds visible rows too, but scrolls by itself: here "Changes" and its count scroll with the rows, and in a workspace each repository's rows sit under its commit box in one panel that scrolls them all. `Rows` is as tall as all its rows and builds those inside what the scrolling element around it shows (GPUI's content mask), so both stay as they were. What a frame used to work out is now kept: `git::status` gives the files in path order, the folder tree is built when the status, the view or a folder changes, and a folder's files (one run of the ordered list) are looked up when its button is clicked. |
+| A Focus Mode session starts with no tasks, and offers the last session's | Issue #75 asks for an empty start. Leaving by mistake would then lose what was written in every task, so the last ones are kept and **Bring back** takes them up again. A restart isn't leaving: the tasks are still there. |
+| A task's terminals are saved by id, and count only while they are in its project | Ids stay the same over a restart, and names don't have to be unique. A terminal moved to another project leaves the task by itself, with nothing to keep in step. |
+| In Focus Mode a new terminal joins the task on screen, and one no task has is offered as a task | Every tab on screen is a task's, so a terminal in none would open out of sight. With no task yet, ⌘T asks for one. |
+| ⌘E goes back to the task shown before, not to the next in the list | Issue #75 asks for two tasks at a time as the usual case, where both are the same; with three, going back is what ⌘Tab does between apps. ⌘1…⌘9 pick a task by its place. |
+| The card that adds a task keeps the keyboard, whatever is shown behind it | It is an overlay, not a window. A terminal that closes, or one a new project opens, takes the keyboard for itself as it is shown, and Enter would go to a shell. |
 
 Measure memory and CPU (`node tests/measure.mjs`) before and after changes: several obvious choices measured worse.
 

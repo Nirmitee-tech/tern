@@ -76,6 +76,7 @@ checksums, and `--universal` to build one app for Apple silicon and Intel Macs, 
 | `src/main.rs`, `src/app.rs`, `src/actions.rs` | Start-up, windows and menus |
 | `src/bindings.rs`, `src/bindings_page.rs` | Every command with its keys and mouse buttons, and the part of the Settings page that changes them |
 | `src/workspace.rs` | A window: the projects (a list on the left or a bar on top) and their tabs, sections, dragging, panels, editor area, saving |
+| `src/workspace/focus.rs` | Focus Mode: tasks in place of the projects, the card that adds one, switching between them |
 | `src/arrange.rs` | The order of terminals: keeping sections and projects together, moving dragged ones |
 | `src/terminal/mod.rs` | Starting a shell in a pseudo-terminal (alacritty_terminal) |
 | `src/terminal/view.rs` | Drawing a terminal, selection, scrolling, ⌘-click, dropped files |
@@ -131,6 +132,7 @@ node tests/complete.mjs                      # Tab reaching the shell, path sugg
 node tests/projects.mjs                      # the tabs layout: projects, tabs, ⌘T, ⌘1…⌘9, a new project, ⇧⌘N, each project's own files and panels
 node tests/drag.mjs                          # dragging projects, sections and tabs, and terminals into groups, with real drags
 node tests/empty-project.mjs                 # a project with no terminal: it stays in the list, its screen, ⌘T, Close project, a restart
+node tests/focus.mjs                         # Focus Mode: adding tasks, only their terminals as tabs, switching, editing, a closed terminal, a restart, leaving
 node tests/panes.mjs                         # each project's own files and panels over a restart, from an older state.json, and as groups change
 node tests/update.mjs                        # the updater against a release made on disk: when it checks, offer, checksum, install, restart
 node tests/remote.mjs                        # Remote Access with stand-ins for brew and tether: install, start, a Tether account, the link, stop (uses your clipboard)
@@ -158,9 +160,9 @@ Rosetta can't start Apple's `/usr/bin/git` (its command line tools are arm64 onl
 `git` first in `PATH` that runs `exec arch -arm64 /usr/bin/git "$@"`.
 
 The control socket accepts test commands only when Tern was started with `TERN_TEST=1`: `state` (what's on screen),
-`type`, `key` (with `mods` such as `"cmd-shift"`), `mouse` (click, move, scroll, drag, file drop), `open_urls` (as
+`type`, `key` (with `mods` such as `"cmd-shift"`, and `up` to let it go too, which is when Space presses a button), `mouse` (click, move, scroll, drag, file drop), `open_urls` (as
 macOS hands over what is dropped on the Dock icon), `action`, `tab`,
-`project`, `explorer`, `git`, `branch`,
+`project`, `focus` (Focus Mode's tasks and the card that adds one), `explorer`, `git`, `branch`,
 `settings`, `settings_page`, `editor_bounds` (where some of the open file's text is, to point at it), `update`, `screenshot` and `quit`. They're implemented in `src/control.rs` and `test_command` in `src/workspace.rs`. A new
 feature should come with a test in this style, and new logic with unit tests. End a test with `cleanUp`
 (`tests/fixtures/cleanup.mjs`), which waits for shells still writing in its temporary folder.
