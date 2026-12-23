@@ -8,7 +8,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::paths;
-use crate::settings::{self, ProjectList, Settings, ThemeChoice};
+use crate::settings::{self, EditorPosition, ProjectList, Settings, ThemeChoice};
 use crate::store::{Put, Store, Workspace, now_ms};
 use crate::welcome::WelcomeView;
 use crate::workspace::WorkspaceView;
@@ -302,6 +302,13 @@ pub fn set_menus(cx: &mut App) {
     let place_item =
         |name: &str, value: &str, at: ProjectList| MenuItem::action(name.to_string(), SetProjectList { at: value.into() }).checked(list.projects == at);
     let places = vec![place_item("On the left", "left", ProjectList::Left), place_item("On top", "top", ProjectList::Top)];
+    let editor_item =
+        |name: &str, at: EditorPosition| MenuItem::action(name.to_string(), SetEditorPosition { at: at.key().into() }).checked(file.editor_position == at);
+    let editor_places = vec![
+        editor_item("Beside the terminal", EditorPosition::Right),
+        editor_item("Above the terminal", EditorPosition::Above),
+        editor_item("Below the terminal", EditorPosition::Below),
+    ];
     let view = vec![
         MenuItem::action("Command palette…", CommandPalette),
         MenuItem::action("Go to file or terminal…", QuickOpen),
@@ -328,6 +335,7 @@ pub fn set_menus(cx: &mut App) {
         MenuItem::separator(),
         MenuItem::submenu(Menu::new("Theme").items(themes)),
         MenuItem::submenu(Menu::new("Show projects").items(places)),
+        MenuItem::submenu(Menu::new("Show the editor").items(editor_places)),
         MenuItem::submenu(Menu::new("Each project shows").items(details)),
     ];
     cx.set_menus([
@@ -391,6 +399,7 @@ pub fn register_global_actions(cx: &mut App) {
     cx.on_action(|a: &SetTheme, cx| set_theme(&a.theme, cx));
     cx.on_action(|a: &ToggleListDetail, cx| toggle_list_detail(&a.detail, cx));
     cx.on_action(|a: &SetProjectList, cx| set_project_list(&a.at, cx));
+    cx.on_action(|a: &SetEditorPosition, cx| set_editor_position(&a.at, cx));
 }
 
 /// Check for a new version now, and show the Settings page's Updates section, which says how it went.
@@ -454,6 +463,13 @@ pub fn set_minimap(on: bool, cx: &mut App) {
 pub fn set_project_list(at: &str, cx: &mut App) {
     let at = if at == "top" { ProjectList::Top } else { ProjectList::Left };
     settings::update(cx, |f| f.terminal_list.projects = at);
+}
+
+/// Where the editor goes. An unknown place changes nothing.
+pub fn set_editor_position(at: &str, cx: &mut App) {
+    if let Some(at) = EditorPosition::from_key(at) {
+        settings::update(cx, |f| f.editor_position = at);
+    }
 }
 
 /// Sections open as workspaces, or are only headings. Each window follows (WorkspaceView watches

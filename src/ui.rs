@@ -192,6 +192,21 @@ pub fn splitter(id: &'static str) -> Stateful<Div> {
         .child(div().w(px(1.)).h_full().bg(c(theme::LINE)).group_hover(id, |s| s.bg(theme::ca(theme::AMBER, 0.5))))
 }
 
+/// A divider between panes stacked one above the other, dragged up or down.
+pub fn splitter_h(id: &'static str) -> Stateful<Div> {
+    div()
+        .id(id)
+        .h(px(5.))
+        .w_full()
+        .flex_none()
+        .flex()
+        .flex_col()
+        .justify_center()
+        .cursor(CursorStyle::ResizeUpDown)
+        .group(id)
+        .child(div().h(px(1.)).w_full().bg(c(theme::LINE)).group_hover(id, |s| s.bg(theme::ca(theme::AMBER, 0.5))))
+}
+
 /// What follows the pointer while a row is dragged: a label just below and to the right of the
 /// pointer, so it does not cover the mark showing where the row would go.
 pub struct DragLabel {

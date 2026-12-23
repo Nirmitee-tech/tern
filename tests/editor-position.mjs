@@ -1,0 +1,159 @@
+// End-to-end check of where the editor goes: beside the terminal, or across the window above or below it.
+// Build first: cargo build --features test-support
+// Usage: node tests/editor-position.mjs [path-to-binary]   Screenshots go to $TERN_SHOTS (default /tmp).
+import { execFileSync, spawn } from 'node:child_process';
+import fs from 'node:fs';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+const bin = process.argv[2] ?? path.join(root, 'target/debug/tern');
+const shots = process.env.TERN_SHOTS ?? os.tmpdir();
+fs.mkdirSync(shots, { recursive: true });
+const work = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'tern-ed-'));
+const repo = path.join(work, 'demo-app');
+const userData = path.join(work, 'ud');
+fs.mkdirSync(repo, { recursive: true });
+fs.mkdirSync(userData, { recursive: true });
+const readme = path.join(repo, 'README.md');
+fs.writeFileSync(readme, '# Demo app\n\nA small project for testing Tern.\n');
+execFileSync('git', ['-C', repo, 'init', '-q', '-b', 'main']);
+
+const layout = { panel: null, panelWidth: 280, railWidth: 220, editorFraction: 0.5 };
+fs.writeFileSync(
+  path.join(userData, 'state.json'),
+  JSON.stringify({
+    version: 1,
+    openWindows: ['w'],
+    workspaces: [{ id: 'w', name: 'demo-app', folder: repo, terminals: [{ id: 't1', cwd: repo }], activeTerminalId: 't1', openFiles: [], layout }],
+  }),
+);
+
+const failures = [];
+const check = (ok, what) => {
+  console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`);
+  if (!ok) failures.push(what);
+};
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function connect() {
+  const sock = path.join(userData, 'tern.sock');
+  for (let i = 0; i < 100; i++) {
+    if (fs.existsSync(sock)) {
+      try {
+        const c = await new Promise((resolve, reject) => {
+          const s = net.connect(sock, () => resolve(s));
+          s.once('error', reject);
+        });
+        let buf = '';
+        const waiters = [];
+        c.on('data', (d) => {
+          buf += d;
+          let i;
+          while ((i = buf.indexOf('\n')) >= 0) {
+            const line = buf.slice(0, i);
+            buf = buf.slice(i + 1);
+            waiters.shift()?.(JSON.parse(line));
+          }
+        });
+        const send = (obj) => new Promise((r) => { waiters.push(r); c.write(JSON.stringify(obj) + '\n'); });
+        return { send, close: () => c.end() };
+      } catch {}
+    }
+    await sleep(100);
+  }
+  throw new Error('control socket did not appear');
+}
+
+const child = spawn(bin, [], { env: { ...process.env, TERN_USER_DATA: userData, TERN_TEST: '1' }, stdio: 'ignore' });
+try {
+  const { send, close } = await connect();
+  const state = async () => (await send({ cmd: 'state' })).workspaces?.[0];
+  const waitFor = async (pred, ms = 8000) => {
+    const t0 = Date.now();
+    let s;
+    while (Date.now() - t0 < ms) {
+      s = await state();
+      if (s && pred(s)) return s;
+      await sleep(150);
+    }
+    return s;
+  };
+  const screen = (s) => s.terminals.find((t) => t.id === 't1')?.screen ?? '';
+  // The terminal's rows and columns, as the shell in it sees them.
+  const terminalSize = async () => {
+    await send({ cmd: 'type', text: 'clear; stty size\r' });
+    await sleep(400);
+    const found = (s) => screen(s).match(/^(\d+) (\d+)$/m);
+    const m = found(await waitFor(found));
+    return m ? { rows: Number(m[1]), cols: Number(m[2]) } : null;
+  };
+  const shot = async (name) => {
+    const r = await send({ cmd: 'screenshot', path: path.join(shots, name) });
+    if (r.error) console.log(`  (screenshot failed: ${r.error})`);
+    return r;
+  };
+  const place = async (at) => {
+    const r = await send({ cmd: 'settings', op: 'editor', value: at });
+    await sleep(300);
+    return r.file.editorPosition;
+  };
+
+  await waitFor((s) => /[%$] *$/m.test(screen(s)));
+  const alone = await terminalSize();
+  check(alone && alone.rows > 20 && alone.cols > 80, `the terminal alone fills the window (${JSON.stringify(alone)})`);
+  check((await send({ cmd: 'settings', op: 'editor', value: 'nowhere' })).file.editorPosition === 'right', 'the editor is beside the terminal unless told otherwise, and an unknown place changes nothing');
+
+  await send({ cmd: 'open', path: readme });
+  await waitFor((s) => s.tabs.includes('README.md'));
+  const beside = await terminalSize();
+  check(beside && beside.rows === alone.rows && beside.cols < alone.cols * 0.7, `beside it, the editor takes columns from the terminal (${JSON.stringify(beside)})`);
+  await shot('editor-position-1-beside.png');
+
+  check((await place('below')) === 'below', 'the editor can go below the terminal');
+  const below = await terminalSize();
+  check(below && below.cols === alone.cols && below.rows < alone.rows * 0.7, `below it, the editor takes rows and the terminal keeps the window's width (${JSON.stringify(below)})`);
+  const below1 = await shot('editor-position-2-below.png');
+
+  check((await place('above')) === 'above', 'and above it');
+  const above = await terminalSize();
+  check(above && above.cols === alone.cols && Math.abs(above.rows - below.rows) <= 1, `above it, the terminal is the same size as with the editor below (${JSON.stringify(above)})`);
+  await shot('editor-position-3-above.png');
+
+  // The divider between them drags up and down. The window's height comes from a screenshot (2x pixels): with the
+  // editor above taking half the space under the title bar, the divider is just past the middle of that space.
+  const png = fs.readFileSync(path.join(shots, 'editor-position-3-above.png'));
+  const height = png.readUInt32BE(20) / 2;
+  const divider = 40 + (height - 40) / 2 + 2;
+  await send({ cmd: 'mouse', kind: 'drag', x: 900, y: divider, to_x: 900, to_y: divider + 120 });
+  const taller = await terminalSize();
+  check(taller && taller.rows < above.rows - 3 && taller.cols === alone.cols, `dragging the divider down makes the editor taller (${JSON.stringify(taller)})`);
+  await sleep(300);
+  const saved = JSON.parse(fs.readFileSync(path.join(userData, 'state.json'), 'utf8')).workspaces[0].layout;
+  check(saved.editorHeight > 0.55 && saved.editorFraction === 0.5, `the editor's height is saved with the workspace, apart from its width (${saved.editorHeight}, ${saved.editorFraction})`);
+
+  // Closing the last file gives the terminal the whole window again.
+  await send({ cmd: 'mouse', x: 900, y: 150 }); // into the editor's text, above
+  await send({ cmd: 'action', name: 'close_tab' });
+  await waitFor((s) => s.tabs.length === 0);
+  const closed = await terminalSize();
+  check(closed && closed.rows === alone.rows && closed.cols === alone.cols, `with no file open, the terminal fills the window again (${JSON.stringify(closed)})`);
+
+  await send({ cmd: 'settings_page', op: 'open' });
+  await send({ cmd: 'settings_page', op: 'section', value: 'projects' });
+  await shot('editor-position-4-setting.png');
+  await send({ cmd: 'settings_page', op: 'close' });
+  check((await place('right')) === 'right', 'and the editor goes back beside the terminal');
+  check(!below1.error, 'screenshots are taken');
+  close();
+} catch (e) {
+  failures.push(String(e?.stack ?? e));
+  console.log(e);
+} finally {
+  child.kill();
+  fs.rmSync(work, { recursive: true, force: true });
+}
+console.log(failures.length ? `${failures.length} check(s) failed` : 'All checks passed');
+process.exit(failures.length ? 1 : 0);

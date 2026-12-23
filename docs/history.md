@@ -397,6 +397,13 @@ Scope rule: few features. A new feature has to serve one of the four above.
     for failing. A file for another version isn't shown: the section then says there are no notes and links to the
     releases. Report an issue only opens GitHub's template chooser, in the default browser whatever `openLinksIn`
     says, since that is for links in terminals; the versions a report needs are there to copy, and nothing is sent.
+43. **The editor above or below the terminal** (2026-12-18, issue #70). Asked for: the editor only
+    went beside the terminal, and many people are used to it above or below, as most editors have it. **Show the
+    editor** (Settings → Projects, View → Show the editor, the palette, `editorPosition`) puts it beside the terminal
+    (`"right"`, as before), or across the window `"above"` or `"below"` it, with a divider to drag. Its height is
+    saved with the workspace's layout (`editorHeight`) apart from its width, so switching back and forth keeps both.
+    It is one setting for every window rather than per workspace: it is a habit, not a property of a project. #70
+    also described nested splits (several terminals or editors side by side, a 2×2 grid); those were not built here.
 
 ## Decisions and why
 

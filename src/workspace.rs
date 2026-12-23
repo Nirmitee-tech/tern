@@ -32,7 +32,7 @@ use crate::palette::{Mode as PaletteMode, Palette, PaletteEvent, TerminalEntry};
 use crate::paths;
 use crate::remote::{self, RemoteEvent, RemotePanel};
 use crate::repos::Repos;
-use crate::settings::{self, NewTerminalIn, ProjectList, Settings};
+use crate::settings::{self, EditorPosition, NewTerminalIn, ProjectList, Settings};
 use crate::settings_page::{SettingsEvent, SettingsPage};
 use crate::store::{FocusTask, Group, Panel, ProjectView, Section, TAB_COLORS, TerminalState, WORKSPACE_KEY, Workspace, new_id, project_key, workspace_key};
 use crate::terminal::status::Tally;
@@ -43,9 +43,27 @@ use crate::watch::{self, RepoWatcher};
 
 #[derive(Clone, Copy)]
 enum Drag {
-    Rail { x0: f32, w0: f32 },
-    Panel { x0: f32, w0: f32 },
-    Editor { x0: f32, f0: f32, total: f32 },
+    Rail {
+        x0: f32,
+        w0: f32,
+    },
+    Panel {
+        x0: f32,
+        w0: f32,
+    },
+    Editor {
+        x0: f32,
+        f0: f32,
+        total: f32,
+    },
+    /// The divider between an editor above or below the terminal; `down` is +1 when dragging down
+    /// makes the editor taller (it is above), -1 when it is below.
+    EditorHeight {
+        y0: f32,
+        f0: f32,
+        total: f32,
+        down: f32,
+    },
 }
 
 enum Rename {
@@ -4007,6 +4025,43 @@ impl WorkspaceView {
             .into_any_element()
     }
 
+    /// The terminal and, with files open, the editor: beside it on the right, or across the window
+    /// above or below it (the editor_position setting), with a divider to drag between them.
+    fn render_work_area(
+        &self,
+        terminal: AnyElement,
+        editor: Entity<EditorArea>,
+        has_editor: bool,
+        layout: &crate::store::Layout,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let at = cx.global::<Settings>().file.editor_position;
+        let stacked = at.stacked();
+        let terminal = div().flex_1().when(stacked, |d| d.min_h(px(120.)).w_full()).when(!stacked, |d| d.min_w(px(200.)).h_full()).child(terminal);
+        let area = div().flex().flex_1().min_w_0().min_h_0().h_full().when(stacked, |d| d.flex_col());
+        if !has_editor {
+            return area.child(terminal).into_any_element();
+        }
+        let editor = div()
+            .flex_none()
+            .relative()
+            .when(stacked, |d| d.h(relative(layout.editor_height)).min_h(px(160.)).w_full())
+            .when(!stacked, |d| d.w(relative(layout.editor_fraction)).min_w(px(240.)).h_full())
+            .on_drop(cx.listener(|this, p: &ExternalPaths, window, cx| this.open_dropped(p.paths(), window, cx)))
+            .child(editor)
+            .children(ui::drop_light(cx));
+        let divider = if stacked {
+            ui::splitter_h("split-editor").on_mouse_down(MouseButton::Left, cx.listener(|this, e, window, cx| this.start_drag("editor-height", e, window, cx)))
+        } else {
+            ui::splitter("split-editor").on_mouse_down(MouseButton::Left, cx.listener(|this, e, window, cx| this.start_drag("editor", e, window, cx)))
+        };
+        match at {
+            EditorPosition::Above => area.child(editor).child(divider).child(terminal),
+            EditorPosition::Right | EditorPosition::Below => area.child(terminal).child(divider).child(editor),
+        }
+        .into_any_element()
+    }
+
     fn start_drag(&mut self, kind: &'static str, e: &MouseDownEvent, window: &Window, cx: &App) {
         let x = f32::from(e.position.x);
         let rail = self.rail_width(cx);
@@ -4014,6 +4069,12 @@ impl WorkspaceView {
         self.drag = Some(match kind {
             "rail" => Drag::Rail { x0: x, w0: l.rail_width },
             "panel" => Drag::Panel { x0: x, w0: l.panel_width },
+            "editor-height" => {
+                let used = TITLE_BAR + if self.projects_on_top(cx) { 40. } else { 0. } + 5.;
+                let down = if cx.global::<Settings>().file.editor_position == EditorPosition::Above { 1. } else { -1. };
+                let total = (f32::from(window.viewport_size().height) - used).max(200.);
+                Drag::EditorHeight { y0: f32::from(e.position.y), f0: l.editor_height, total, down }
+            }
             _ => {
                 let used = rail + if l.panel.is_some() { l.panel_width + 5. } else { 0. } + 10.;
                 Drag::Editor { x0: x, f0: l.editor_fraction, total: (f32::from(window.viewport_size().width) - used).max(300.) }
@@ -4034,6 +4095,7 @@ impl WorkspaceView {
             Drag::Rail { x0, w0 } => l.rail_width = (w0 + x - x0).clamp(150., 420.),
             Drag::Panel { x0, w0 } => l.panel_width = (w0 + x - x0).clamp(180., 640.),
             Drag::Editor { x0, f0, total } => l.editor_fraction = (f0 - (x - x0) / total).clamp(0.15, 0.85),
+            Drag::EditorHeight { y0, f0, total, down } => l.editor_height = (f0 + down * (f32::from(e.position.y) - y0) / total).clamp(0.15, 0.85),
         }
         cx.notify();
     }
@@ -4189,23 +4251,7 @@ impl Render for WorkspaceView {
                                     .on_mouse_down(MouseButton::Left, cx.listener(|this, e, window, cx| this.start_drag("panel", e, window, cx))),
                             )
                         })
-                        .child(div().flex().flex_1().min_w_0().h_full().child(div().flex_1().min_w(px(200.)).h_full().child(terminal)).when(has_editor, |d| {
-                            d.child(
-                                ui::splitter("split-editor")
-                                    .on_mouse_down(MouseButton::Left, cx.listener(|this, e, window, cx| this.start_drag("editor", e, window, cx))),
-                            )
-                            .child(
-                                div()
-                                    .w(relative(layout.editor_fraction))
-                                    .min_w(px(240.))
-                                    .h_full()
-                                    .flex_none()
-                                    .relative()
-                                    .on_drop(cx.listener(|this, p: &ExternalPaths, window, cx| this.open_dropped(p.paths(), window, cx)))
-                                    .child(editor)
-                                    .children(ui::drop_light(cx)),
-                            )
-                        })),
+                        .child(self.render_work_area(terminal, editor, has_editor, &layout, cx)),
                 )
             })
             .when(!choosing, |d| d.child(bindings::layer(Scope::Anywhere, |_, _| {})))

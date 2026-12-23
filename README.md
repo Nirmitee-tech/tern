@@ -149,6 +149,9 @@ their history. How both comparisons were measured, and how to run them yourself,
 - **A minimap**, off until you turn it on in **Settings → Text editor**: the whole file as an outline beside its text,
   a plain bar for each line, with marks where the highlighted words or Find's matches are. Click or drag in it to
   scroll.
+- **Beside the terminal, or above or below it**: **Show the editor** in **Settings → Projects** (or **View → Show
+  the editor**) puts the editor across the window above or below the terminal, as many editors do. Drag the line
+  between them to resize.
 - **Right-click a file's tab** to show the file in Finder or in Files, copy its path (full, or relative to the project)
   or close it. Drag the tab onto a terminal to type its path.
 - **A new text file** to paste into and read (**Text** in the title bar, ⌥⌘N, or **File → New text file**). It is
@@ -381,6 +384,7 @@ current value, so the file always shows what you can set.
   "editor": {
     "minimap": false
   },
+  "editorPosition": "right",
   "colors": {
     "dark": { "accent": "#e9a84c" },
     "light": {}
@@ -401,6 +405,7 @@ current value, so the file always shows what you can set.
 | `fontSize` | The terminal's text size, 6–40. ⌘= and ⌘- change it until you quit; ⌘0 returns to this |
 | `terminalList` | `projects`: `"left"` (a list on the left) or `"top"` (a bar under the title bar). Also which lines each project shows under its name, and how strongly a terminal's colour tints its tab (0–1). `workspaces`: a section opens as one workspace. `workspaceNewTerminal`: where a workspace's **+** opens a terminal, `"tab"` (the shown tab's folder) or `"ask"` (a menu of its projects) |
 | `editor` | `minimap`: `true` for an outline of the open file beside its text |
+| `editorPosition` | Where the editor goes when files are open: `"right"` (beside the terminal), `"above"` or `"below"` it |
 | `colors` | Colours to change in the dark or light theme, as `"name": "#rrggbb"` |
 | `bindings` | Keys and mouse buttons changed in **Settings → Input bindings**, by action; an action that isn't here has its defaults, and `[]` gives it none. A key is `cmd-p`, `shift-cmd-g` or `f7`, a button `click`, `right-click`, `middle-click`, `mouse4` or `mouse5`, with the same `ctrl-`, `alt-`, `shift-` and `cmd-` before it. After it, `in terminal`, `in editor`, or for a button also `in terminalTabs`, `in editorTabs` or `in projectList`, keeps it to that part of the window |
 | `openLinksIn` | What opens a web link ⌘-clicked in a terminal: `"chrome"` (Google Chrome, or the default browser if Chrome isn't installed) or `"system"` (the default browser) |
