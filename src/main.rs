@@ -1,6 +1,7 @@
 //! Tern: a terminal-first workspace. Terminals with saved folders, a file browser, git status
 //! and an editor, in one small native app.
 
+mod about;
 mod actions;
 mod app;
 mod arrange;
@@ -67,7 +68,9 @@ gpui_kit::assets::icon_assets!(
         RotateCcw,
         Layers,
         CornerDownRight,
-        Focus
+        Focus,
+        Bug,
+        Info
     ]
 );
 

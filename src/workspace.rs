@@ -3110,6 +3110,29 @@ impl WorkspaceView {
             .into_any_element()
     }
 
+    /// The running version, small, wherever the settings button is. It opens what is new in it.
+    fn version_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        div()
+            .id("rail-version")
+            .flex_none()
+            .px(px(4.))
+            .rounded(px(5.))
+            .text_size(px(11.))
+            .text_color(c(theme::MUTED))
+            .hover(|s| s.bg(c(theme::HOVER)).text_color(c(theme::TEXT)))
+            .tooltip(ui::tooltip(format!("Tern {}: what's new", crate::update::current())))
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.open_settings_page(window, cx);
+                this.show_settings_section(crate::settings_page::Section::About, cx);
+            }))
+            .child(format!("v{}", crate::update::current()))
+    }
+
+    /// Report an issue as an icon, where there is no room for its name.
+    fn report_button(&self, cx: &App) -> Stateful<Div> {
+        ui::icon_button("rail-report", "icons/bug.svg", bindings::tip("Report an issue", "reportIssue", cx)).on_click(|_, _, cx| crate::about::report_issue(cx))
+    }
+
     /// Adds a project, or in Focus Mode a task.
     fn new_project_button(&self, cx: &mut Context<Self>) -> AnyElement {
         if self.ws.focus.on {
@@ -3218,7 +3241,9 @@ impl WorkspaceView {
                     .border_color(c(theme::LINE))
                     .child(self.new_project_button(cx))
                     .child(self.focus_button(cx))
-                    .child(self.settings_button(cx)),
+                    .child(self.report_button(cx))
+                    .child(self.settings_button(cx))
+                    .child(self.version_button(cx).px(px(2.)).text_size(px(10.))),
             )
             .relative()
             .child(bindings::layer(Scope::Projects, |_, _| {}))
@@ -3249,6 +3274,21 @@ impl WorkspaceView {
             .on_click(cx.listener(|this, _, window, cx| this.on_new_project(&NewProject, window, cx)))
             .child(ui::icon("icons/plus.svg", 16.))
             .child("New project");
+        let report = div()
+            .id("rail-report")
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .px(px(4.))
+            .rounded(px(5.))
+            .text_size(px(11.))
+            .text_color(c(theme::MUTED))
+            .hover(|s| s.bg(c(theme::HOVER)).text_color(c(theme::TEXT)))
+            .tooltip(ui::tooltip(bindings::tip("Report a problem or an idea on GitHub", "reportIssue", cx)))
+            .on_click(|_, _, cx| crate::about::report_issue(cx))
+            .child(ui::icon("icons/bug.svg", 12.))
+            .child(div().min_w_0().truncate().child("Report an issue"));
         div()
             .w(px(self.ws.layout.rail_width))
             .h_full()
@@ -3278,15 +3318,16 @@ impl WorkspaceView {
             .child(
                 div()
                     .flex()
+                    .flex_col()
                     .flex_none()
-                    .items_center()
-                    .gap(px(4.))
-                    .p(px(8.))
+                    .gap(px(5.))
+                    .px(px(8.))
+                    .pt(px(8.))
+                    .pb(px(5.))
                     .border_t_1()
                     .border_color(c(theme::LINE))
-                    .child(new_button)
-                    .child(self.focus_button(cx))
-                    .child(self.settings_button(cx)),
+                    .child(div().flex().items_center().gap(px(4.)).child(new_button).child(self.focus_button(cx)).child(self.settings_button(cx)))
+                    .child(div().flex().items_center().justify_between().gap(px(4.)).child(self.version_button(cx)).child(report)),
             )
             .relative()
             .child(bindings::layer(Scope::Projects, |_, _| {}))
@@ -3599,6 +3640,8 @@ impl WorkspaceView {
             )
             .child(self.new_project_button(cx))
             .child(self.focus_button(cx))
+            .child(self.version_button(cx))
+            .child(self.report_button(cx))
             .child(self.settings_button(cx))
             .relative()
             .child(bindings::layer(Scope::Projects, |_, _| {}))

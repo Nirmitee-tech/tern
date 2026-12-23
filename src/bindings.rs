@@ -372,6 +372,8 @@ pub fn commands() -> Vec<Command> {
         cmd("newWindow", "New window", General, &["shift-cmd-n"], Box::new(NewWindow)).listed("icons/panel-left.svg", &[]),
         cmd("openFolder", "Open folder…", General, &["cmd-o"], Box::new(OpenFolder)).listed("icons/folder-open.svg", &["workspace"]),
         cmd("checkForUpdates", "Check for updates", General, &[], Box::new(CheckForUpdates)).listed("icons/download.svg", &["version", "upgrade"]),
+        cmd("reportIssue", "Report an issue", General, &[], Box::new(ReportIssue))
+            .listed("icons/bug.svg", &["bug", "feedback", "problem", "feature", "idea", "help", "github"]),
         // In the menus or a shortcut only.
         cmd("commandPalette", "Command palette…", General, &["shift-cmd-p"], Box::new(CommandPalette)),
         cmd("closeWindow", "Close window", General, &["shift-cmd-w"], Box::new(CloseWindow)),

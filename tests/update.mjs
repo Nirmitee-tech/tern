@@ -212,6 +212,11 @@ try {
   await send({ cmd: 'settings_page', op: 'open' });
   await send({ cmd: 'settings_page', op: 'section', value: 'updates' });
   await shot('update-5-settings.png');
+  // Settings > About Tern is still about the version that runs, until the restart (#72).
+  await send({ cmd: 'settings_page', op: 'section', value: 'about' });
+  const { about } = await send({ cmd: 'state' });
+  check(about.version === u.current && about.version !== '9.9.9', `About Tern shows the running version, not the installed one (${about.version})`);
+  await shot('update-6-about.png');
   await send({ cmd: 'settings_page', op: 'close' });
 
   // Restart, clicked as you click it: the click arrives while its window is busy with it, and the
@@ -228,7 +233,7 @@ try {
     return s;
   };
   const click = (p) => send({ cmd: 'mouse', kind: 'click', x: p.x, y: p.y });
-  const CARD_RESTART = { x: 72, y: 805 }; // the card's button, above the settings button
+  const CARD_RESTART = { x: 72, y: 786 }; // the card's button, above the settings button
   const PAGE_RESTART = { x: 854, y: 209 }; // Settings > Updates
   const running = () => child.exitCode === null && child.signalCode === null;
   const program = (s) => s.workspaces[0]?.terminals[0]?.process;

@@ -100,6 +100,7 @@ checksums, and `--universal` to build one app for Apple silicon and Intel Macs, 
 | `src/control.rs` | The local socket used by the `tern` command and by the tests |
 | `src/browser.rs` | Opening web links from terminals, in Chrome or the default browser |
 | `src/update.rs` | Updates from GitHub releases: checking, downloading, checking the download, replacing the app |
+| `src/about.rs` | What Settings → About Tern says: what's new in this version (`assets/whats-new.md`, compiled in), the details for a bug report, reporting an issue |
 | `src/remote.rs`, `src/tether.rs` | Remote Access: its button and panel with the QR code; installing, starting and stopping Tether, and reading its state |
 | `src/procinfo.rs`, `src/paths.rs`, `src/ui.rs` | Helpers |
 | `bin/tern` | The `tern <file>` shell command |
@@ -136,6 +137,7 @@ node tests/empty-project.mjs                 # a project with no terminal: it st
 node tests/focus.mjs                         # Focus Mode: adding tasks, only their terminals as tabs, switching, editing, a closed terminal, a restart, leaving
 node tests/panes.mjs                         # each project's own files and panels over a restart, from an older state.json, and as groups change
 node tests/update.mjs                        # the updater against a release made on disk: when it checks, offer, checksum, install, restart
+node tests/about.mjs                         # the version under the project list, Settings → About Tern, Report an issue (uses your clipboard)
 node tests/remote.mjs                        # Remote Access with stand-ins for brew and tether: install, start, a Tether account, the link, stop (uses your clipboard)
 node tests/paste.mjs                         # ⌘V: text, and an image as Ctrl+V for Claude Code and Codex (uses your clipboard)
 node tests/gitpanel.mjs                      # the Git header: a long branch name, pull and push; reverting a folder
@@ -244,11 +246,15 @@ It runs `scripts/auto-release.mjs`, which:
   or `scripts/bundle.sh`): docs, tests or CI alone make no release;
 - goes up the step you chose, or by default a minor version when a `feat/` branch was merged since the last
   release (0.4.1 → 0.5.0), else a patch version (0.4.1 → 0.4.2);
-- sets the version in `Cargo.toml` and `Cargo.lock`, commits `Release vX.Y.Z`, tags it and pushes both.
-  `node scripts/auto-release.mjs --dry-run` says what it would do.
+- sets the version in `Cargo.toml` and `Cargo.lock`, writes `assets/whats-new.md`, commits `Release vX.Y.Z`, tags it
+  and pushes both. `node scripts/auto-release.mjs --dry-run` says what it would do, and shows the notes.
 
 So never change the version in a pull request. To release from your own machine instead, run
-`scripts/release.sh 1.0.0` from an up-to-date `main`: it sets the version, commits, tags and pushes.
+`scripts/release.sh 1.0.0` from an up-to-date `main`: it does the same.
+
+`assets/whats-new.md` is what **Settings → About Tern** lists for the version (`scripts/whats-new.mjs` writes it): the
+titles of the pull requests merged since the last one that changed the app, with `feat/` branches under New, `perf/`
+under Improved and `fix/` under Fixed. So title a pull request for the people who use Tern, not for its reviewers.
 
 The workflow pushes with a deploy key, because a push with GitHub's own workflow token starts no other workflow and
 can't pass `main`'s protection. Setting it up, once (`gh` signed in as a repository admin):
@@ -285,8 +291,9 @@ macOS 13 and 14, right-click → **Open**). Signing with a Developer ID and nota
 Tern is macOS-only today, but most of it isn't. GPUI and alacritty_terminal run on Windows and Linux. The
 macOS-specific parts are:
 
-- `src/procinfo.rs`: reading a terminal's folder and running program (`proc_pidinfo`, `tcgetpgrp`). Linux can read
-  `/proc`; Windows needs the shell to report its folder.
+- `src/procinfo.rs`: reading a terminal's folder and running program (`proc_pidinfo`, `tcgetpgrp`), and the macOS
+  version and chip for a bug report (`sysctlbyname`). Linux can read `/proc`; Windows needs the shell to report its
+  folder.
 - `src/control.rs`: a Unix socket for the `tern` command and tests (a named pipe on Windows).
 - `src/terminal/mod.rs`: the shell runs on a Unix pty, `$SHELL` with `-l`, and `PATH` is joined with `:`.
 - `src/update.rs`: the updater runs `curl`, `ditto`, `shasum`, `plutil` and `codesign`, and reopens the app with `open`.
