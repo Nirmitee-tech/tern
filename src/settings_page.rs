@@ -30,6 +30,7 @@ pub enum SettingsEvent {
 pub enum Section {
     Appearance,
     Terminal,
+    Editor,
     Projects,
     Bindings,
     File,
@@ -37,12 +38,14 @@ pub enum Section {
 }
 
 impl Section {
-    pub const ALL: [Section; 6] = [Section::Appearance, Section::Terminal, Section::Projects, Section::Bindings, Section::File, Section::Updates];
+    pub const ALL: [Section; 7] =
+        [Section::Appearance, Section::Terminal, Section::Editor, Section::Projects, Section::Bindings, Section::File, Section::Updates];
 
     fn title(self) -> &'static str {
         match self {
             Section::Appearance => "Appearance",
             Section::Terminal => "Terminal",
+            Section::Editor => "Text editor",
             Section::Projects => "Projects",
             Section::Bindings => "Input bindings",
             Section::File => "Settings file",
@@ -54,6 +57,7 @@ impl Section {
         match self {
             Section::Appearance => "icons/palette.svg",
             Section::Terminal => "icons/terminal.svg",
+            Section::Editor => "icons/file-code.svg",
             Section::Projects => "icons/panel-left.svg",
             Section::Bindings => "icons/keyboard.svg",
             Section::File => "icons/file-text.svg",
@@ -65,6 +69,7 @@ impl Section {
         match self {
             Section::Appearance => "How Tern looks.",
             Section::Terminal => "The text in your terminals, and the links in it.",
+            Section::Editor => "How the files you open are shown.",
             Section::Projects => "Where your projects go, and what each one shows.",
             Section::Bindings => "The keys and mouse buttons for everything Tern does. Select one to change it.",
             Section::File => "Every setting lives in one JSON file. This page writes to it as you change things.",
@@ -77,6 +82,7 @@ impl Section {
         match self {
             Section::Appearance => "appearance",
             Section::Terminal => "terminal",
+            Section::Editor => "editor",
             Section::Projects => "projects",
             Section::Bindings => "bindings",
             Section::File => "file",
@@ -334,6 +340,18 @@ impl SettingsPage {
         vec![text, group("Links", vec![links])]
     }
 
+    fn editor(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let minimap = cx.global::<Settings>().file.editor.minimap;
+        vec![group(
+            "Beside the text",
+            vec![row(
+                "Minimap",
+                "An outline of the whole file, with marks where the highlighted word or Find's matches are. Click or drag in it to scroll.",
+                Switch::new("minimap").checked(minimap).on_click(|on, _, cx| crate::app::set_minimap(*on, cx)),
+            )],
+        )]
+    }
+
     fn projects(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let l = cx.global::<Settings>().file.terminal_list.clone();
         let top = l.projects == ProjectList::Top;
@@ -488,7 +506,7 @@ impl SettingsPage {
     }
 
     /// Test hooks: "section" (a section's key), "toggle" ("folder", "branch", "program"),
-    /// "font_size" (a number), "projects" ("left"/"top"), "open_file" (as "Open in editor").
+    /// "font_size" (a number), "minimap" (true/false), "projects" ("left"/"top"), "open_file" (as "Open in editor").
     /// The Input bindings section's are BindingsPage::test_op's, after "bindings_".
     pub fn test_op(&mut self, op: &str, arg: &serde_json::Value, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(op) = op.strip_prefix("bindings_") {
@@ -507,6 +525,7 @@ impl SettingsPage {
                 settings::update(cx, |f| f.font_size = size.clamp(*FONT_SIZES.start(), *FONT_SIZES.end()));
             }
             "projects" => crate::app::set_project_list(arg.as_str().unwrap_or("left"), cx),
+            "minimap" => crate::app::set_minimap(arg.as_bool().unwrap_or(true), cx),
             "workspaces" => crate::app::set_workspaces(arg.as_bool().unwrap_or(true), cx),
             "workspace_new_terminal" => crate::app::set_workspace_new_terminal(arg.as_str().unwrap_or("tab"), cx),
             "open_file" => {
@@ -543,6 +562,7 @@ impl Render for SettingsPage {
         let groups = match section {
             Section::Appearance => self.appearance(cx),
             Section::Terminal => self.terminal(cx),
+            Section::Editor => self.editor(cx),
             Section::Projects => self.projects(cx),
             Section::Bindings => vec![self.bindings_page(window, cx).into_any_element()],
             Section::File => self.file(cx),

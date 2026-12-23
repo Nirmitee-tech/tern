@@ -371,6 +371,21 @@ Scope rule: few features. A new feature has to serve one of the four above.
     else changed): startup 0.57–1.08 s before and 0.56–1.13 s after; idle 57–61 MB and 57–62 MB; idle CPU 0–0.3% and
     0–0.2%; every project open 64–66 MB and 65–66 MB; four hidden projects printing 0.4% and 0.3–0.4%; the burst
     0.80–0.86 s of CPU and 0.80–0.84 s; settled 78–79 MB and 79 MB. Release binary 330 KB larger.
+41. **Highlights in the editor, and a minimap** (2026-12-23, issue #103). Asked for: a word clicked in an open file
+    shows its other uses, Find shows all its matches at once, and a minimap marks both, without drawing the file's
+    characters again. `src/marks.rs` keeps the places that stand out in each open file: the uses of the word at the
+    cursor or of the text selected, or Find's matches while Find is open. It looks again only when the text, the
+    selection or the search has changed, in the background, and the editor draws them as its own decorations, which
+    move along with edits. `src/minimap.rs`, off until Settings → Text editor turns it on, draws a bar for each line
+    with its indent and length (two bytes a line), and rows of several lines averaged once the file is taller than the
+    window, so the whole file always fits. Measured on an M4 Pro (release builds) in a file of 9 MB and 200,000 lines,
+    with the minimap off and on: a step of scrolling 1.0 and 1.3 ms of CPU, 1.0 and 2.2 ms with a word marked that is
+    on nearly every line, and a key typed 28 and 38 ms (27 ms before this change). Once drawn, that file takes 390–435
+    MB with the minimap off, and took 403–413 MB before. `tests/bench-projects.mjs`, six runs each of `main` and this
+    change in turns, minimap off, with Tern's window behind others, which makes every number lighter than in use:
+    startup 0.47–1.17 s before and 0.47–1.20 s after; idle 58–120 MB and 58–80 MB; idle CPU 0–0.7% and 0–0.4%; every
+    project open 66–120 MB and 66–89 MB; four hidden projects printing 0.5–0.6% and 0.5–1.3% (0.6% in the middle for
+    both); the burst 0.73–1.17 s of CPU and 0.73–1.12 s; settled 79–133 MB and 79–119 MB. Release binary 92 KB larger.
 
 ## Decisions and why
 
@@ -532,6 +547,9 @@ Scope rule: few features. A new feature has to serve one of the four above.
 | In Focus Mode a new terminal joins the task on screen, and one no task has is offered as a task | Every tab on screen is a task's, so a terminal in none would open out of sight. With no task yet, ⌘T asks for one. |
 | ⌘E goes back to the task shown before, not to the next in the list | Issue #75 asks for two tasks at a time as the usual case, where both are the same; with three, going back is what ⌘Tab does between apps. ⌘1…⌘9 pick a task by its place. |
 | The card that adds a task keeps the keyboard, whatever is shown behind it | It is an overlay, not a window. A terminal that closes, or one a new project opens, takes the keyboard for itself as it is shown, and Enter would go to a shell. |
+| The highlighted uses are the same word in the text, not the same variable | Issue #103. Telling two variables of one name apart takes a language server, or following every name in the file on each click. A word is matched whole and with the same capitals, and one with no other use is not marked. |
+| The minimap is off by default, and draws bars, never characters | Issue #103 asked for an outline to put marks on. It takes 84 px from the text, and small text would be shaped and drawn a second time for the whole file. |
+| The selection covers less than it did, in a stronger colour that looks the same | The editor draws decorations under its selection and under a grey of its own on Find's matches. At 80% they hid the marks. Now 40%, and what goes under a match is worked out so that the two together keep the hue of the theme's `searchMatch`, a little lighter or darker (`theme::under_match`): the grey can't be cancelled altogether. The grey is drawn only while the window is in front, so behind other windows the match colour is used as it is. |
 
 Measure memory and CPU (`node tests/measure.mjs`) before and after changes: several obvious choices measured worse.
 

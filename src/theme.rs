@@ -210,10 +210,46 @@ pub fn rgba(r: u8, g: u8, b: u8) -> Hsla {
     Rgba { r: r as f32 / 255., g: g as f32 / 255., b: b as f32 / 255., a: 1. }.into()
 }
 
-/// `a` moved `t` of the way towards `b` (0 = a, 1 = b).
+/// How much the selection covers what is under it: the highlighted words and Find's matches (src/marks.rs) are, and
+/// show through.
+const SELECTION_COVERS: f32 = 0.4;
+
+/// The selection: over the editor's background it is `SELECTION` at four fifths, with the rest of the colour in a
+/// layer that covers less.
+fn selection() -> Hsla {
+    see_through(hex(BG), hex(SELECTION))
+}
+
+fn see_through(background: u32, selection: u32) -> Hsla {
+    hexa(mix(background, selection, 0.8 / SELECTION_COVERS), SELECTION_COVERS)
+}
+
+/// What to draw under one of Find's matches, which the editor covers with a grey of its own.
+pub fn under_match() -> Hsla {
+    hexa(under_grey(selection(), hex(MATCH)), 1.)
+}
+
+/// What looks like `wanted` once the editor's grey for a match is over it: the selection's colour with a tenth of its
+/// saturation. Not every colour can be had through the grey. One that can't is made lighter or darker, or it would
+/// turn brown or green.
+fn under_grey(selection: Hsla, wanted: u32) -> u32 {
+    let grey = Rgba::from(Hsla { s: 0.1, a: 1., ..selection });
+    let grey = [grey.r, grey.g, grey.b].iter().fold(0, |hex, ch| hex << 8 | (ch * 255.).round() as u32);
+    let ch = |v: u32, shift: u32| ((v >> shift) & 0xff) as f32;
+    let (mut least, mut most) = (0f32, f32::MAX);
+    for shift in [16, 8, 0] {
+        let (from_grey, own) = (ch(grey, shift) * SELECTION_COVERS, ch(wanted, shift).max(1.));
+        least = least.max(from_grey / own);
+        most = most.min((from_grey + 255. * (1. - SELECTION_COVERS)) / own);
+    }
+    let light = least.max(1.).min(most).clamp(0.75, 1.3);
+    mix(grey, mix(0, wanted, light), 1. / (1. - SELECTION_COVERS))
+}
+
+/// `a` moved `t` of the way towards `b` (0 = a, 1 = b, and past it above 1).
 pub fn mix(a: u32, b: u32, t: f32) -> u32 {
     let ch = |v: u32, shift: u32| ((v >> shift) & 0xff) as f32;
-    let one = |shift: u32| ((ch(a, shift) + (ch(b, shift) - ch(a, shift)) * t).round() as u32) << shift;
+    let one = |shift: u32| ((ch(a, shift) + (ch(b, shift) - ch(a, shift)) * t).round().clamp(0., 255.) as u32) << shift;
     one(16) | one(8) | one(0)
 }
 
@@ -261,7 +297,7 @@ pub fn apply(cx: &mut App) {
         k.secondary_foreground = c(TEXT);
         k.caret = c(AMBER);
         k.ring = ca(AMBER, 0.6);
-        k.selection = ca(SELECTION, 0.8);
+        k.selection = selection();
         k.input = c(LINE_STRONG);
         k.list = c(RAIL);
         k.list_hover = c(HOVER);
@@ -329,6 +365,36 @@ mod tests {
         assert_eq!(names.len(), COUNT);
         assert_eq!(ANSI_BRIGHT_WHITE as usize, COUNT - 1);
         assert_eq!(ANSI_BRIGHT_WHITE as usize - ANSI_BLACK as usize, 15);
+    }
+
+    /// `top` laid over `under`, as drawn.
+    fn over(under: u32, top: Hsla) -> [f32; 3] {
+        let top = Rgba::from(top);
+        let ch = |shift: u32| ((under >> shift) & 0xff) as f32;
+        [(16, top.r), (8, top.g), (0, top.b)].map(|(shift, v)| ch(shift) * (1. - top.a) + v * 255. * top.a)
+    }
+
+    #[test]
+    fn what_is_under_the_selection_shows_through_and_it_looks_the_same() {
+        for palette in [DARK, LIGHT] {
+            let selection = see_through(palette[BG as usize], palette[SELECTION as usize]);
+            let was = over(palette[BG as usize], hexa(palette[SELECTION as usize], 0.8));
+            let is = over(palette[BG as usize], selection);
+            assert!(was.iter().zip(is).all(|(a, b)| (a - b).abs() < 1.5), "{was:?} {is:?}");
+        }
+        assert_eq!(mix(0x000000, 0x90f010, 2.), 0xffff20, "past the second colour, no channel runs into the next");
+    }
+
+    #[test]
+    fn a_match_keeps_its_hue_under_the_editors_grey() {
+        for palette in [DARK, LIGHT] {
+            let selection = see_through(palette[BG as usize], palette[SELECTION as usize]);
+            let wanted = palette[MATCH as usize];
+            let [r, g, b] = over(under_grey(selection, wanted), Hsla { s: 0.1, ..selection }).map(|v| v / 255.);
+            let (seen, own) = (Hsla::from(Rgba { r, g, b, a: 1. }), hexa(wanted, 1.));
+            assert!((seen.h - own.h).abs() * 360. < 10., "{seen:?} {own:?}");
+            assert!((seen.l - own.l).abs() < 0.15, "{seen:?} {own:?}");
+        }
     }
 
     #[test]

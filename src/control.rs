@@ -135,13 +135,14 @@ fn handle(req: &Value, testing: bool, cx: &mut App) -> Value {
         "prompt" => answer_prompt(req["answer"].as_str().unwrap_or(""), cx),
         "settings" => {
             // Settings as the menus change them: "theme" (dark/light/system), "detail"
-            // (folder/branch/program, toggled), "projects" (left/top), "workspaces" (on/off),
+            // (folder/branch/program, toggled), "projects" (left/top), "minimap" and "workspaces" (on/off),
             // "new_terminal_in" (tab/ask), "check" (read settings.json now), "open" (in the editor).
             let value = req["value"].as_str().unwrap_or("");
             match req["op"].as_str().unwrap_or("") {
                 "theme" => app::set_theme(value, cx),
                 "detail" => app::toggle_list_detail(value, cx),
                 "projects" => app::set_project_list(value, cx),
+                "minimap" => app::set_minimap(value == "on", cx),
                 "workspaces" => app::set_workspaces(value == "on", cx),
                 "new_terminal_in" => app::set_workspace_new_terminal(value, cx),
                 "check" => crate::settings::check_file_now(cx),

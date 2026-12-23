@@ -20,7 +20,10 @@ use crate::definition::{self, Found};
 use crate::explorer::{DraggedPath, copy_path};
 use crate::git::{self, DiffBase, FileStatus};
 use crate::markdown::{Rendered, RenderedEvent, is_markdown};
+use crate::marks::Marks;
+use crate::minimap::Minimap;
 use crate::paths;
+use crate::settings::Settings;
 use crate::theme::{self, c, ca};
 use crate::ui;
 
@@ -57,6 +60,8 @@ enum Body {
         rendered: Option<(Entity<Rendered>, Subscription)>,
         /// Where the names in it lead, for a language Tern can follow them in.
         lookups: Option<Rc<Lookups>>,
+        /// The word's other uses, or Find's matches, that stand out in it.
+        marks: Entity<Marks>,
         _sub: Subscription,
     },
     /// The picture goes from memory with its tab: GPUI's own cache keeps every image ever shown.
@@ -171,6 +176,8 @@ pub struct EditorArea {
     following: Task<()>,
     /// Whether a mouse button was down when the pointer last moved over the text: something is being dragged.
     dragging: Rc<Cell<bool>>,
+    /// The outline beside the text on screen, while the setting is on.
+    minimap: Option<Entity<Minimap>>,
 }
 
 impl EventEmitter<EditorEvent> for EditorArea {}
@@ -432,6 +439,7 @@ impl EditorArea {
             folders: Rc::default(),
             following: Task::ready(()),
             dragging: Rc::default(),
+            minimap: None,
         }
     }
 
@@ -619,8 +627,9 @@ impl EditorArea {
             }
             state
         });
+        let marks = cx.new(|cx| Marks::new(&state, cx));
         let sub = watch_edits(&state, cx);
-        Body::Text { state, saved: text, dirty: false, is_new, rendered: None, lookups, _sub: sub }
+        Body::Text { state, saved: text, dirty: false, is_new, rendered: None, lookups, marks, _sub: sub }
     }
 
     /// A name for a new untitled file that no open tab has: Untitled-1, Untitled-2…
@@ -723,6 +732,7 @@ impl EditorArea {
     pub fn take_tabs(&mut self, unsaved_only: bool, cx: &mut Context<Self>) -> Moved {
         let tabs = std::mem::take(&mut self.tabs);
         self.active = None;
+        self.minimap = None;
         self.changed(cx);
         Moved(tabs.into_iter().filter(|t| !unsaved_only || t.is_dirty()).map(|t| Tab { preview: false, ..t }).collect())
     }
@@ -1253,6 +1263,29 @@ impl EditorArea {
         self.followable().map_or(serde_json::Value::Null, |(_, _, lookups)| lookups.test_state())
     }
 
+    // ---------- minimap ----------
+
+    /// Have a minimap of the text on screen, or none: with the setting off, and beside what isn't a file's text.
+    fn update_minimap(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let on = cx.global::<Settings>().file.editor.minimap;
+        self.minimap = match &self.tabs[ix].body {
+            Body::Text { state, marks, rendered: None, .. } if on => match self.minimap.take() {
+                Some(map) if map.read(cx).is_of(state) => Some(map),
+                _ => Some(cx.new(|_| Minimap::new(state.clone(), marks.clone()))),
+            },
+            _ => None,
+        };
+    }
+
+    /// What stands out in the active file's text, and its minimap (tests).
+    pub fn test_marks(&self, cx: &App) -> (Option<serde_json::Value>, Option<serde_json::Value>) {
+        let marks = match self.active.and_then(|i| self.tabs.get(i)).map(|t| &t.body) {
+            Some(Body::Text { marks, .. }) => Some(marks.read(cx).test_state(cx)),
+            _ => None,
+        };
+        (marks, self.minimap.as_ref().map(|map| map.read(cx).test_state(cx)))
+    }
+
     // ---------- Markdown shown formatted ----------
 
     /// The editor is no longer on screen, with its project or behind the Settings page.
@@ -1354,6 +1387,8 @@ impl EditorArea {
             return;
         }
         self.tabs.remove(ix);
+        // It may be of the closed file, and with no tab left nothing is drawn that would make it let go of the text.
+        self.minimap = None;
         self.active = match self.active {
             _ if self.tabs.is_empty() => None,
             Some(a) if a > ix => Some(a - 1),
@@ -1734,7 +1769,14 @@ impl EditorArea {
         match &tab.body {
             Body::Conflict { read, view, busy, .. } => self.render_conflict(ix, read, view, *busy, cx),
             Body::Text { rendered: Some((view, _)), .. } => view.clone().into_any_element(),
-            Body::Text { state, .. } => Editor::new(state).bordered(false).h_full().into_any_element(),
+            Body::Text { state, .. } => {
+                let editor = Editor::new(state).bordered(false).h_full();
+                match &self.minimap {
+                    // After the text, whose place on screen it shows as this same frame lays it out.
+                    Some(map) => div().size_full().flex().child(div().flex_1().min_w_0().h_full().child(editor)).child(map.clone()).into_any_element(),
+                    None => editor.into_any_element(),
+                }
+            }
             // Committed, staged away or reverted while the diff was open.
             Body::Diff { patch, commit: None, .. } if patch.trim().is_empty() => {
                 div().size_full().flex().items_center().justify_center().text_color(c(theme::MUTED)).child("No changes left to show here.").into_any_element()
@@ -1790,6 +1832,10 @@ impl Render for EditorArea {
         let Some(ix) = self.active.filter(|i| *i < self.tabs.len()) else { return div().into_any_element() };
         // Here, because many things change which tab is on screen, and each draws it.
         self.hide_rendered(Some(ix), window, cx);
+        self.update_minimap(ix, cx);
+        if let Body::Text { marks, .. } = &self.tabs[ix].body {
+            marks.update(cx, |marks, cx| marks.set_in_front(window.is_window_active(), cx));
+        }
         // Commands act where the keyboard is: a mouse button over the editor puts it there, as a click does.
         let me = cx.weak_entity();
         let focus = move |window: &mut Window, cx: &mut App| {
