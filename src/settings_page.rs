@@ -11,6 +11,7 @@ use gpui_kit::component::{Sizable, Size as ControlSize};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use crate::about;
 use crate::actions::CloseSettings;
 use crate::bindings;
 use crate::bindings_page::BindingsPage;
@@ -35,11 +36,12 @@ pub enum Section {
     Bindings,
     File,
     Updates,
+    About,
 }
 
 impl Section {
-    pub const ALL: [Section; 7] =
-        [Section::Appearance, Section::Terminal, Section::Editor, Section::Projects, Section::Bindings, Section::File, Section::Updates];
+    pub const ALL: [Section; 8] =
+        [Section::Appearance, Section::Terminal, Section::Editor, Section::Projects, Section::Bindings, Section::File, Section::Updates, Section::About];
 
     fn title(self) -> &'static str {
         match self {
@@ -50,6 +52,7 @@ impl Section {
             Section::Bindings => "Input bindings",
             Section::File => "Settings file",
             Section::Updates => "Updates",
+            Section::About => "About Tern",
         }
     }
 
@@ -62,6 +65,7 @@ impl Section {
             Section::Bindings => "icons/keyboard.svg",
             Section::File => "icons/file-text.svg",
             Section::Updates => "icons/circle-arrow-up.svg",
+            Section::About => "icons/info.svg",
         }
     }
 
@@ -74,6 +78,7 @@ impl Section {
             Section::Bindings => "The keys and mouse buttons for everything Tern does. Select one to change it.",
             Section::File => "Every setting lives in one JSON file. This page writes to it as you change things.",
             Section::Updates => "New versions of Tern, from its releases on GitHub.",
+            Section::About => "The version you are running, what is new in it, and where to report a problem.",
         }
     }
 
@@ -87,6 +92,7 @@ impl Section {
             Section::Bindings => "bindings",
             Section::File => "file",
             Section::Updates => "updates",
+            Section::About => "about",
         }
     }
 
@@ -505,6 +511,46 @@ impl SettingsPage {
         )]
     }
 
+    fn about(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let system = crate::procinfo::system();
+        // An update that is installed runs from the next start: until then this page is still about the old one.
+        let detail = match &cx.global::<Updates>().status {
+            Status::Ready(r) => format!("{system}. Tern {} is installed and runs after a restart.", r.version),
+            _ => system,
+        };
+        let copy = ui::small_button("copy-details", "Copy")
+            .tooltip(ui::tooltip("Copy these versions for a bug report"))
+            .on_click(|_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(about::details())));
+        let version = group("Version", vec![row(format!("Tern {}", update::current()), detail, copy)]);
+        let github = group(
+            "GitHub",
+            vec![
+                row(
+                    "GitHub repository",
+                    about::REPOSITORY.trim_start_matches("https://"),
+                    ui::small_button("open-repository", "Open").on_click(|_, _, cx| crate::browser::open_page(about::REPOSITORY, cx)),
+                ),
+                row(
+                    "Have an issue?",
+                    "Choose a template and write it on GitHub. Tern sends nothing by itself.",
+                    ui::small_button("report-issue", "Click here").on_click(|_, _, cx| about::report_issue(cx)),
+                ),
+            ],
+        );
+        let parts = about::whats_new();
+        let notes = if parts.is_empty() {
+            row(
+                "No release notes in this build",
+                "The notes of every version are on GitHub.",
+                ui::small_button("open-releases", "See releases").on_click(|_, _, cx| crate::browser::open_page(about::RELEASES, cx)),
+            )
+        } else {
+            div().flex().flex_col().gap(px(14.)).px(px(16.)).py(px(14.)).children(parts.into_iter().map(changes)).into_any_element()
+        };
+        // The links before the notes: a big release's list is long.
+        vec![version, github, group(format!("What's new in {}", update::current()), vec![notes])]
+    }
+
     /// Test hooks: "section" (a section's key), "toggle" ("folder", "branch", "program"),
     /// "font_size" (a number), "minimap" (true/false), "projects" ("left"/"top"), "open_file" (as "Open in editor").
     /// The Input bindings section's are BindingsPage::test_op's, after "bindings_".
@@ -567,6 +613,7 @@ impl Render for SettingsPage {
             Section::Bindings => vec![self.bindings_page(window, cx).into_any_element()],
             Section::File => self.file(cx),
             Section::Updates => self.updates(cx),
+            Section::About => self.about(cx),
         };
         let card = self.bindings.clone().and_then(|b| b.update(cx, |b, cx| b.card(cx)));
         div()
@@ -608,13 +655,13 @@ impl Render for SettingsPage {
 // ---------- building blocks ----------
 
 /// A titled card of settings rows.
-pub fn group(title: &'static str, rows: Vec<AnyElement>) -> AnyElement {
+pub fn group(title: impl Into<SharedString>, rows: Vec<AnyElement>) -> AnyElement {
     let n = rows.len();
     div()
         .flex()
         .flex_col()
         .gap(px(8.))
-        .child(div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(c(theme::MUTED)).child(title))
+        .child(div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(c(theme::MUTED)).child(title.into()))
         .child(
             div()
                 .flex()
@@ -648,6 +695,24 @@ fn row(title: impl Into<SharedString>, detail: impl Into<SharedString>, control:
         )
         .child(div().flex_none().child(control))
         .into_any_element()
+}
+
+/// Some of what is new in a version: a heading and its changes.
+fn changes(part: about::Part) -> Div {
+    let change = |text: &'static str| {
+        div()
+            .flex()
+            .gap(px(8.))
+            .child(div().flex_none().text_color(c(theme::FAINT)).child("•"))
+            .child(div().flex_1().min_w_0().text_color(c(theme::TEXT_SOFT)).child(text))
+    };
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(5.))
+        .text_size(px(12.5))
+        .child(div().font_weight(FontWeight::MEDIUM).text_color(c(theme::TEXT)).child(part.heading))
+        .children(part.changes.into_iter().map(change))
 }
 
 /// One choice of a segmented control: its element id, its label, whether it is the one chosen, and

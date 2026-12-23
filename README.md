@@ -255,6 +255,11 @@ their history. How both comparisons were measured, and how to run them yourself,
   checks it and puts it in place of the app; **Restart** then opens the new version, with your terminals back in their
   folders.
   **Tern → Check for Updates…** and **Settings → Updates** check at once.
+- **The version you run, and what is new in it.** The version is at the bottom of the project list; click it for
+  **Settings → About Tern**, which lists that version's features, improvements and fixes, also offline.
+- **Report an issue**, next to the version (and in the command palette and the **Help** menu), opens Tern's issue
+  templates on GitHub in your default browser. Tern adds nothing to it: **Copy** in **Settings → About Tern** copies
+  your Tern and macOS versions, to paste in if you want to.
 
 ## Install
 

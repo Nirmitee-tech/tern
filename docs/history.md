@@ -386,6 +386,17 @@ Scope rule: few features. A new feature has to serve one of the four above.
     startup 0.47–1.17 s before and 0.47–1.20 s after; idle 58–120 MB and 58–80 MB; idle CPU 0–0.7% and 0–0.4%; every
     project open 66–120 MB and 66–89 MB; four hidden projects printing 0.5–0.6% and 0.5–1.3% (0.6% in the middle for
     both); the burst 0.73–1.17 s of CPU and 0.73–1.12 s; settled 79–133 MB and 79–119 MB. Release binary 92 KB larger.
+42. **The version, what is new in it, and reporting an issue** (2026-12-22, issue #72). The running version sits in a
+    line under the project list's buttons, with **Report an issue** next to it: that corner is Tern's own, and a
+    status bar along the bottom would have taken a row from every terminal. With the list collapsed they go under its
+    squares; with the projects on top, beside the settings button. The version opens **Settings → About Tern**, a
+    section of its own rather than part of Updates, which is about the version you don't have yet. What's new is
+    compiled in: the release writes `assets/whats-new.md` from the titles of the merged pull requests, sorted by
+    their branches' types, and commits it with the version. So it is always the running build's, shows offline and
+    asks GitHub nothing; fetching the release's notes would have needed the API again, and a state for loading and one
+    for failing. A file for another version isn't shown: the section then says there are no notes and links to the
+    releases. Report an issue only opens GitHub's template chooser, in the default browser whatever `openLinksIn`
+    says, since that is for links in terminals; the versions a report needs are there to copy, and nothing is sent.
 
 ## Decisions and why
 

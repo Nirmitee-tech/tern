@@ -38,6 +38,7 @@ actions!(
         OpenSettings,
         CloseSettings,
         CheckForUpdates,
+        ReportIssue,
         CommandPalette,
         QuickOpen,
         FormatDocument,

@@ -371,6 +371,7 @@ pub fn set_menus(cx: &mut App) {
         ]),
         Menu::new("View").items(view),
         Menu::new("Window").items([MenuItem::action("Minimize", Minimize), MenuItem::action("Zoom", Zoom)]),
+        Menu::new("Help").items([MenuItem::action("Report an issue", ReportIssue)]),
     ]);
 }
 
@@ -386,6 +387,7 @@ pub fn register_global_actions(cx: &mut App) {
     cx.on_action(|a: &OpenRecent, cx| open_workspace(&a.id, None, cx));
     cx.on_action(|_: &OpenSettings, cx| open_settings(cx));
     cx.on_action(|_: &CheckForUpdates, cx| check_for_updates(cx));
+    cx.on_action(|_: &ReportIssue, cx| crate::about::report_issue(cx));
     cx.on_action(|a: &SetTheme, cx| set_theme(&a.theme, cx));
     cx.on_action(|a: &ToggleListDetail, cx| toggle_list_detail(&a.detail, cx));
     cx.on_action(|a: &SetProjectList, cx| set_project_list(&a.at, cx));

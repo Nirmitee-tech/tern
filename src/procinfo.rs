@@ -56,6 +56,28 @@ pub fn process_name(pid: u32) -> Option<String> {
     std::fs::read_to_string(format!("/proc/{pid}/comm")).ok().map(|s| s.trim().to_string())
 }
 
+/// The system and its chip: "macOS 15.2, Apple M3 Pro".
+#[cfg(target_os = "macos")]
+pub fn system() -> String {
+    let version = sysctl(c"kern.osproductversion").map_or("macOS".into(), |v| format!("macOS {v}"));
+    [Some(version), sysctl(c"machdep.cpu.brand_string")].into_iter().flatten().collect::<Vec<_>>().join(", ")
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn system() -> String {
+    format!("{} ({})", std::env::consts::OS, std::env::consts::ARCH)
+}
+
+/// A value the system keeps as text.
+#[cfg(target_os = "macos")]
+fn sysctl(name: &std::ffi::CStr) -> Option<String> {
+    let mut buf = [0u8; 256];
+    let mut len = buf.len();
+    let failed = unsafe { libc::sysctlbyname(name.as_ptr(), buf.as_mut_ptr() as *mut libc::c_void, &mut len, std::ptr::null_mut(), 0) } != 0;
+    let text = std::ffi::CStr::from_bytes_until_nul(&buf).ok()?.to_string_lossy().trim().to_string();
+    (!failed && !text.is_empty()).then_some(text)
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
