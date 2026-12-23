@@ -431,24 +431,26 @@ mod tests {
 
     #[test]
     fn what_is_under_the_selection_shows_through_and_it_looks_the_same() {
-        for palette in [DARK, LIGHT] {
+        for t in crate::themes::ThemeId::ALL {
+            let (palette, name) = (t.palette(), t.name());
             let selection = see_through(palette[BG as usize], palette[SELECTION as usize]);
             let was = over(palette[BG as usize], hexa(palette[SELECTION as usize], 0.8));
             let is = over(palette[BG as usize], selection);
-            assert!(was.iter().zip(is).all(|(a, b)| (a - b).abs() < 1.5), "{was:?} {is:?}");
+            assert!(was.iter().zip(is).all(|(a, b)| (a - b).abs() < 1.5), "{name}: {was:?} {is:?}");
         }
         assert_eq!(mix(0x000000, 0x90f010, 2.), 0xffff20, "past the second colour, no channel runs into the next");
     }
 
     #[test]
     fn a_match_keeps_its_hue_under_the_editors_grey() {
-        for palette in [DARK, LIGHT] {
+        for t in crate::themes::ThemeId::ALL {
+            let (palette, name) = (t.palette(), t.name());
             let selection = see_through(palette[BG as usize], palette[SELECTION as usize]);
             let wanted = palette[MATCH as usize];
             let [r, g, b] = over(under_grey(selection, wanted), Hsla { s: 0.1, ..selection }).map(|v| v / 255.);
             let (seen, own) = (Hsla::from(Rgba { r, g, b, a: 1. }), hexa(wanted, 1.));
-            assert!((seen.h - own.h).abs() * 360. < 10., "{seen:?} {own:?}");
-            assert!((seen.l - own.l).abs() < 0.15, "{seen:?} {own:?}");
+            assert!((seen.h - own.h).abs() * 360. < 10., "{name}: {seen:?} {own:?}");
+            assert!((seen.l - own.l).abs() < 0.15, "{name}: {seen:?} {own:?}");
         }
     }
 

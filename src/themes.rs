@@ -187,7 +187,8 @@ const HIGH_CONTRAST_DARK: Palette = palette(Colors {
     lines: [0x8c8c8c, 0xb4b4b4, 0xffffff],
     text: [0xffffff, 0xf2f2f2, 0xffffff, 0xd6d6d6, 0xb8b8b8],
     accent: [0xffc04d, 0xffd07a, 0xffb326, 0x000000],
-    marks: [0x1f5fbf, 0x7a5200, 0xffffff],
+    // Any brighter and the editor couldn't show them as they are: it draws both partly see-through (theme.rs).
+    marks: [0x00507f, 0x5c3c24, 0xffffff],
     editor: [0x1c1c1c, 0xb8b8b8, 0xffffff],
     hues: [0xff8f85, 0xffa860, 0xffe066, 0x7ff07f, 0x66f0f0, 0x8cc4ff, 0xdba6ff, 0xff9fd0, 0xc0c0c0],
     ansi: [0x4a4a4a, 0xff8f85, 0x7ff07f, 0xffe066, 0x8cc4ff, 0xdba6ff, 0x66f0f0, 0xe6e6e6],
@@ -363,6 +364,8 @@ mod tests {
             at_least(t, &[Token::TEXT, Token::TEXT_SOFT, Token::TEXT_STRONG, Token::MUTED, Token::FAINT, Token::AMBER, Token::LINE_NUMBER], Token::BG, 7.);
             at_least(t, &HUES, Token::BG, 7.);
             at_least(t, &[Token::TEXT, Token::MUTED], Token::RAISED, 7.);
+            at_least(t, &[Token::TEXT], Token::SELECTION, 7.);
+            at_least(t, &[Token::TEXT], Token::MATCH, 7.);
             at_least(t, &[Token::LINE, Token::LINE_STRONG], Token::BG, 4.5);
             let p = t.palette();
             // The terminal's black is left out: in the dark theme it is there to be a background.
