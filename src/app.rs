@@ -445,6 +445,10 @@ pub fn toggle_list_detail(detail: &str, cx: &mut App) {
     });
 }
 
+pub fn set_minimap(on: bool, cx: &mut App) {
+    settings::update(cx, |f| f.editor.minimap = on);
+}
+
 pub fn set_project_list(at: &str, cx: &mut App) {
     let at = if at == "top" { ProjectList::Top } else { ProjectList::Left };
     settings::update(cx, |f| f.terminal_list.projects = at);

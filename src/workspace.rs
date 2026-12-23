@@ -2504,6 +2504,9 @@ impl WorkspaceView {
         state["focusMode"] = self.test_focus(cx);
         state["definition"] = ed.test_definition();
         state["conflict"] = ed.test_conflict(cx).unwrap_or_default();
+        let (marks, minimap) = ed.test_marks(cx);
+        state["marks"] = marks.unwrap_or_default();
+        state["minimap"] = minimap.unwrap_or_default();
         state
     }
 

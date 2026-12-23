@@ -143,6 +143,12 @@ their history. How both comparisons were measured, and how to run them yourself,
 ### Editor
 
 - Syntax highlighting for common languages, search, and save (⌘S).
+- **Click a word** and its other uses in the file are highlighted: whole words with the same capitals. Select part of a
+  line and the same text is highlighted wherever it is in the file.
+- **Find** (⌘F) highlights every match in the file and frames the one it is at; Enter goes to the next.
+- **A minimap**, off until you turn it on in **Settings → Text editor**: the whole file as an outline beside its text,
+  a plain bar for each line, with marks where the highlighted words or Find's matches are. Click or drag in it to
+  scroll.
 - **Right-click a file's tab** to show the file in Finder or in Files, copy its path (full, or relative to the project)
   or close it. Drag the tab onto a terminal to type its path.
 - **A new text file** to paste into and read (**Text** in the title bar, ⌥⌘N, or **File → New text file**). It is
@@ -239,8 +245,8 @@ their history. How both comparisons were measured, and how to run them yourself,
 ### Themes and settings
 
 - **A Settings page** (⌘, or the gear under the project list) that takes the place of the terminals, with its
-  sections listed on the left: theme, terminal font and text size, where the projects go and what the list shows, and
-  the keys and mouse buttons for every action. Esc or **Back to terminals** returns.
+  sections listed on the left: theme, terminal font and text size, the editor's minimap, where the projects go and what
+  the list shows, and the keys and mouse buttons for every action. Esc or **Back to terminals** returns.
 - **Dark, light, or matching macOS**, from **Settings → Appearance** or **View → Theme**.
 - **One settings file** for the theme, the terminal font, where the projects go and any colour you want to
   change. See [Settings](#settings).
@@ -333,6 +339,7 @@ without warnings.
 | ⌘O | Open a folder as a new workspace |
 | ⇧⌘N | New Tern window |
 | ⌘S | Save the open file |
+| ⌘F | Find in the open file |
 | F12, ⌘-click | In the editor: go to the definition of the name at the cursor, or the one clicked |
 | ⌥⌘N | New text file, untitled until saved |
 | ⌘W / ⇧⌘W | Close the tab / the window |
@@ -366,6 +373,9 @@ current value, so the file always shows what you can set.
     "workspaces": false,
     "workspaceNewTerminal": "tab"
   },
+  "editor": {
+    "minimap": false
+  },
   "colors": {
     "dark": { "accent": "#e9a84c" },
     "light": {}
@@ -385,6 +395,7 @@ current value, so the file always shows what you can set.
 | `fontFamily` | A font installed on your Mac, or `"auto"` (JetBrains Mono, else SF Mono, else Menlo) |
 | `fontSize` | The terminal's text size, 6–40. ⌘= and ⌘- change it until you quit; ⌘0 returns to this |
 | `terminalList` | `projects`: `"left"` (a list on the left) or `"top"` (a bar under the title bar). Also which lines each project shows under its name, and how strongly a terminal's colour tints its tab (0–1). `workspaces`: a section opens as one workspace. `workspaceNewTerminal`: where a workspace's **+** opens a terminal, `"tab"` (the shown tab's folder) or `"ask"` (a menu of its projects) |
+| `editor` | `minimap`: `true` for an outline of the open file beside its text |
 | `colors` | Colours to change in the dark or light theme, as `"name": "#rrggbb"` |
 | `bindings` | Keys and mouse buttons changed in **Settings → Input bindings**, by action; an action that isn't here has its defaults, and `[]` gives it none. A key is `cmd-p`, `shift-cmd-g` or `f7`, a button `click`, `right-click`, `middle-click`, `mouse4` or `mouse5`, with the same `ctrl-`, `alt-`, `shift-` and `cmd-` before it. After it, `in terminal`, `in editor`, or for a button also `in terminalTabs`, `in editorTabs` or `in projectList`, keeps it to that part of the window |
 | `openLinksIn` | What opens a web link ⌘-clicked in a terminal: `"chrome"` (Google Chrome, or the default browser if Chrome isn't installed) or `"system"` (the default browser) |

@@ -17,6 +17,8 @@ mod format;
 mod git;
 mod gitpanel;
 mod markdown;
+mod marks;
+mod minimap;
 mod palette;
 mod paths;
 mod procinfo;
@@ -47,6 +49,7 @@ gpui_kit::assets::icon_assets!(
         FolderPlus,
         FilePlus,
         FilePenLine,
+        FileCode,
         ChevronsDownUp,
         Terminal,
         List,
