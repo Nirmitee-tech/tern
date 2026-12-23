@@ -1,21 +1,30 @@
 //! The editor pane: file tabs (edit and save), diffs of changed files, image previews.
 
+use std::cell::{Cell, RefCell};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
-use gpui_kit::component::diff::{Diff, DiffFile, DiffMode, DiffState};
-use gpui_kit::component::input::{Editor, EditorState, InputEvent, Position};
+use gpui_kit::component::diff::{Diff, DiffConflictResolution, DiffEvent, DiffFile, DiffMode, DiffState};
+use gpui_kit::component::input::{self, DefinitionProvider, Editor, EditorState, InputEvent, InputHitArea, Position, Rope, RopeExt, ShowDocumentHandler};
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::bindings::{self, Scope};
+use crate::conflict::{self, Choice};
+use crate::definition::{self, Found};
 use crate::explorer::{DraggedPath, copy_path};
-use crate::git::{DiffBase, FileStatus};
+use crate::git::{self, DiffBase, FileStatus};
 use crate::markdown::{Rendered, RenderedEvent, is_markdown};
+use crate::marks::Marks;
+use crate::minimap::Minimap;
 use crate::paths;
-use crate::theme::{self, c};
+use crate::settings::Settings;
+use crate::theme::{self, c, ca};
 use crate::ui;
 
 const MAX_TEXT: u64 = 10 * 1024 * 1024;
@@ -27,8 +36,12 @@ pub enum EditorEvent {
     ActiveFile(Option<PathBuf>),
     /// Something to tell the user, that went wrong.
     Problem(String),
+    /// Something to tell the user, that went right.
+    Note(String),
     /// A tab's menu asks for its file in the file browser.
     ShowInFiles(PathBuf),
+    /// A conflict tab's button staged or deleted a file in this repository: its Git panel reads it again.
+    GitChanged(PathBuf),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -45,6 +58,10 @@ enum Body {
         is_new: bool,
         /// A Markdown file shown formatted, instead of its source.
         rendered: Option<(Entity<Rendered>, Subscription)>,
+        /// Where the names in it lead, for a language Tern can follow them in.
+        lookups: Option<Rc<Lookups>>,
+        /// The word's other uses, or Find's matches, that stand out in it.
+        marks: Entity<Marks>,
         _sub: Subscription,
     },
     /// The picture goes from memory with its tab: GPUI's own cache keeps every image ever shown.
@@ -59,6 +76,21 @@ enum Body {
         file: FileStatus,
         commit: Option<(String, String)>,
         patch: String,
+    },
+    /// A file git couldn't merge (see conflict.rs): its conflicts with a choice of what to keep of
+    /// each, or what to do about a file with no lines to choose between.
+    Conflict {
+        root: PathBuf,
+        /// The file's path in the repository.
+        file: String,
+        /// The file as last read, to tell when it changes.
+        read: conflict::Read,
+        /// The conflicts on display, while the file has markers.
+        view: Option<(Entity<DiffState>, Subscription)>,
+        /// How many conflicts have a choice that is not written to the file yet.
+        chosen: usize,
+        /// A button's git command is running.
+        busy: bool,
     },
 }
 
@@ -99,12 +131,19 @@ impl Tab {
         match &self.body {
             Body::Diff { commit: Some((hash, _)), .. } => format!("diff:{}:{}", hash, self.path.display()),
             Body::Diff { base, .. } => format!("diff:{:?}:{}", base, self.path.display()),
+            Body::Conflict { .. } => conflict_key(&self.path),
             _ => self.path.display().to_string(),
         }
     }
 
+    /// The tab shows the file itself, to read or edit: not what changed in it, nor its conflicts.
+    fn is_file(&self) -> bool {
+        !matches!(self.body, Body::Diff { .. } | Body::Conflict { .. })
+    }
+
+    /// Closing it would lose something: unsaved text, or choices not written to a conflicted file.
     fn is_dirty(&self) -> bool {
-        matches!(self.body, Body::Text { dirty: true, .. })
+        matches!(self.body, Body::Text { dirty: true, .. }) || matches!(self.body, Body::Conflict { chosen, .. } if chosen > 0)
     }
 
     /// Its text is not the saved one, even when no edit was reported: text still being composed (an
@@ -116,8 +155,12 @@ impl Tab {
     /// Whether the tab stands for a file whose path is of use: not an untitled one's, nor that of a
     /// deleted file a diff is about.
     fn has_path(&self) -> bool {
-        !self.untitled && (self.mtime.is_some() || !matches!(self.body, Body::Diff { .. }))
+        !self.untitled && (self.mtime.is_some() || self.is_file())
     }
+}
+
+fn conflict_key(path: &Path) -> String {
+    format!("conflict:{}", path.display())
 }
 
 pub struct EditorArea {
@@ -126,11 +169,139 @@ pub struct EditorArea {
     focus: FocusHandle,
     /// The project's folder, where Save asks to put an untitled file.
     folder: Option<PathBuf>,
-    /// The folders beside the editor: the project's, or each of a workspace's projects'.
-    folders: Vec<PathBuf>,
+    /// The folders beside the editor: the project's, or each of a workspace's projects'. Shared with the tabs'
+    /// lookups, which import paths are followed from.
+    folders: Rc<RefCell<Vec<PathBuf>>>,
+    /// The lookup a click or Go to definition is waiting for. A new one takes its place, which stops it.
+    following: Task<()>,
+    /// Whether a mouse button was down when the pointer last moved over the text: something is being dragged.
+    dragging: Rc<Cell<bool>>,
+    /// The outline beside the text on screen, while the setting is on.
+    minimap: Option<Entity<Minimap>>,
 }
 
 impl EventEmitter<EditorEvent> for EditorArea {}
+
+/// What started a lookup, which says what to do when there is nothing to go to.
+#[derive(Clone, Copy, PartialEq)]
+enum Asked {
+    /// ⌘-click: on something that isn't a name, it is a click.
+    Click,
+    Command,
+}
+
+/// Stops a lookup that nobody waits for any more: the pointer moved on, or another one was asked for.
+struct StopOnDrop(Arc<AtomicBool>);
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+/// An answer, for the text it was given for.
+struct Answer {
+    text: Rope,
+    /// The characters it is about: asked again inside them, it is the same.
+    span: Range<usize>,
+    found: Found,
+    /// The project was looked through for it, so "not found" is final.
+    deep: bool,
+}
+
+/// Where the names in one file's text lead (src/definition). The editor asks it while ⌘ is held and the pointer is
+/// over the text; a click and Go to definition ask it too, and then it also looks through the project.
+struct Lookups {
+    file: PathBuf,
+    folders: Rc<RefCell<Vec<PathBuf>>>,
+    /// The last answer. The pointer asks again each time it moves, mostly about the same name.
+    last: Rc<RefCell<Option<Answer>>>,
+}
+
+impl Lookups {
+    /// What was found the last time, if that was for this text and place. A name not found counts only when it was
+    /// looked for as far as is asked now.
+    fn remembered(&self, text: &Rope, offset: usize, deep: bool) -> Option<Found> {
+        let last = self.last.borrow();
+        let answer = last.as_ref().filter(|a| a.span.start <= offset && offset <= a.span.end)?;
+        let settled = matches!(answer.found, Found::Place { .. }) || answer.deep || !deep;
+        (settled && answer.text == *text).then(|| answer.found.clone())
+    }
+
+    /// Look the name at `offset` up away from the main thread. `unsaved`: the other files open with changes not
+    /// saved, which are read as they are open. Dropping the task stops the work.
+    fn find(&self, text: &Rope, offset: usize, deep: bool, unsaved: Vec<(PathBuf, Rope)>, cx: &mut App) -> Task<Found> {
+        let (file, folders, text) = (self.file.clone(), self.folders.borrow().clone(), text.clone());
+        let stop = Arc::new(AtomicBool::new(false));
+        let waiting = StopOnDrop(stop.clone());
+        let last = self.last.clone();
+        let work = cx.background_spawn({
+            let text = text.clone();
+            async move {
+                let unsaved = |path: &Path| unsaved.iter().find(|(open, _)| open == path).map(|(_, text)| text.to_string());
+                let ask = definition::Ask { file: &file, offset, folders: &folders, deep, unsaved: &unsaved };
+                definition::lookup(text.to_string(), &ask, &stop)
+            }
+        });
+        cx.spawn(async move |_| {
+            // Kept for as long as someone waits for the answer: when this task is dropped, the work stops.
+            let _waiting = waiting;
+            let found = work.await;
+            let span = match &found {
+                Found::Place { origin, .. } | Found::Missing { origin, .. } => origin.clone(),
+                Found::Nothing => text.word_range(offset).unwrap_or(offset..offset),
+            };
+            *last.borrow_mut() = Some(Answer { text, span, found: found.clone(), deep });
+            found
+        })
+    }
+
+    /// The last answer as a test reads it: the name, and where it leads.
+    fn test_state(&self) -> serde_json::Value {
+        match self.last.borrow().as_ref().map(|a| &a.found) {
+            Some(Found::Place { name, place, others, .. }) => {
+                serde_json::json!({"name": name, "path": place.path, "line": place.line + 1, "column": place.column + 1, "others": others})
+            }
+            Some(Found::Missing { name, .. }) => serde_json::json!({"name": name, "missing": true}),
+            Some(Found::Nothing) | None => serde_json::Value::Null,
+        }
+    }
+}
+
+/// Whether the character at `offset` could be part of a name or a path, so a lookup is worth starting.
+fn worth_a_look(text: &Rope, offset: usize) -> bool {
+    if text.len() > definition::MAX_SOURCE {
+        return false;
+    }
+    let at = text.offset_to_point(offset.min(text.len()));
+    definition::worth_a_look(&text.slice_line(at.row).to_string(), at.column)
+}
+
+impl DefinitionProvider for Lookups {
+    /// Asked by the editor as the pointer moves with ⌘ held: what it underlines and gives a hand pointer. The
+    /// project is not looked through for this, only the file and what it imports.
+    fn definitions(&self, text: &Rope, offset: usize, _: &mut Window, cx: &mut App) -> Task<anyhow::Result<Vec<lsp_types::LocationLink>>> {
+        let link = |text: &Rope, found: &Found| {
+            let Found::Place { origin, place, .. } = found else { return vec![] };
+            let Some(target_uri) = url::Url::from_file_path(&place.path).ok().and_then(|url| url.as_str().parse().ok()) else { return vec![] };
+            let from = lsp_types::Range::new(text.offset_to_position(origin.start), text.offset_to_position(origin.end));
+            let to = Position::new(place.line, place.column);
+            let to = lsp_types::Range::new(to, to);
+            vec![lsp_types::LocationLink { origin_selection_range: Some(from), target_uri, target_range: to, target_selection_range: to }]
+        };
+        if let Some(found) = self.remembered(text, offset, false) {
+            return Task::ready(Ok(link(text, &found)));
+        }
+        if !worth_a_look(text, offset) {
+            return Task::ready(Ok(vec![]));
+        }
+        // Other tabs are read as they are on disk here: the editor asks from inside its own update, where they
+        // can't be read. A click reads them as they are open.
+        let work = self.find(text, offset, false, vec![], cx);
+        let text = text.clone();
+        cx.spawn(async move |_| Ok(link(&text, &work.await)))
+    }
+}
 
 /// Tabs on their way from one project's editor to another's (see `EditorArea::take_tabs`).
 pub struct Moved(Vec<Tab>);
@@ -160,6 +331,24 @@ fn watch_links(view: &Entity<Rendered>, window: &Window, cx: &mut Context<Editor
         RenderedEvent::OpenFile(path) => this.open(path.clone(), None, true, window, cx),
         RenderedEvent::Problem(text) => cx.emit(EditorEvent::Problem(text.clone())),
     })
+}
+
+/// Count a conflict tab's choices as they are made, for its unsaved mark and its Save button.
+fn watch_choices(state: &Entity<DiffState>, cx: &mut Context<EditorArea>) -> Subscription {
+    cx.subscribe(state, |this, state, event: &DiffEvent, cx| {
+        if matches!(event, DiffEvent::ConflictResolved(..)) {
+            this.count_choices(&state, cx);
+        }
+    })
+}
+
+/// The view of a file's conflicts, while it has markers to show.
+fn conflict_view(file: &str, read: &conflict::Read, cx: &mut Context<EditorArea>) -> Option<(Entity<DiffState>, Subscription)> {
+    let conflict::State::Marked(text) = &read.state else { return None };
+    let parsed = conflict::parse(file, text).ok()?;
+    let state = cx.new(|cx| DiffState::new([parsed], cx));
+    let choices = watch_choices(&state, cx);
+    Some((state, choices))
 }
 
 /// A picture, by its name.
@@ -242,13 +431,22 @@ fn size_label(n: u64) -> String {
 
 impl EditorArea {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        EditorArea { tabs: vec![], active: None, focus: cx.focus_handle(), folder: None, folders: vec![] }
+        EditorArea {
+            tabs: vec![],
+            active: None,
+            focus: cx.focus_handle(),
+            folder: None,
+            folders: Rc::default(),
+            following: Task::ready(()),
+            dragging: Rc::default(),
+            minimap: None,
+        }
     }
 
     pub fn set_folders(&mut self, folder: PathBuf, folders: &[PathBuf]) {
         self.folder = Some(folder);
-        if self.folders != folders {
-            self.folders = folders.to_vec();
+        if *self.folders.borrow() != folders {
+            *self.folders.borrow_mut() = folders.to_vec();
         }
     }
 
@@ -267,11 +465,11 @@ impl EditorArea {
 
     /// The files to reopen next time: untitled ones are not on disk, so they are left out.
     pub fn open_files(&self) -> Vec<PathBuf> {
-        self.tabs.iter().filter(|t| !matches!(t.body, Body::Diff { .. }) && !t.untitled).map(|t| t.path.clone()).collect()
+        self.tabs.iter().filter(|t| t.is_file() && !t.untitled).map(|t| t.path.clone()).collect()
     }
 
     pub fn active_file(&self) -> Option<PathBuf> {
-        self.active.and_then(|i| self.tabs.get(i)).filter(|t| !matches!(t.body, Body::Diff { .. }) && !t.untitled).map(|t| t.path.clone())
+        self.active.and_then(|i| self.tabs.get(i)).filter(|t| t.is_file() && !t.untitled).map(|t| t.path.clone())
     }
 
     pub fn preview_file(&self) -> Option<PathBuf> {
@@ -283,6 +481,7 @@ impl EditorArea {
             .iter()
             .map(|t| match &t.body {
                 Body::Diff { .. } => format!("diff:{}", paths::file_name(&t.path)),
+                Body::Conflict { .. } => format!("conflict:{}", paths::file_name(&t.path)),
                 _ => paths::file_name(&t.path),
             })
             .collect()
@@ -358,7 +557,7 @@ impl EditorArea {
     }
 
     fn open_tab(&mut self, path: PathBuf, preview: bool, line: Option<(u32, u32)>, focus: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let ix = match self.tabs.iter().position(|t| t.path == path && !t.untitled && !matches!(t.body, Body::Diff { .. })) {
+        let ix = match self.tabs.iter().position(|t| t.path == path && !t.untitled && t.is_file()) {
             Some(ix) => {
                 self.tabs[ix].preview &= preview;
                 ix
@@ -405,9 +604,32 @@ impl EditorArea {
 
     fn text_body(&mut self, path: &Path, text: String, is_new: bool, wrap: bool, window: &mut Window, cx: &mut Context<Self>) -> Body {
         let language = language_for(path);
-        let state = cx.new(|cx| EditorState::new(window, cx).language(language).line_number(true).soft_wrap(wrap).default_value(text.clone()));
+        let lookups = definition::Lang::of(path).map(|_| Rc::new(Lookups { file: path.to_path_buf(), folders: self.folders.clone(), last: Rc::default() }));
+        let area = cx.weak_entity();
+        let state = cx.new(|cx| {
+            let mut state = EditorState::new(window, cx).language(language).line_number(true).soft_wrap(wrap).default_value(text.clone());
+            if let Some(lookups) = &lookups {
+                // Where the editor goes by itself (a click with ⌘ and another key held), it asks to be shown the
+                // place, which may be in another file.
+                let show: ShowDocumentHandler = Rc::new(move |params, window, cx| {
+                    let Some(path) = paths::from_url(params.uri.as_str()) else { return false };
+                    let at = params.selection.map(|range| (range.start.line + 1, range.start.character + 1));
+                    let area = area.clone();
+                    // It asks from inside its own update, where a tab can't be given the keyboard yet.
+                    window.defer(cx, move |window, cx| {
+                        let _ = area.update(cx, |ed, cx| ed.open(path, at, true, window, cx));
+                    });
+                    true
+                });
+                let lsp = state.lsp_mut();
+                lsp.definition_provider = Some(lookups.clone());
+                lsp.show_document = Some(show);
+            }
+            state
+        });
+        let marks = cx.new(|cx| Marks::new(&state, cx));
         let sub = watch_edits(&state, cx);
-        Body::Text { state, saved: text, dirty: false, is_new, rendered: None, _sub: sub }
+        Body::Text { state, saved: text, dirty: false, is_new, rendered: None, lookups, marks, _sub: sub }
     }
 
     /// A name for a new untitled file that no open tab has: Untitled-1, Untitled-2…
@@ -448,7 +670,7 @@ impl EditorArea {
     /// closes. Unless `force`, it asks first when that one has unsaved changes.
     fn save_to(&mut self, ix: usize, path: PathBuf, close: bool, force: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(Body::Text { state, .. }) = self.tabs.get(ix).map(|t| &t.body) else { return false };
-        let other = self.tabs.iter().position(|t| t.path == path && !matches!(t.body, Body::Diff { .. }));
+        let other = self.tabs.iter().position(|t| t.path == path && t.is_file());
         if !close && !force && other.is_some_and(|other| self.tabs[other].is_edited(cx)) {
             let message = format!("{} has unsaved changes in another tab.", paths::file_name(&path));
             let answer = window.prompt(PromptLevel::Warning, &message, Some("Replace the file and lose those changes?"), &["Replace", "Cancel"], cx);
@@ -510,6 +732,7 @@ impl EditorArea {
     pub fn take_tabs(&mut self, unsaved_only: bool, cx: &mut Context<Self>) -> Moved {
         let tabs = std::mem::take(&mut self.tabs);
         self.active = None;
+        self.minimap = None;
         self.changed(cx);
         Moved(tabs.into_iter().filter(|t| !unsaved_only || t.is_dirty()).map(|t| Tab { preview: false, ..t }).collect())
     }
@@ -526,6 +749,9 @@ impl EditorArea {
                 if let Some((view, links)) = rendered {
                     *links = watch_links(view, window, cx);
                 }
+            }
+            if let Body::Conflict { view: Some((state, choices)), .. } = &mut tab.body {
+                *choices = watch_choices(state, cx);
             }
             // Untitled files are numbered per editor: one arriving takes a number free here.
             if tab.untitled && self.tabs.iter().any(|t| t.path == tab.path) {
@@ -562,16 +788,32 @@ impl EditorArea {
                 _ => None,
             })
             .collect();
-        if jobs.is_empty() {
+        // Open conflicts follow along too: resolved by hand, staged, or their merge given up.
+        let conflicts: Vec<(TabId, PathBuf, String)> = self
+            .tabs
+            .iter()
+            .filter_map(|t| match &t.body {
+                Body::Conflict { root, file, .. } => Some((t.id, root.clone(), file.clone())),
+                _ => None,
+            })
+            .collect();
+        if jobs.is_empty() && conflicts.is_empty() {
             return;
         }
         let task = cx.background_spawn(async move {
-            jobs.into_iter().map(|(key, root, file, base)| (key, crate::git::diff(&root, &file, base).unwrap_or_default())).collect::<Vec<_>>()
+            let patches = jobs.into_iter().map(|(key, root, file, base)| (key, crate::git::diff(&root, &file, base).unwrap_or_default())).collect::<Vec<_>>();
+            let reads = conflicts.into_iter().map(|(id, root, file)| (id, conflict::read(&root, &file))).collect::<Vec<_>>();
+            (patches, reads)
         });
         cx.spawn(async move |this, cx| {
-            let patches = task.await;
+            let (patches, reads) = task.await;
             let _ = this.update(cx, |this, cx| {
                 let mut changed = false;
+                for (id, read) in reads {
+                    if let Some(ix) = this.place_of(id) {
+                        changed |= this.show_conflict(ix, read, cx);
+                    }
+                }
                 for (key, new) in patches {
                     let Some(tab) = this.tabs.iter_mut().find(|t| t.key() == key) else { continue };
                     if let Body::Diff { state, patch, .. } = &mut tab.body
@@ -634,6 +876,226 @@ impl EditorArea {
         self.changed(cx);
     }
 
+    // ---------- conflicts ----------
+
+    /// Show a file git couldn't merge: its conflicts with a choice for each, or what to do about a
+    /// file with no lines to choose between. Opening it changes nothing in the file or in git.
+    pub fn open_conflict(&mut self, root: PathBuf, file: String, cx: &mut Context<Self>) {
+        let path = root.join(&file);
+        let key = conflict_key(&path);
+        let read = conflict::read(&root, &file);
+        let ix = match self.tabs.iter().position(|t| t.key() == key) {
+            Some(ix) => {
+                // Choices made and not saved stay, while the file is as it was.
+                self.show_conflict(ix, read, cx);
+                ix
+            }
+            None => {
+                let view = conflict_view(&file, &read, cx);
+                let tab = Tab {
+                    id: TabId::new(),
+                    mtime: mtime(&path),
+                    path,
+                    untitled: false,
+                    preview: false,
+                    body: Body::Conflict { root, file, read, view, chosen: 0, busy: false },
+                    notice: None,
+                    dismissed: None,
+                    error: None,
+                };
+                let at = self.active.map(|a| a + 1).unwrap_or(self.tabs.len()).min(self.tabs.len());
+                self.tabs.insert(at, tab);
+                at
+            }
+        };
+        self.active = Some(ix);
+        self.changed(cx);
+    }
+
+    /// Put what was just read in a conflict tab; whether that changed what it shows. Its view is
+    /// made again only when the file changed: that loses the choices and where it was scrolled to.
+    fn show_conflict(&mut self, ix: usize, new: conflict::Read, cx: &mut Context<Self>) -> bool {
+        let Some(tab) = self.tabs.get_mut(ix) else { return false };
+        tab.mtime = mtime(&tab.path);
+        let Body::Conflict { file, read, view, chosen, .. } = &mut tab.body else { return false };
+        if *read == new {
+            return false;
+        }
+        if read.state != new.state {
+            *view = conflict_view(file, &new, cx);
+            *chosen = 0;
+            tab.error = None;
+        }
+        *read = new;
+        true
+    }
+
+    /// A choice was made or undone in `state`'s conflicts: count them again.
+    fn count_choices(&mut self, state: &Entity<DiffState>, cx: &mut Context<Self>) {
+        for tab in &mut self.tabs {
+            if let Body::Conflict { file, view: Some((view, _)), chosen, .. } = &mut tab.body
+                && view == state
+            {
+                let view = view.read(cx);
+                let conflicts = view.files().first().map_or(0, |f| f.conflicts().len());
+                *chosen = (0..conflicts).filter(|ix| view.conflict_resolution(file, *ix).is_some()).count();
+                tab.error = None;
+            }
+        }
+        cx.notify();
+    }
+
+    /// Write a conflict tab's choices into its file: each conflict with a choice becomes the lines
+    /// kept, and the others keep their markers. Nothing is staged: the file is still a conflict
+    /// until it is marked as resolved.
+    fn save_conflict(&mut self, ix: usize, cx: &mut Context<Self>) -> bool {
+        let Some(tab) = self.tabs.get(ix) else { return false };
+        let Body::Conflict { root, file, read, view: Some((state, _)), chosen, .. } = &tab.body else { return false };
+        let conflict::State::Marked(text) = &read.state else { return false };
+        if *chosen == 0 {
+            return true;
+        }
+        let (root, file, path) = (root.clone(), file.clone(), tab.path.clone());
+        // Another program may have changed the file since it was read: the choices were made on
+        // lines that are no longer there.
+        let now = conflict::read(&root, &file);
+        if now.state != read.state {
+            self.show_conflict(ix, now, cx);
+            self.tabs[ix].error = Some("The file changed on disk, so nothing was saved. Choose again.".into());
+            cx.notify();
+            return false;
+        }
+        let Ok(parsed) = conflict::parse(&file, text) else { return false };
+        let view = state.read(cx);
+        let kept = conflict::apply(text, parsed.conflicts(), |ix| view.conflict_resolution(&file, ix));
+        if let Err(e) = std::fs::write(&path, kept) {
+            self.tabs[ix].error = Some(format!("Could not save: {e}"));
+            cx.notify();
+            return false;
+        }
+        let read = conflict::read(&root, &file);
+        self.show_conflict(ix, read, cx);
+        cx.notify();
+        true
+    }
+
+    /// Do what a conflict tab's button says, off the main thread, then read the file again.
+    fn resolve(&mut self, ix: usize, choice: Choice, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get_mut(ix) else { return };
+        let id = tab.id;
+        if choice == Choice::Open {
+            let path = tab.path.clone();
+            return self.open(path, None, true, window, cx);
+        }
+        let Body::Conflict { root, file, busy, .. } = &mut tab.body else { return };
+        if std::mem::replace(busy, true) {
+            return;
+        }
+        let (root, file) = (root.clone(), file.clone());
+        cx.notify();
+        let task = cx.background_spawn({
+            let root = root.clone();
+            async move {
+                match choice {
+                    Choice::Keep => git::resolve_keep(&root, &file),
+                    Choice::Delete => git::resolve_delete(&root, &file),
+                    Choice::Current => git::resolve_take(&root, &file, git::Side::Current),
+                    Choice::Incoming => git::resolve_take(&root, &file, git::Side::Incoming),
+                    Choice::Open => Ok(()),
+                }
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(tab) = this.place_of(id).and_then(|ix| this.tabs.get_mut(ix)) {
+                    if let Body::Conflict { busy, .. } = &mut tab.body {
+                        *busy = false;
+                    }
+                    tab.error = result.err();
+                }
+                cx.emit(EditorEvent::GitChanged(root));
+                this.refresh_diffs(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The active conflict tab: what it shows, and each conflict's two labels and choice (tests).
+    pub fn test_conflict(&self, cx: &App) -> Option<serde_json::Value> {
+        let tab = self.active.and_then(|i| self.tabs.get(i))?;
+        let Body::Conflict { file, read, view, chosen, busy, .. } = &tab.body else { return None };
+        let state = match &read.state {
+            conflict::State::Resolved => "resolved",
+            conflict::State::Marked(_) => "marked",
+            conflict::State::Unmarked => "unmarked",
+            conflict::State::Unreadable(_) => "unreadable",
+            conflict::State::NotText => "notText",
+            conflict::State::OneSided { .. } => "oneSided",
+        };
+        let conflicts: Vec<serde_json::Value> = view
+            .iter()
+            .flat_map(|(view, _)| {
+                let view = view.read(cx);
+                let list = view.files().first().map(|f| f.conflicts().to_vec()).unwrap_or_default();
+                list.into_iter()
+                    .enumerate()
+                    .map(|(ix, c)| {
+                        let kept = view.conflict_resolution(file, ix).map(|r| match r {
+                            DiffConflictResolution::Current => "current",
+                            DiffConflictResolution::Incoming => "incoming",
+                            _ => "both",
+                        });
+                        serde_json::json!({"current": c.current_label().to_string(), "incoming": c.incoming_label().to_string(), "lines": [c.lines().start, c.lines().end], "kept": kept})
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        let advice = conflict::advice(&read.state, read.stopped.as_ref());
+        let marked = matches!(read.state, conflict::State::Unmarked | conflict::State::Unreadable(_));
+        Some(serde_json::json!({
+            "state": state, "conflicts": conflicts, "chosen": chosen, "busy": busy, "error": tab.error,
+            "headline": read.stopped.as_ref().map(|s| s.headline()), "explain": read.stopped.as_ref().map(|s| s.explain()),
+            "title": advice.as_ref().map(|a| a.0.clone()), "detail": advice.as_ref().map(|a| a.1.clone()),
+            "choices": advice.map(|a| a.2.iter().map(|c| c.label(marked)).collect::<Vec<_>>()),
+        }))
+    }
+
+    /// The active conflict tab's buttons (tests): "choose" (`index`, and `value` "current", "incoming",
+    /// "both" or null to undo), "save", and "keep", "delete", "current", "incoming" as the buttons of a
+    /// file with no lines to choose between.
+    pub fn test_conflict_op(&mut self, op: &str, req: &serde_json::Value, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(ix) = self.active else { return false };
+        match op {
+            "choose" => {
+                let Some(Body::Conflict { file, view: Some((state, _)), .. }) = self.tabs.get(ix).map(|t| &t.body) else { return false };
+                let keep = match req["value"].as_str() {
+                    Some("current") => Some(DiffConflictResolution::Current),
+                    Some("incoming") => Some(DiffConflictResolution::Incoming),
+                    Some("both") => Some(DiffConflictResolution::Both),
+                    _ => None,
+                };
+                let (state, file, which) = (state.clone(), file.clone(), req["index"].as_u64().unwrap_or(0) as usize);
+                state.update(cx, |s, cx| s.resolve_conflict(&file, which, keep, cx));
+                self.count_choices(&state, cx);
+                true
+            }
+            "save" => self.save_conflict(ix, cx),
+            _ => {
+                let choice = match op {
+                    "keep" => Choice::Keep,
+                    "delete" => Choice::Delete,
+                    "current" => Choice::Current,
+                    "incoming" => Choice::Incoming,
+                    _ => return false,
+                };
+                self.resolve(ix, choice, window, cx);
+                true
+            }
+        }
+    }
+
     fn changed(&mut self, cx: &mut Context<Self>) {
         cx.emit(EditorEvent::Changed);
         cx.emit(EditorEvent::ActiveFile(self.active_file()));
@@ -661,6 +1123,167 @@ impl EditorArea {
             _ => return,
         };
         window.focus(&handle, cx);
+    }
+
+    // ---------- go to definition ----------
+
+    /// The source on screen that names can be followed in: its tab, text and lookups.
+    fn followable(&self) -> Option<(TabId, Entity<EditorState>, Rc<Lookups>)> {
+        let tab = self.active.and_then(|i| self.tabs.get(i))?;
+        match &tab.body {
+            Body::Text { state, rendered: None, lookups: Some(lookups), .. } => Some((tab.id, state.clone(), lookups.clone())),
+            _ => None,
+        }
+    }
+
+    /// Go to where the name at the cursor is declared, or the file its import path names.
+    pub fn go_to_definition(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((id, state, _)) = self.followable() else {
+            cx.emit(EditorEvent::Problem("Go to definition works in JavaScript, TypeScript, Rust, Python and Go files.".into()));
+            return;
+        };
+        let offset = state.read(cx).cursor();
+        self.follow(id, offset, Asked::Command, window, cx);
+    }
+
+    /// ⌘-click on a name or an import path goes to its definition. Anything else is left to the editor: a plain
+    /// click, a drag, ⌘ on a blank.
+    fn click_to_definition(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if e.button != MouseButton::Left || e.click_count != 1 || e.modifiers != Modifiers::secondary_key(cx) {
+            return;
+        }
+        let Some((id, state, _)) = self.followable() else { return };
+        let offset = {
+            let state = state.read(cx);
+            let Some(InputHitArea::Text { offset, .. }) = state.hit_test(e.position).map(|hit| hit.area) else { return };
+            // Past the end of a line the caret would go to its last character, which the pointer is not on.
+            let on_it = state.text().word_range(offset).and_then(|word| state.range_to_bounds(&word)).is_none_or(|b| b.dilate(px(4.)).contains(&e.position));
+            if !on_it || !worth_a_look(state.text(), offset) {
+                return;
+            }
+            offset
+        };
+        cx.stop_propagation();
+        window.prevent_default();
+        self.follow(id, offset, Asked::Click, window, cx);
+    }
+
+    /// Look up what is at `offset` of a tab's text, through the project too, then go there or say why not.
+    fn follow(&mut self, id: TabId, offset: usize, asked: Asked, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Body::Text { state, lookups: Some(lookups), .. }) = self.place_of(id).and_then(|ix| self.tabs.get(ix)).map(|tab| &tab.body) else { return };
+        let (state, lookups) = (state.clone(), lookups.clone());
+        let text = state.read(cx).text().clone();
+        // The other files with changes not saved yet: a declaration is where it is in the tab, not on disk.
+        let others = self.tabs.iter().filter(|tab| tab.id != id && !tab.untitled);
+        let unsaved: Vec<(PathBuf, Rope)> = others
+            .filter_map(|tab| match &tab.body {
+                Body::Text { state, dirty: true, .. } => Some((tab.path.clone(), state.read(cx).text().clone())),
+                _ => None,
+            })
+            .collect();
+        // Answered already, while ⌘ was held over it (from the files as they are on disk).
+        if let Some(found) = lookups.remembered(&text, offset, true).filter(|_| unsaved.is_empty()) {
+            return self.arrive(id, offset, found, asked, window, cx);
+        }
+        let work = lookups.find(&text, offset, true, unsaved, cx);
+        let state = state.downgrade();
+        self.following = cx.spawn_in(window, async move |this, cx| {
+            let found = work.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                // Only for the text it was asked about, in a tab that is still open.
+                let same = state.upgrade().is_some_and(|state| *state.read(cx).text() == text);
+                if same && this.place_of(id).is_some() {
+                    this.arrive(id, offset, found, asked, window, cx);
+                }
+            });
+        });
+    }
+
+    fn arrive(&mut self, id: TabId, offset: usize, found: Found, asked: Asked, window: &mut Window, cx: &mut Context<Self>) {
+        let state = match self.place_of(id).and_then(|ix| self.tabs.get(ix)).map(|tab| &tab.body) {
+            Some(Body::Text { state, .. }) => state.clone(),
+            _ => return,
+        };
+        // The underline was for ⌘ held over the name; it would stay until the pointer moves.
+        state.update(cx, |state, cx| state.clear_hover_state(cx));
+        match found {
+            Found::Place { name, place, others, .. } => {
+                self.open(place.path, Some((place.line + 1, place.column + 1)), true, window, cx);
+                if others > 0 {
+                    let more = if others == 1 { "1 more place".to_string() } else { format!("{others} more places") };
+                    cx.emit(EditorEvent::Note(format!("{name} is declared in {more}. This is the nearest.")));
+                }
+            }
+            Found::Missing { name, file: true, .. } => cx.emit(EditorEvent::Problem(format!("No file found for {name}."))),
+            Found::Missing { name, .. } => cx.emit(EditorEvent::Problem(format!("No definition found for {name}."))),
+            Found::Nothing if asked == Asked::Click => {
+                // Not a name after all (a keyword, a comment): the click puts the caret there, as it would have.
+                state.update(cx, |state, cx| {
+                    let at = state.text().offset_to_position(offset);
+                    state.set_cursor_position(at, window, cx);
+                });
+            }
+            Found::Nothing => cx.emit(EditorEvent::Problem("Put the cursor on a name or an import path to go to its definition.".into())),
+        }
+    }
+
+    /// ⌘ went down or up with the pointer at rest over the text. The editor looks under the pointer only as it
+    /// moves, so it is told the pointer moved; with ⌘ up, the underline goes.
+    fn modifiers_changed(&mut self, e: &ModifiersChangedEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((_, state, _)) = self.followable() else { return };
+        let position = window.mouse_position();
+        if state.read(cx).hit_test(position).is_none() {
+            return;
+        }
+        if e.modifiers.secondary(cx) {
+            // A move with no button held would end a drag for whatever follows one.
+            if self.dragging.get() || cx.has_active_drag() {
+                return;
+            }
+            let moved = MouseMoveEvent { position, pressed_button: None, modifiers: e.modifiers };
+            // Deferred: the window is still handling the event this came with.
+            window.defer(cx, move |window, cx| {
+                window.dispatch_event(PlatformInput::MouseMove(moved), cx);
+            });
+        } else {
+            state.update(cx, |state, cx| state.clear_hover_state(cx));
+        }
+    }
+
+    /// Where a run of the active file's text is in the window, to point at it (tests): line and column from 1.
+    pub fn test_text_bounds(&self, line: u32, column: u32, len: usize, cx: &App) -> Option<Bounds<Pixels>> {
+        let Some(Body::Text { state, rendered: None, .. }) = self.active.and_then(|i| self.tabs.get(i)).map(|t| &t.body) else { return None };
+        let state = state.read(cx);
+        let start = state.text().position_to_offset(&Position::new(line.saturating_sub(1), column.saturating_sub(1)));
+        state.range_to_bounds(&(start..start + len))
+    }
+
+    /// What ⌘ over the active file's text last found (tests).
+    pub fn test_definition(&self) -> serde_json::Value {
+        self.followable().map_or(serde_json::Value::Null, |(_, _, lookups)| lookups.test_state())
+    }
+
+    // ---------- minimap ----------
+
+    /// Have a minimap of the text on screen, or none: with the setting off, and beside what isn't a file's text.
+    fn update_minimap(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let on = cx.global::<Settings>().file.editor.minimap;
+        self.minimap = match &self.tabs[ix].body {
+            Body::Text { state, marks, rendered: None, .. } if on => match self.minimap.take() {
+                Some(map) if map.read(cx).is_of(state) => Some(map),
+                _ => Some(cx.new(|_| Minimap::new(state.clone(), marks.clone()))),
+            },
+            _ => None,
+        };
+    }
+
+    /// What stands out in the active file's text, and its minimap (tests).
+    pub fn test_marks(&self, cx: &App) -> (Option<serde_json::Value>, Option<serde_json::Value>) {
+        let marks = match self.active.and_then(|i| self.tabs.get(i)).map(|t| &t.body) {
+            Some(Body::Text { marks, .. }) => Some(marks.read(cx).test_state(cx)),
+            _ => None,
+        };
+        (marks, self.minimap.as_ref().map(|map| map.read(cx).test_state(cx)))
     }
 
     // ---------- Markdown shown formatted ----------
@@ -764,6 +1387,8 @@ impl EditorArea {
             return;
         }
         self.tabs.remove(ix);
+        // It may be of the closed file, and with no tab left nothing is drawn that would make it let go of the text.
+        self.minimap = None;
         self.active = match self.active {
             _ if self.tabs.is_empty() => None,
             Some(a) if a > ix => Some(a - 1),
@@ -785,6 +1410,9 @@ impl EditorArea {
         if self.tabs.get(ix).is_some_and(|t| t.untitled) {
             self.save_as(ix, false, window, cx);
             return false;
+        }
+        if matches!(self.tabs.get(ix).map(|t| &t.body), Some(Body::Conflict { .. })) {
+            return self.save_conflict(ix, cx);
         }
         self.keep(ix, cx);
         let Some(tab) = self.tabs.get_mut(ix) else { return false };
@@ -919,6 +1547,7 @@ impl EditorArea {
                     Body::Diff { commit: Some((short, _)), .. } => Some(short.clone()),
                     Body::Diff { base: DiffBase::Staged, .. } => Some("staged".to_string()),
                     Body::Diff { .. } => Some("changes".to_string()),
+                    Body::Conflict { .. } => Some("conflict".to_string()),
                     _ if dup => tab.path.parent().map(paths::file_name),
                     _ => None,
                 };
@@ -1002,6 +1631,17 @@ impl EditorArea {
                 .into(),
                 false,
             )),
+            (Body::Conflict { read, view, chosen, .. }, _, _) => {
+                let conflicts = view.as_ref().and_then(|(v, _)| v.read(cx).files().first().map(|f| f.conflicts().len())).unwrap_or(0);
+                Some(match &read.state {
+                    conflict::State::Marked(_) if *chosen > 0 => (format!("{chosen} of {conflicts} chosen. Save to write them to the file."), true),
+                    conflict::State::Marked(_) => {
+                        (format!("{conflicts} conflict{}: choose what to keep in each", if conflicts == 1 { "" } else { "s" }), false)
+                    }
+                    conflict::State::Resolved => ("Resolved".into(), false),
+                    _ => ("Conflict".into(), false),
+                })
+            }
             (_, Some(Notice::ChangedOnDisk), _) => {
                 actions = actions
                     .child(ui::small_button("reload", "Reload").on_click(cx.listener(move |this, _, window, cx| this.reload(ix, window, cx))))
@@ -1015,14 +1655,22 @@ impl EditorArea {
             (Body::Text { is_new: true, .. }, _, _) => Some(("New file. Save to create it.".into(), false)),
             _ => None,
         };
-        if let Body::Diff { root, file, .. } = &tab.body {
-            let target = root.join(&file.path);
-            if target.is_file() {
-                actions = actions.child(
-                    ui::small_button("open-file", "Open file")
-                        .on_click(cx.listener(move |this, _, window, cx| this.open(target.clone(), None, true, window, cx))),
-                );
-            }
+        if let Body::Conflict { chosen, .. } = &tab.body
+            && *chosen > 0
+        {
+            actions = actions.child(
+                ui::small_button("save-choices", "Save").tooltip(ui::tooltip(bindings::tip("Write your choices to the file", "saveFile", cx))).on_click(
+                    cx.listener(move |this, _, _, cx| {
+                        this.save_conflict(ix, cx);
+                    }),
+                ),
+            );
+        }
+        if !tab.is_file() && tab.path.is_file() {
+            let target = tab.path.clone();
+            actions = actions.child(
+                ui::small_button("open-file", "Open file").on_click(cx.listener(move |this, _, window, cx| this.open(target.clone(), None, true, window, cx))),
+            );
         }
         if let Some(rendered) = self.is_rendered() {
             let (icon, label) = if rendered { ("icons/file-text.svg", "Show source") } else { ("icons/eye.svg", "Open preview") };
@@ -1052,11 +1700,83 @@ impl EditorArea {
             .into_any_element()
     }
 
-    fn render_body(&self, ix: usize) -> AnyElement {
+    /// What a conflict tab shows: the file's conflicts under a line on which side is which, or a
+    /// few words on a file with no lines to choose between, with the buttons that resolve it.
+    fn render_conflict(
+        &self,
+        ix: usize,
+        read: &conflict::Read,
+        view: &Option<(Entity<DiffState>, Subscription)>,
+        busy: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if let (Some((view, _)), None) = (view, conflict::advice(&read.state, read.stopped.as_ref())) {
+            let strip = read.stopped.as_ref().map(|stopped| {
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_start()
+                    .gap(px(9.))
+                    .px(px(14.))
+                    .py(px(8.))
+                    .border_b_1()
+                    .border_color(c(theme::LINE))
+                    .bg(ca(theme::ORANGE, 0.08))
+                    .text_size(px(12.))
+                    .child(div().pt(px(1.)).child(svg().path("icons/circle-alert.svg").size(px(14.)).flex_none().text_color(c(theme::ORANGE))))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(div().font_weight(FontWeight::MEDIUM).text_color(c(theme::TEXT)).child(stopped.headline()))
+                            .child(div().text_color(c(theme::MUTED)).child(stopped.explain())),
+                    )
+            });
+            return div().size_full().flex().flex_col().children(strip).child(div().flex_1().min_h_0().child(Diff::new(view))).into_any_element();
+        }
+        let Some((title, detail, choices)) = conflict::advice(&read.state, read.stopped.as_ref()) else { return div().into_any_element() };
+        // The same button stages a file whose markers are gone, and one a side deleted.
+        let marked = matches!(read.state, conflict::State::Unmarked | conflict::State::Unreadable(_));
+        let buttons = choices.into_iter().enumerate().map(|(n, choice)| {
+            ui::text_button(("conflict-choice", n), choice.label(marked))
+                .when(busy, |d| d.opacity(0.55).cursor_default())
+                .on_click(cx.listener(move |this, _, window, cx| this.resolve(ix, choice, window, cx)))
+        });
+        div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .max_w(px(460.))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(div().text_center().font_weight(FontWeight::MEDIUM).text_color(c(theme::TEXT)).child(title))
+                    .child(div().text_center().text_color(c(theme::MUTED)).child(detail))
+                    .child(div().flex().gap(px(8.)).pt(px(6.)).children(buttons)),
+            )
+            .into_any_element()
+    }
+
+    fn render_body(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let tab = &self.tabs[ix];
         match &tab.body {
+            Body::Conflict { read, view, busy, .. } => self.render_conflict(ix, read, view, *busy, cx),
             Body::Text { rendered: Some((view, _)), .. } => view.clone().into_any_element(),
-            Body::Text { state, .. } => Editor::new(state).bordered(false).h_full().into_any_element(),
+            Body::Text { state, .. } => {
+                let editor = Editor::new(state).bordered(false).h_full();
+                match &self.minimap {
+                    // After the text, whose place on screen it shows as this same frame lays it out.
+                    Some(map) => div().size_full().flex().child(div().flex_1().min_w_0().h_full().child(editor)).child(map.clone()).into_any_element(),
+                    None => editor.into_any_element(),
+                }
+            }
             // Committed, staged away or reverted while the diff was open.
             Body::Diff { patch, commit: None, .. } if patch.trim().is_empty() => {
                 div().size_full().flex().items_center().justify_center().text_color(c(theme::MUTED)).child("No changes left to show here.").into_any_element()
@@ -1112,6 +1832,10 @@ impl Render for EditorArea {
         let Some(ix) = self.active.filter(|i| *i < self.tabs.len()) else { return div().into_any_element() };
         // Here, because many things change which tab is on screen, and each draws it.
         self.hide_rendered(Some(ix), window, cx);
+        self.update_minimap(ix, cx);
+        if let Body::Text { marks, .. } = &self.tabs[ix].body {
+            marks.update(cx, |marks, cx| marks.set_in_front(window.is_window_active(), cx));
+        }
         // Commands act where the keyboard is: a mouse button over the editor puts it there, as a click does.
         let me = cx.weak_entity();
         let focus = move |window: &mut Window, cx: &mut App| {
@@ -1123,6 +1847,11 @@ impl Render for EditorArea {
                 }
             });
         };
+        // After a mouse button someone gave a command, so that goes first.
+        let dragging = self.dragging.clone();
+        let follow = bindings::layer(Scope::Editor, focus.clone())
+            .capture_any_mouse_down(cx.listener(Self::click_to_definition))
+            .on_mouse_move(move |e, _, _| dragging.set(e.pressed_button.is_some()));
         div()
             .key_context("Editor")
             .track_focus(&self.focus)
@@ -1130,9 +1859,16 @@ impl Render for EditorArea {
             .flex()
             .flex_col()
             .bg(c(theme::BG))
-            .child(div().relative().flex_none().child(self.render_tabs(cx)).child(bindings::layer(Scope::EditorTabs, focus.clone())))
+            // The editor's own Go to definition, in its right-click menu, would not look through the project or say
+            // when it finds nothing.
+            .capture_action(cx.listener(|this, _: &input::GoToDefinition, window, cx| {
+                cx.stop_propagation();
+                this.go_to_definition(window, cx);
+            }))
+            .on_modifiers_changed(cx.listener(Self::modifiers_changed))
+            .child(div().relative().flex_none().child(self.render_tabs(cx)).child(bindings::layer(Scope::EditorTabs, focus)))
             .child(self.render_bar(ix, cx))
-            .child(div().flex_1().min_h_0().relative().child(self.render_body(ix)).child(bindings::layer(Scope::Editor, focus)))
+            .child(div().flex_1().min_h_0().relative().child(self.render_body(ix, cx)).child(follow))
             .into_any_element()
     }
 }
@@ -1164,7 +1900,7 @@ fn tab_menu(editor: WeakEntity<EditorArea>, ix: usize) -> impl Fn(PopupMenu, &mu
         };
         if tab.has_path() {
             let on_disk = tab.path.is_file();
-            let in_project = paths::relative(&tab.path, &ed.folders).is_some();
+            let in_project = paths::relative(&tab.path, &ed.folders.borrow()).is_some();
             menu = menu
                 .item(item("Show in Finder", |_, _, path, _, cx| cx.reveal_path(path)).disabled(!on_disk))
                 .item(item("Show in Files", |_, _, path, _, cx| cx.emit(EditorEvent::ShowInFiles(path.to_path_buf()))).disabled(!on_disk || !in_project))
@@ -1172,7 +1908,7 @@ fn tab_menu(editor: WeakEntity<EditorArea>, ix: usize) -> impl Fn(PopupMenu, &mu
                 .item(item("Copy path", |_, _, path, _, cx| copy_path(path, cx)))
                 .item(
                     item("Copy relative path", |ed, _, path, _, cx| {
-                        if let Some(rel) = paths::relative(path, &ed.folders) {
+                        if let Some(rel) = paths::relative(path, &ed.folders.borrow()) {
                             copy_path(rel, cx);
                         }
                     })

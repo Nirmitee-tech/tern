@@ -15,6 +15,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { cleanUp } from './fixtures/cleanup.mjs';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const args = process.argv.slice(2);
@@ -146,7 +147,7 @@ if (warpMain.length) {
   const terminals = dirs.map((cwd, i) => ({ id: `t${i}`, cwd }));
   fs.writeFileSync(path.join(ud, 'state.json'), JSON.stringify({ version: 1, openWindows: ['w'], workspaces: [{ id: 'w', name: 'compare', folder: dirs[0], terminals, activeTerminalId: 't0', openFiles: [],
     layout: { panel: null, panelWidth: 280, railWidth: 220, editorFraction: 0.5 }, bounds: { x: 0, y: 33, width: winW, height: winH } }] }));
-  const child = spawn(ternBin, [], { env: { ...process.env, TERN_USER_DATA: ud, TERN_TEST: '1' }, stdio: 'ignore' });
+  const child = spawn(ternBin, [], { env: { ...process.env, TERN_USER_DATA: ud, TERN_TEST: 'front' }, stdio: 'ignore' });
   let c;
   for (let i = 0; i < 100 && !c; i++) {
     await sleep(100);
@@ -233,4 +234,4 @@ if (appPids(TERMINAL).length) {
 
 fs.writeFileSync(path.join(work, 'results.json'), JSON.stringify(results, null, 2));
 console.log(`\n${JSON.stringify(results, null, 2)}`);
-if (!process.env.TERN_KEEP) fs.rmSync(work, { recursive: true, force: true });
+await cleanUp(work);

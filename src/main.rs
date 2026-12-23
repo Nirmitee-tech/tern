@@ -1,6 +1,7 @@
 //! Tern: a terminal-first workspace. Terminals with saved folders, a file browser, git status
 //! and an editor, in one small native app.
 
+mod about;
 mod actions;
 mod app;
 mod arrange;
@@ -8,13 +9,17 @@ mod bindings;
 mod bindings_page;
 mod branches;
 mod browser;
+mod conflict;
 mod control;
+mod definition;
 mod editor;
 mod explorer;
 mod format;
 mod git;
 mod gitpanel;
 mod markdown;
+mod marks;
+mod minimap;
 mod palette;
 mod paths;
 mod procinfo;
@@ -46,6 +51,7 @@ gpui_kit::assets::icon_assets!(
         FolderPlus,
         FilePlus,
         FilePenLine,
+        FileCode,
         ChevronsDownUp,
         Terminal,
         List,
@@ -61,7 +67,11 @@ gpui_kit::assets::icon_assets!(
         Clock,
         Keyboard,
         RotateCcw,
-        Layers
+        Layers,
+        CornerDownRight,
+        Focus,
+        Bug,
+        Info
     ]
 );
 
@@ -137,7 +147,7 @@ fn main() {
         if cx.global::<app::AppState>().windows.is_empty() {
             app::open_welcome(cx);
         }
-        cx.activate(true);
+        app::activate(cx);
         cx.spawn(async move |cx| {
             while let Some(urls) = opened.next().await {
                 cx.update(|cx| app::open_urls(&urls, cx));

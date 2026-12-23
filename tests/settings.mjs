@@ -8,6 +8,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { cleanUp } from './fixtures/cleanup.mjs';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const bin = process.argv[2] ?? path.join(root, 'target/debug/tern');
@@ -98,7 +99,7 @@ try {
   check(!l.showFolder && !l.showBranch && !l.showProgram, 'the list can show names only');
   await shot(send, 'settings-3-names-only.png');
   // The settings button at the bottom of the terminal list opens the Settings page; Esc leaves it.
-  await send({ cmd: 'mouse', x: 199, y: 857 });
+  await send({ cmd: 'mouse', x: 199, y: 838 });
   s = await waitFor(send, (st) => st.workspaces[0].settingsPage === 'appearance', 3000);
   check(s.workspaces[0].settingsPage === 'appearance', `the settings button opens the Settings page (${s.workspaces[0].settingsPage})`);
   await shot(send, 'settings-3b-page.png');
@@ -196,7 +197,7 @@ try {
   failures.push(String(e));
 } finally {
   child.kill();
-  if (!process.env.TERN_KEEP) fs.rmSync(work, { recursive: true, force: true });
+  await cleanUp(work);
 }
 console.log(failures.length ? `\n${failures.length} check(s) failed` : '\nAll checks passed');
 process.exit(failures.length ? 1 : 0);

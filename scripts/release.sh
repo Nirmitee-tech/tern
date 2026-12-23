@@ -1,8 +1,8 @@
 #!/bin/sh
 # Publish a new version of Tern:  scripts/release.sh 0.3.1
-# Sets the version in Cargo.toml, commits, tags v0.3.1 and pushes main and the tag. GitHub then
-# builds Tern.app and publishes it as a release (.github/workflows/release.yml), and every installed
-# Tern offers it next to its settings button.
+# Sets the version in Cargo.toml, writes what's new in it (scripts/whats-new.mjs), commits, tags v0.3.1 and
+# pushes main and the tag. GitHub then builds Tern.app and publishes it as a release
+# (.github/workflows/release.yml), and every installed Tern offers it next to its settings button.
 set -eu
 cd "$(dirname "$0")/.."
 export PATH="/opt/homebrew/opt/rustup/bin:$HOME/.cargo/bin:$PATH"
@@ -23,7 +23,9 @@ fi
 # The first `version = ` line is the package's own.
 sed -i '' "1,/^version = /s/^version = \".*\"/version = \"$NEW\"/" Cargo.toml
 cargo update --workspace --offline -q
-git commit -q -m "Release v$NEW" Cargo.toml Cargo.lock
+# Settings > About Tern shows these.
+node scripts/whats-new.mjs "$NEW"
+git commit -q -m "Release v$NEW" Cargo.toml Cargo.lock assets/whats-new.md
 git tag -a "v$NEW" -m "Tern $NEW"
 git push -q origin main "v$NEW"
 echo "Pushed v$NEW. GitHub builds and publishes it in a few minutes:"

@@ -295,6 +295,108 @@ Scope rule: few features. A new feature has to serve one of the four above.
     apps running): startup 0.61–1.70 s before and 0.61–1.29 s after; idle 80 MB before and 81 MB after, 0–0.1% CPU in
     both; every project open 99–104 MB before and 83–99 MB after; settled 117–125 MB before and 120–124 MB after; the
     burst took 0.57–0.94 s before and 0.91–0.95 s after. Release binary 50 KB bigger.
+37. **Enter takes a suggestion** (2026-12-20, issue #71). Reported: with the list of folders open after `cd doc`,
+    people press Enter, not Tab, so the command ran as typed and failed. Enter now types the highlighted entry and
+    runs nothing; the next Enter runs the command. After `cd`, `pushd` and `rmdir` the first folder is highlighted as
+    soon as the list opens, unless what is typed already is a folder's whole name. After other commands none is
+    until ↓ picks one, so Enter still runs `cargo test` beside a `tests` folder and `git add .` beside `.git`. Tab
+    types the highlighted entry, or the first. The list's last line says which keys pick an entry ("Enter or Tab to
+    pick", or "↓ or Tab to pick"), and while the scrollback is shown, which hides the list, its keys go to the shell.
+    Measured with `tests/bench-projects.mjs` on an M4 Pro (release builds, three alternating runs of `main` and this
+    change, while other builds and tests ran on the machine): startup 0.42–1.09 s before and 0.36–1.07 s after; idle
+    80 MB in both once settled and 0–0.3% CPU in both (single readings of up to 179 MB put one run's median at 144 MB
+    in each build); every project open 98–103 MB before and 86–108 MB after; settled 111–117 MB before and 102–117 MB
+    after; the burst took 0.91–1.04 s before and 0.49–1.03 s after. Release binary 17 KB bigger.
+38. **Go to definition, with no language server** (2026-12-20, issue #89). Asked for: ⌘-click on a call or an import in
+    the editor goes to where it is declared, which is what an IDE was still opened for while reading what an agent
+    wrote. IDEs answer that with a language server for each language, and those are much of why they are heavy: a
+    process each, an index of the project kept in memory and kept up to date. Tern has none. `src/definition` reads a
+    file's syntax tree with the tree-sitter parser and grammars the editor already colours code with, and follows the
+    name itself: to its declaration in the file (the nearest one around it); through an import to the file it names
+    and on through what that file passes on (`export … from`, `export *`, `pub use`, `from x import *`); for a member,
+    to the class or impl around it and what that extends. Import paths are found by each language's own rules: paths
+    beside the file, `tsconfig.json` `paths` and `baseUrl`, `node_modules`; Rust's module files, `crate`, `super`, a
+    workspace's crates and the ones cargo downloaded; Python's packages and dots; Go's `go.mod` and packages. In
+    JavaScript, TypeScript, Rust, Python and Go. The editor component already underlines what it is told a name leads
+    to while ⌘ is held, with a hand pointer; Tern tells it (`Lookups` in `editor.rs`) and takes the ⌘-click itself.
+    F12 and the palette's **Go to definition** go from the cursor. What it can't find it says in a notice, and the
+    cursor stays. Measured on an M4 Pro (release build): in Tern's own `workspace.rs` (4,300 lines) a lookup takes
+    18–20 ms, nearly all of it reading that file; in `editor.rs` 9–11 ms, also for a name three downloaded crates pass
+    on in turn; a click that looks through Tern's 38 files 32 ms. In a made-up project of 5,000 TypeScript files (59
+    MB) the pointer's lookups take 1–8 ms and a click that looks through all of it 0.4 s, 1 s the first time, none
+    of it on the main thread. There, 405 names pointed at and 34 clicked took Tern from 115 MB to 119 MB with three
+    files open, and it was back at 0% CPU after. `tests/bench-projects.mjs` (three runs of `main` and four of this
+    change, in turns): idle 80 MB and 0–0.4% CPU before, 80–96 MB and 0–0.1% after; every project open 99–104 MB and
+    75–102 MB; four hidden projects printing 0.3–0.6% and 0.4–0.6%; the burst 0.54–1.01 s and 0.50–0.97 s of CPU;
+    settled 112–117 MB and 108–114 MB. Release binary 259 KB bigger.
+39. **Conflicts, and pulls and pushes that say what went wrong** (2026-12-20, issue #76). Reported: a file in conflict
+    opened as plain text, so nothing showed which lines disagreed or whose they were; a file one side had deleted
+    opened as an empty new file; and a pull or push that failed showed git's words in red with nothing to do next.
+    gpui-component's diff view already reads conflict markers (`DiffFile::parse_conflicts`) and offers Accept Current,
+    Incoming or Both with Undo; Tern never called it. A conflicted file now opens in a conflict tab (`src/conflict.rs`,
+    `Body::Conflict` in `editor.rs`): its conflicts with both versions labelled, under a line on which branch or
+    commit each side is. Choices stay in the tab until **Save** writes them, a few at a time if wanted; the file is
+    staged only by **Mark as resolved**. A file a side deleted, one only a side has under that name, and one that is
+    not text say so and offer **Keep file**, **Delete file**, **Use current file** or **Use incoming file**. The Git
+    panel reads what is under way (a merge, rebase, cherry-pick or revert) from git's own files with each status, and
+    shows it over the changes with **View conflicts**, then **Finish merge** or **Continue rebase**, and **Abort**
+    (which asks). `git.rs` sorts a failed commit, pull or push by what git printed (`Failure`, `Why`): conflicts, a
+    step not finished, a remote that is ahead (**Pull now**), branches that both changed, uncommitted changes in the
+    way, a sign-in, a network; anything else stays in git's words. Tern's sentence comes with git's output to unfold.
+    Along the way: **Commit all** used to run `git add -A` over conflicted files and commit their markers, and
+    **Revert** failed on a conflicted file its own side had deleted. Measured with `tests/bench-projects.mjs` on an
+    M4 Pro (release builds, five runs of `main` and seven of this change, the first five of each taken in turns; the
+    benchmark has no conflict, so it measures that nothing else changed): startup 0.35–0.89 s before and 0.35–1.13 s
+    after; idle 61–81 MB before, and after 57–96 MB in six runs and 158 MB in one, over the 140 MB budget (its
+    readings were 158 MB for six seconds after launch, then 80: the wait of entry 34, which any build has); idle CPU
+    0–0.4% and 0–0.3%; every project open 57–119 MB and 57–112 MB; four hidden projects printing 0.3–0.6% and
+    0.4–0.7%; the burst 0.96–1.12 s of CPU and 0.45–1.09 s; settled 89–121 MB and 89–119 MB. Release binary 150 KB
+    larger, stripped as a release is.
+40. **Focus Mode: tasks in place of the projects** (2026-12-23, issue #75). Asked for: with several projects open, a way
+    to stay on one or two pieces of work and go between them without losing the thread. A task is a title, a
+    description, one project and the terminals of it that matter (`FocusTask` in `store.rs`); in Focus Mode the list on
+    the left holds tasks, and showing one shows its project with only those terminals as tabs. Nothing is stopped or
+    moved: the others have no tab until Focus Mode is left. Two findings shaped it. People who switch away from work
+    they haven't finished keep thinking about it, and do better at the next thing after about a minute spent writing
+    down where they are and what is left (Leroy and Glomb, 2018,
+    https://www.washington.edu/news/2018/01/16/task-interrupted-a-plan-for-returning-helps-you-move-on/; it wasn't
+    tested whether it helps on the way back). So the empty description asks "Where you stopped, and what comes next",
+    stays in view under the title, and is changed by a click on it. And programmers who came back to interrupted work
+    finished it twice as often with cues made for them as with their own notes alone (Parnin and DeLine, 2010,
+    https://www.microsoft.com/en-us/research/publication/evaluating-cues-for-resuming-interrupted-programming-tasks/).
+    So a task comes back at the terminal it was left on, with its files, its panel and its unsaved edits, and its row
+    shows its terminals' dots, so an agent that waits for an answer is seen from the other task. Measured with
+    `tests/bench-projects.mjs` on an M4 Pro (release builds, three runs each of `main` and this change in turns, with
+    the screen locked, which makes every number lighter than in use, and Focus Mode off, so it measures that nothing
+    else changed): startup 0.57–1.08 s before and 0.56–1.13 s after; idle 57–61 MB and 57–62 MB; idle CPU 0–0.3% and
+    0–0.2%; every project open 64–66 MB and 65–66 MB; four hidden projects printing 0.4% and 0.3–0.4%; the burst
+    0.80–0.86 s of CPU and 0.80–0.84 s; settled 78–79 MB and 79 MB. Release binary 330 KB larger.
+41. **Highlights in the editor, and a minimap** (2026-12-23, issue #103). Asked for: a word clicked in an open file
+    shows its other uses, Find shows all its matches at once, and a minimap marks both, without drawing the file's
+    characters again. `src/marks.rs` keeps the places that stand out in each open file: the uses of the word at the
+    cursor or of the text selected, or Find's matches while Find is open. It looks again only when the text, the
+    selection or the search has changed, in the background, and the editor draws them as its own decorations, which
+    move along with edits. `src/minimap.rs`, off until Settings → Text editor turns it on, draws a bar for each line
+    with its indent and length (two bytes a line), and rows of several lines averaged once the file is taller than the
+    window, so the whole file always fits. Measured on an M4 Pro (release builds) in a file of 9 MB and 200,000 lines,
+    with the minimap off and on: a step of scrolling 1.0 and 1.3 ms of CPU, 1.0 and 2.2 ms with a word marked that is
+    on nearly every line, and a key typed 28 and 38 ms (27 ms before this change). Once drawn, that file takes 390–435
+    MB with the minimap off, and took 403–413 MB before. `tests/bench-projects.mjs`, six runs each of `main` and this
+    change in turns, minimap off, with Tern's window behind others, which makes every number lighter than in use:
+    startup 0.47–1.17 s before and 0.47–1.20 s after; idle 58–120 MB and 58–80 MB; idle CPU 0–0.7% and 0–0.4%; every
+    project open 66–120 MB and 66–89 MB; four hidden projects printing 0.5–0.6% and 0.5–1.3% (0.6% in the middle for
+    both); the burst 0.73–1.17 s of CPU and 0.73–1.12 s; settled 79–133 MB and 79–119 MB. Release binary 92 KB larger.
+42. **The version, what is new in it, and reporting an issue** (2026-12-22, issue #72). The running version sits in a
+    line under the project list's buttons, with **Report an issue** next to it: that corner is Tern's own, and a
+    status bar along the bottom would have taken a row from every terminal. With the list collapsed they go under its
+    squares; with the projects on top, beside the settings button. The version opens **Settings → About Tern**, a
+    section of its own rather than part of Updates, which is about the version you don't have yet. What's new is
+    compiled in: the release writes `assets/whats-new.md` from the titles of the merged pull requests, sorted by
+    their branches' types, and commits it with the version. So it is always the running build's, shows offline and
+    asks GitHub nothing; fetching the release's notes would have needed the API again, and a state for loading and one
+    for failing. A file for another version isn't shown: the section then says there are no notes and links to the
+    releases. Report an issue only opens GitHub's template chooser, in the default browser whatever `openLinksIn`
+    says, since that is for links in terminals; the versions a report needs are there to copy, and nothing is sent.
 
 ## Decisions and why
 
@@ -319,6 +421,7 @@ Scope rule: few features. A new feature has to serve one of the four above.
 | Check open files for outside changes every 2 s, always | Agents and builds change files while the window is in the background. |
 | Save to `state.json` in Application Support; import the Electron `workspaces.json` on first run | Workspaces carry over from the Electron version. |
 | Control socket (`tern.sock`, mode 0600) accepts only "open this file" unless started with `TERN_TEST=1` | The `tern <file>` command needs it; typing, reading state and screenshots are test-only. |
+| Tests keep Tern behind other apps (`TERN_TEST=1`); benchmarks keep it in front (`TERN_TEST=front`) | A test run shouldn't take the keyboard. But GPUI draws less in an app that isn't the active one, and nothing in a covered window, so a benchmark there would pass a Tern that got heavier. |
 | Find the `tern` command next to the app, or by walking up to the repo | A path baked in at build time broke after the repo moved. |
 | Build the app in `target/app.noindex/` | Spotlight indexed the build copy and listed Tern twice. |
 | Mouse wheel: reports to programs that ask, ↑/↓ in other full-screen programs, else scrollback | What other terminals do; Claude Code's full-screen mode scrolls its own view from wheel reports. |
@@ -357,7 +460,8 @@ Scope rule: few features. A new feature has to serve one of the four above.
 | Tab is bound to nothing (`NoAction`) in the `Terminal` key context | gpui-component's root binds Tab to "focus the next control", and GPUI runs key bindings before a view's key handler. A binding in the deeper `Terminal` context outranks it, so Tab reaches the shell. |
 | Path suggestions read the command line from the screen, from where typing began to the cursor | Tern can't see the shell's line editor. Recording keystrokes would go wrong with history recall, Ctrl+W and the shell's own completion; the screen is always right. The start is taken at the first key typed after Enter, only when no program is in the foreground and the screen is not a full-screen program's. |
 | Suggestions list only folders after `cd`, `pushd` and `rmdir`; other commands get files and folders, once a character is typed | `cd ` alone lists every folder, but a bare space after other commands (`git commit `) would pop a list every time. Flags, variables, globs and open quotes get no list. |
-| The list takes Tab, ↑/↓ and Escape only while it is open; Enter always runs the command | When the list is closed, Tab is the shell's completion and ↑ its history. Recalling history doesn't open the list, so ↑ keeps walking history. |
+| The list takes Enter, Tab, ↑/↓ and Escape only while it is shown; Enter types the highlighted entry and runs the command when none is highlighted | Issue #71 (until then Enter always ran the command, and people who never press Tab ran `cd doc` as typed). When the list is closed, or hidden behind the scrollback, Tab is the shell's completion and ↑ its history. Recalling history doesn't open the list, so ↑ keeps walking history. Tab types an entry as before, the first when none is highlighted, so which key does it was not made a setting. |
+| An entry is highlighted before ↑ or ↓ is pressed only after `cd`, `pushd` and `rmdir`, and only while what is typed is not a folder's whole name | There the word has to be a folder that exists, so Enter changes only a command that would have failed. After other commands the word may not be a path (`cargo test` beside `tests/`, `git add .` beside `.git/`) or may be a new name (`mv a notes` beside `notes.txt`, where the next Enter would overwrite a file), so ↓ has to pick an entry first. `cd src` typed in full (in any case, the same folder on a Mac's disk), `cd .` and `cd ` alone highlight nothing: Enter runs them. A folder typed by Enter lists its own folders with none highlighted, so the next Enter runs the command. The list's last line says which keys pick, so it shows whether Enter will. |
 | A folder is read once per command line, and only when a word names it | No watcher and no timer: work happens only on a keystroke at the prompt, so idle and output-heavy terminals cost the same as before. |
 | Terminals as a list or as tabs is a setting (`terminalList.layout`), the list by default | Both ways of working stay available, and nothing changes for anyone who doesn't switch. Asked whether "side by side" meant split panes or tabs, the user chose tabs on top. |
 | A project is a group; the terminals in no group form one more project, named after the folder of the terminal it shows | No new saved data: the tabs layout reuses the groups already in `state.json`, so switching layouts changes only the setting, and a project made in one layout is a group in the other. That project has the same right-click menu as the others; renaming or colouring it first makes its terminals a group, since only a group keeps a name and colour. (It first shipped without a menu, and right-clicking it did nothing.) |
@@ -370,6 +474,14 @@ Scope rule: few features. A new feature has to serve one of the four above.
 | Commit & Push pushes to the upstream, or to `origin` (and sets it as the upstream) when there is none; git never waits for input | A push that needs a password fails with git's message instead of hanging the panel (`GIT_TERMINAL_PROMPT=0`). If the commit works and the push fails, the message box is cleared and the push error shown. |
 | Revert asks first; reverting a new or added file deletes it | It can't be undone. `git restore --source=HEAD --staged --worktree` (no overlay) also removes an added file and puts a rename back. |
 | A file watcher (FSEvents through `notify`, which gpui-component already builds) drives git refreshes, not only finished commands | Agents edit files while their command is still running, so "after a command finishes" never came and the panel needed the refresh button. Ignored paths are dropped on the watcher's thread (the root .gitignore, .git/info/exclude and the global excludes); inside .git only the index, HEAD and refs count. A burst is read once after 200 ms, then at most once per 800 ms more. |
+| A conflict tab keeps your choices until Save, and Save never stages | Issue #76 asks that looking at a conflict change nothing. A choice written at once could not be undone (the other side's lines would be gone from the file), so the tab holds choices as unsaved work: a dot on the tab, ⌘S, a question on closing. A conflict with no choice keeps its markers when the others are saved. Save reads the file again first and writes nothing if another program changed it meanwhile. Staging is its own step, as in git: the file can be built or read before it is marked as resolved. |
+| The two sides are "current" and "incoming", with a sentence on which branch or commit each is | git's "ours" and "theirs" swap in a rebase: the branch replayed onto is "ours" and your own commit is "theirs". The conflict tab and the panel say "Current change is origin/main with your commits replayed so far. Incoming change is your own commit 1a2b3c4", from what git keeps while it is stopped (`Stopped` in `git.rs`). |
+| What is under way is read from git's own files (`MERGE_HEAD`, `rebase-merge/`, `CHERRY_PICK_HEAD`, `REVERT_HEAD`) with each status | A few looks at the disk and no extra git on every refresh; only a rebase asks git one thing, the name of the branch it replays onto. `REBASE_HEAD` alone proves nothing: git 2.54 leaves it behind after a rebase. A `.git` file (a linked worktree) is followed to its folder. |
+| Stage all, a folder's +, and Commit leave conflicted files out; a file's own + asks while conflict markers are left in it | **Commit all** ran `git add -A` first, which marked every conflict as resolved and committed the markers. A conflict is resolved one file at a time, by the person. Commit now says how many files are left instead. |
+| A failed pull or push is sorted by what git printed, and anything Tern doesn't recognize stays in git's words | Issue #76: a rejected push is not a conflict, and neither is a password or a network. git runs with `LC_ALL=C`, so its messages are the English ones matched in `git::failure`. A push rejected while a merge of the remote's commits is under way says to finish the merge, not to pull again. Tern's sentence keeps git's whole output, hints included, behind **Show git's output**. Nothing is retried, forced or stashed. |
+| Continue and Abort are in the panel; skipping a commit and starting a file's conflict over are not | Finishing is the one thing left once every conflict is resolved, and giving up is the way out of a pull that went wrong; both name the step under way, and Abort asks first. `git rebase --skip` and `git checkout -m` are rarer and easy to get wrong from a button: the terminal is beside the panel. Continuing keeps git's message (`GIT_EDITOR=true`), since no editor can open from the panel. |
+| A conflicted file's letter is `!` in orange, not `U` in the accent | In other editors `U` is a new file, and the pull message already said "marked !". The accent takes a project's colour, which may be the green of an added file. |
+| The Git panel tells the editor when it changed the repository | Open diffs and conflicts followed only the watcher, which waits out a burst and then refreshes at most once a second: after **Abort** the panel was right at once and the open conflict a second or two late. |
 | Open diffs are read again on each change and redrawn only when the diff changed | Remaking the diff view loses its scroll position, so an unchanged diff is left alone. A diff with nothing left says so. |
 | The file browser, Git panel and branch button stay on the project a terminal was opened in; `cd` moves only the shell | Asked for (2026-12-05): they used to follow the shell, so `cd ..` or `cd` into another repository swapped both panels. Each terminal now saves its `project` folder in `state.json` (older files use its folder). The panels show that folder's repository, looked up when the terminal starts and again after each command. A terminal opened from a project (⌘T, a project's "New terminal", the file browser's terminal button) starts in the current folder but stays in that project. **Open terminal in folder…** and a new project start a new one. A terminal's name in the list follows its project; a tab's name follows its shell. Memory and CPU measured the same before and after. |
 | The branch shown in the terminal list is the project's, not that of the folder the shell is in | Asked for (2026-12-05), right after the panels stopped following `cd`: the branch label still did. The lookup after each command now asks git about the project folder (one `git rev-parse`, as before), so `git switch` in the terminal still updates the label and `cd` no longer does. |
@@ -432,7 +544,24 @@ Scope rule: few features. A new feature has to serve one of the four above.
 | Web links open in Google Chrome when it is installed, else in the default browser | Asked for (issue #40); `"openLinksIn": "system"` goes to the default browser always. Addresses come from whatever a program printed, so only `http`, `https`, `mailto` and `file` are followed, also in hyperlinks (OSC 8), and `open` gets the address as an argument after `--`, with no shell. |
 | macOS's cache of freed memory is off (`MallocLargeCache=0` in the app's Info.plist) | Issue #58. macOS's allocator keeps much of what a program frees, to hand it out again, and it counts as the program's: "Malloc Large (empty)" and "Malloc Small (empty)" in `vmmap`. After pictures, big files, a Markdown preview, a diff and a search were opened and closed, Tern held 196 MB with it and 99 MB without, and the most it took was 499 and 316 MB (release build, medians of four). With a build running beside it the two ended at 131 and 114 MB, probably because macOS takes such memory back when others need it. Work that takes big blocks costs up to 5% more CPU, less than runs differ by, and idle costs no more. The allocator reads the setting before a program starts, so it is in `LSEnvironment`, and Tern takes it out of its own environment first thing, or every program in its terminals would get it. `malloc_zone_pressure_relief` gave nothing back. An allocator of Tern's own that takes blocks from 256 KB straight from the system did as well for the big ones but not for the small, with more code and a program 0.5 MB bigger. Apple doesn't document the setting: a macOS that ignores it gives the memory use of before, and `tests/memory.mjs` fails. |
 | A formatted Markdown file's pictures leave memory while it isn't on screen | Issue #56. They were freed only as it was drawn or closed, so each one behind another tab, project or the Settings page kept about 40 MB a screenshot: with four open and hidden, a debug build read 272 MB before and 91 MB after. They load again when it is drawn. A picture has no size until then, so its block keeps the height it had: without that, a short document lost its place and came back at the top (`tests/memory.mjs`). |
+| Go to definition reads the code's syntax and follows imports itself; no language server is run | Issue #89. A server per language (rust-analyzer, tsserver, gopls, pyright) is a process each, hundreds of MB, and work in the background whether or not anyone asks: what Tern exists to do without. The parser and grammars are in the app already for colouring, so this costs nothing until ⌘ is held over a name, keeps nothing between lookups and adds no process. What is given up is types: `user.save()` leads to a `save` Tern can find, not to the one `user` has. |
+| The pointer never makes Tern look through the project; a click or the command does | The editor asks about every name the pointer crosses while ⌘ is held. Following a name through its file and imports reads a handful of files; looking through the project reads every source file in it (0.4 s for 5,000). So a name that nothing in the file brings in (a Go method on a value, a global) gets no underline, and a click on it still finds it or says it didn't. Before a file is read closely, its text is checked for the name written the way a declaration writes it (first on its line, or after `function`, `fn`, `def`, `func`…), which leaves out most files that only use it. |
+| A member of something whose type isn't known leads to the nearest declaration of that name, with a note of how many more there are | Issue #89. What can be told is used first: `this` and `self` are the class or impl around them, a name that is an import is followed, `Type::name` and `Store{Name: …}` name their type. Past that it is a guess, as in editors that go by tags: the class around it, then the file, then the project by how few folders away. A list to choose from was left out: one more surface, for the case the nearest gets right most often. A name declared nowhere in its file (`console`, `Math`) is the language's own, so its members are not looked for at all. |
+| ⌘-click in the editor is Tern's own, as in a terminal; Go to definition is a command with F12, in the editor only and not in the menu bar | A mouse button someone gave another command there goes first, and Settings says so before ⌘ click is given away. F12 belongs to the program in a terminal (htop, mc), and macOS runs a menu item's key wherever the keyboard is. Tern takes the click rather than leaving it to the component, which follows a name only once the pointer has moved over it with ⌘ held, never looks further than the provider it asked, and says nothing when there is nothing. |
+| ⌘ pressed or let go with the pointer at rest tells the editor the pointer moved | The component looks under the pointer only as it moves, so the underline came after a nudge and stayed after ⌘ was let go. Not while a mouse button is held: a move with no button ends a drag for whatever follows one. |
+| Syntax trees are walked with a cursor, never by a function calling itself, and following a name has limits | Generated code nests deeper than a thread's stack (a test reads 60,000 levels), and a stack overflow ends a release build with every terminal. A name is followed 24 steps and 64 files at most, 20,000 steps in all, and never twice through the same file for the same name: files that pass everything on to each other (`export *`) would otherwise multiply the ways to follow one. Files over 2 MB are not read: they are bundles. |
+| Other tabs with unsaved changes are read as they are open for a click, and from disk while the pointer moves | A declaration is where it is in the tab, not where it was when the file was last saved. The component asks for the underline from inside its own update, where other tabs can't be read, so the pointer goes by the disk; a click with such a tab open asks again. |
+| `tree-sitter` and `lsp-types` are named in Cargo.toml | gpui-component builds both already and hands out the grammars, so naming them adds no crate and changes no feature (`cargo tree` lists the same packages). They have to stay the versions it uses. |
 | Windows: the Chocolatey package is written but not published | Asked for, with Windows marked "coming soon" on the website and in the README: Tern doesn't build for Windows yet (issue #5), so there is nothing to install. `packaging/chocolatey` expects a release file `Tern-windows-x64.zip` with `Tern.exe` in it. |
+| Changes builds only the rows on screen, with an element of Tern's own (`ui::Rows`) rather than `uniform_list` | Issue #88. Every changed file had a row, built and laid out again for each frame the window drew, and a terminal draws a frame for each line it prints and each key it echoes. One frame, release build: 20 ms with 2,000 changed files and 63 ms with 6,000 (71 ms as a tree), against 0.4 to 0.7 ms with no changes or the panel closed. A terminal printing a line every 20 ms then took 70% of a core with 2,000 files listed and all of one with 6,000, and the main thread answered after 17 and 49 ms. Now a frame is 0.4 to 0.9 ms whatever the count (25 rows built of 6,000), and that terminal takes 9 to 10% with the main thread answering in 0.1 ms. `uniform_list` builds visible rows too, but scrolls by itself: here "Changes" and its count scroll with the rows, and in a workspace each repository's rows sit under its commit box in one panel that scrolls them all. `Rows` is as tall as all its rows and builds those inside what the scrolling element around it shows (GPUI's content mask), so both stay as they were. What a frame used to work out is now kept: `git::status` gives the files in path order, the folder tree is built when the status, the view or a folder changes, and a folder's files (one run of the ordered list) are looked up when its button is clicked. |
+| A Focus Mode session starts with no tasks, and offers the last session's | Issue #75 asks for an empty start. Leaving by mistake would then lose what was written in every task, so the last ones are kept and **Bring back** takes them up again. A restart isn't leaving: the tasks are still there. |
+| A task's terminals are saved by id, and count only while they are in its project | Ids stay the same over a restart, and names don't have to be unique. A terminal moved to another project leaves the task by itself, with nothing to keep in step. |
+| In Focus Mode a new terminal joins the task on screen, and one no task has is offered as a task | Every tab on screen is a task's, so a terminal in none would open out of sight. With no task yet, ⌘T asks for one. |
+| ⌘E goes back to the task shown before, not to the next in the list | Issue #75 asks for two tasks at a time as the usual case, where both are the same; with three, going back is what ⌘Tab does between apps. ⌘1…⌘9 pick a task by its place. |
+| The card that adds a task keeps the keyboard, whatever is shown behind it | It is an overlay, not a window. A terminal that closes, or one a new project opens, takes the keyboard for itself as it is shown, and Enter would go to a shell. |
+| The highlighted uses are the same word in the text, not the same variable | Issue #103. Telling two variables of one name apart takes a language server, or following every name in the file on each click. A word is matched whole and with the same capitals, and one with no other use is not marked. |
+| The minimap is off by default, and draws bars, never characters | Issue #103 asked for an outline to put marks on. It takes 84 px from the text, and small text would be shaped and drawn a second time for the whole file. |
+| The selection covers less than it did, in a stronger colour that looks the same | The editor draws decorations under its selection and under a grey of its own on Find's matches. At 80% they hid the marks. Now 40%, and what goes under a match is worked out so that the two together keep the hue of the theme's `searchMatch`, a little lighter or darker (`theme::under_match`): the grey can't be cancelled altogether. The grey is drawn only while the window is in front, so behind other windows the match colour is used as it is. |
 
 Measure memory and CPU (`node tests/measure.mjs`) before and after changes: several obvious choices measured worse.
 
@@ -517,12 +646,22 @@ Measure memory and CPU (`node tests/measure.mjs`) before and after changes: seve
   (issue #55). Each tab now has an id, which questions and menus look it up by; the key only says what a tab shows
   (`tests/filetabs.mjs`).
 - Closing a project's last terminal closed the project (issue #74): see item 36 (`tests/empty-project.mjs`).
+- With thousands of changed files and the Git panel open, typing in the terminal lagged and the panel was slow to
+  scroll, stage and refresh (issue #88): the list built a row for every file on every frame. It builds the rows on
+  screen; see "Changes builds only the rows on screen" above (`tests/git-many-changes.mjs`). Staged or not made no
+  difference, and neither did the files themselves: with the panel closed, or on Files, nothing was slow.
 
 ## Left out on purpose
 
 - Tern's open terminals on the phone: Tether runs terminals of its own. Handing it Tern's projects needs a way in on
   Tether's side first (issue #64).
 - Search across the editor tabs on the right: declined.
+- A language server, and what only one can do (types, find references, rename): see item 38.
+- Go to definition into Rust's standard library, Go's module cache and Python's own library: they are outside the
+  project and its lock files, and may not be on the Mac as source. A crate cargo downloaded and a package in
+  `node_modules` or the project's `.venv` are followed into.
+- Editing a conflict's lines in its tab, and a three-way merge editor: **Open file** edits the file with its
+  markers, and the tab reads it again (issue #76 asked for the conflicts shown and resolved, not for an editor).
 - The rest of what Warp does: only the four features above were wanted.
 
 ## Still open

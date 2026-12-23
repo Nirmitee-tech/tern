@@ -75,6 +75,13 @@ pub fn testing() -> bool {
     std::env::var_os("TERN_TEST").is_some()
 }
 
+/// Whether to stay behind other apps: under a test, so a run doesn't take the keyboard from the person at the
+/// Mac. Not under a benchmark (TERN_TEST=front): GPUI draws a window less often while its app isn't the active
+/// one, and not at all while others cover it, so it would measure a lighter Tern than people use.
+pub fn in_background() -> bool {
+    std::env::var_os("TERN_TEST").is_some_and(|v| v != "front")
+}
+
 fn welcome_window(cx: &App) -> Option<AnyWindowHandle> {
     cx.global::<AppState>().windows.iter().find(|(_, id)| id.is_none()).map(|(h, _)| *h)
 }
@@ -103,7 +110,7 @@ fn handle(req: &Value, testing: bool, cx: &mut App) -> Value {
             match target {
                 Some((handle, view)) => {
                     let _ = handle.update(cx, |_, window, cx| {
-                        window.activate_window();
+                        app::raise(window, cx);
                         let _ = view.update(cx, |v, cx| v.open_path(path, line, window, cx));
                     });
                     json!({"ok": true})
@@ -116,18 +123,20 @@ fn handle(req: &Value, testing: bool, cx: &mut App) -> Value {
             let mut windows = Vec::new();
             for (handle, view) in workspace_views(cx) {
                 let Some(view) = view.upgrade() else { continue };
+                // What a test reads (row bounds, the accent) is as last drawn, and a window behind others may not have drawn yet.
+                let _ = handle.update(cx, |_, window, cx| draw_now(window, cx));
                 let mut state = view.read(cx).test_state(cx);
                 state["fullScreen"] = json!(handle.update(cx, |_, window, _| window.is_fullscreen()).unwrap_or(false));
                 windows.push(state);
             }
             let welcome = cx.global::<AppState>().windows.iter().filter(|(_, id)| id.is_none()).count();
-            json!({"workspaces": windows, "welcome": welcome, "settings": settings_state(cx), "update": crate::update::test_state(cx), "tether": crate::tether::test_state(cx), "prompt": prompt_state(cx), "opened": crate::browser::test_state(cx)})
+            json!({"workspaces": windows, "welcome": welcome, "settings": settings_state(cx), "update": crate::update::test_state(cx), "about": crate::about::test_state(), "tether": crate::tether::test_state(cx), "prompt": prompt_state(cx), "opened": crate::browser::test_state(cx)})
         }
         "prompt" => answer_prompt(req["answer"].as_str().unwrap_or(""), cx),
         "settings" => {
             // Settings as the menus change them: "theme" (a theme's name or system),
             // "system_theme" (the theme "system" uses, by its name), "detail"
-            // (folder/branch/program, toggled), "projects" (left/top), "workspaces" (on/off),
+            // (folder/branch/program, toggled), "projects" (left/top), "minimap" and "workspaces" (on/off),
             // "new_terminal_in" (tab/ask), "check" (read settings.json now), "open" (in the editor).
             let value = req["value"].as_str().unwrap_or("");
             match req["op"].as_str().unwrap_or("") {
@@ -139,6 +148,7 @@ fn handle(req: &Value, testing: bool, cx: &mut App) -> Value {
                 }
                 "detail" => app::toggle_list_detail(value, cx),
                 "projects" => app::set_project_list(value, cx),
+                "minimap" => app::set_minimap(value == "on", cx),
                 "workspaces" => app::set_workspaces(value == "on", cx),
                 "new_terminal_in" => app::set_workspace_new_terminal(value, cx),
                 "check" => crate::settings::check_file_now(cx),
@@ -182,15 +192,16 @@ fn handle(req: &Value, testing: bool, cx: &mut App) -> Value {
             let req = req.clone();
             handle.update(cx, |_, window, cx| send_input(&req, window, cx)).unwrap_or(json!({"error": "window closed"}))
         }
-        "type" | "action" | "editor_set" | "editor_save_as" | "git_open" | "screenshot" | "tab" | "project" | "explorer" | "git" | "branch"
-        | "settings_page" | "palette" => {
+        "type" | "action" | "editor_set" | "editor_bounds" | "editor_save_as" | "git_open" | "conflict" | "screenshot" | "tab" | "project" | "explorer"
+        | "git" | "branch" | "settings_page" | "palette" | "focus" => {
             let Some((handle, view)) = target else { return json!({"error": "no workspace window"}) };
             let req = req.clone();
             handle
                 .update(cx, |_, window, cx| match cmd {
                     "screenshot" => screenshot(window, req["path"].as_str().unwrap_or("/tmp/tern.png"), cx),
-                    // As the app draws a frame after each change: the palette's list is set up as it is drawn.
-                    "palette" => {
+                    // As the app draws a frame after each change: the palette's list is set up as it is drawn, and
+                    // text is where it was last drawn.
+                    "palette" | "editor_bounds" => {
                         draw_now(window, cx);
                         view.update(cx, |v, cx| v.test_command(&req, window, cx)).unwrap_or(json!({"error": "gone"}))
                     }
@@ -242,7 +253,11 @@ fn send_input(req: &Value, window: &mut Window, cx: &mut App) -> Value {
         }
         let key_char = req["char"].as_str().map(String::from);
         let keystroke = Keystroke { modifiers, key, key_char };
-        window.dispatch_event(PlatformInput::KeyDown(KeyDownEvent { keystroke, is_held: false, prefer_character_input: false }), cx);
+        window.dispatch_event(PlatformInput::KeyDown(KeyDownEvent { keystroke: keystroke.clone(), is_held: false, prefer_character_input: false }), cx);
+        // With `up`, the key is let go again: a button acts on that, not on the press.
+        if req["up"] == true {
+            window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke }), cx);
+        }
         return json!({"ok": true});
     }
     let position = point(px(req["x"].as_f64().unwrap_or(0.) as f32), px(req["y"].as_f64().unwrap_or(0.) as f32));
@@ -285,9 +300,12 @@ fn send_input(req: &Value, window: &mut Window, cx: &mut App) -> Value {
         window.dispatch_event(PlatformInput::FileDrop(FileDropEvent::Entered { position, paths }), cx);
         window.dispatch_event(PlatformInput::FileDrop(FileDropEvent::Pending { position }), cx);
         if req["hold"] != true {
-            // Deferred, so it is an event of its own, as each of these is from macOS.
+            // Deferred, so it is an event of its own, as each of these is from macOS. What GPUI turns a
+            // drop (`FileDropEvent::Submit`) into, less its bringing Tern to the front: a test run
+            // shouldn't take the keyboard from the person at the Mac.
             window.defer(cx, move |window, cx| {
-                window.dispatch_event(PlatformInput::FileDrop(FileDropEvent::Submit { position }), cx);
+                let up = MouseUpEvent { button: MouseButton::Left, position, modifiers: Modifiers::default(), click_count: 1 };
+                window.dispatch_event(PlatformInput::MouseUp(up), cx);
             });
         }
         return json!({"ok": true});

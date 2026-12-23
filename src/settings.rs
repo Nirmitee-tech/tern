@@ -136,6 +136,14 @@ impl Default for TerminalList {
     }
 }
 
+/// How open files are shown.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct TextEditor {
+    /// An outline of the whole file beside its text (src/minimap.rs).
+    pub minimap: bool,
+}
+
 /// Colours to use instead of a theme's, by the theme's name and then by token name (theme::NAMES):
 /// `"dark": { "accent": "#e9a84c" }`.
 pub type ColorOverrides = BTreeMap<String, BTreeMap<String, String>>;
@@ -155,6 +163,7 @@ pub struct SettingsFile {
     pub font_family: String,
     pub font_size: f32,
     pub terminal_list: TerminalList,
+    pub editor: TextEditor,
     pub colors: ColorOverrides,
     /// Keys and mouse buttons of commands changed from their defaults (src/bindings.rs).
     pub bindings: crate::bindings::Chosen,
@@ -174,6 +183,7 @@ impl Default for SettingsFile {
             font_family: "auto".into(),
             font_size: DEFAULT_FONT_SIZE,
             terminal_list: TerminalList::default(),
+            editor: TextEditor::default(),
             colors: no_overrides(),
             bindings: Default::default(),
             open_links_in: LinkBrowser::default(),
@@ -459,6 +469,14 @@ mod tests {
         let (f, problems) = parse(r#"{"openLinksIn": "system"}"#).unwrap();
         assert_eq!((f.open_links_in, problems.len()), (LinkBrowser::System, 0));
         assert!(parse(r#"{"openLinksIn": "/bin/sh"}"#).is_err());
+    }
+
+    #[test]
+    fn the_minimap_is_off_unless_turned_on() {
+        assert!(!parse("{}").unwrap().0.editor.minimap);
+        let (f, problems) = parse(r#"{"editor": {"minimap": true}}"#).unwrap();
+        assert!(f.editor.minimap && problems.is_empty(), "{problems:?}");
+        assert!(serde_json::to_string(&f).unwrap().contains(r#""editor":{"minimap":true}"#));
     }
 
     #[test]

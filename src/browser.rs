@@ -1,5 +1,5 @@
 //! Opens web links from terminals: in Google Chrome when settings.json says so and it is installed, else in
-//! the default browser.
+//! the default browser. Tern's own pages always open in the default browser.
 
 use std::process::{Command, Stdio};
 
@@ -29,6 +29,15 @@ pub fn open(url: Url, cx: &mut App) {
         }
     })
     .detach();
+}
+
+/// Open one of Tern's own pages (its repository, a new issue) in the default browser: the setting is for the links in
+/// terminals.
+pub fn open_page(url: &str, cx: &mut App) {
+    if cx.has_global::<Recorded>() {
+        return cx.global_mut::<Recorded>().0.push(json!({"url": url, "browser": "system"}));
+    }
+    cx.open_url(url);
 }
 
 /// False when Chrome isn't installed. (macOS only, like the program it runs; elsewhere it is false.)

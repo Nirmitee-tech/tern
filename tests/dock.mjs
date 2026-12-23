@@ -10,6 +10,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { cleanUp } from './fixtures/cleanup.mjs';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const bin = process.argv[2] ?? path.join(root, 'target/debug/tern');
@@ -176,6 +177,12 @@ try {
   s = await waitFor((s) => s.workspaces.some((w) => w.tabs.includes('b.txt')));
   check(s.workspaces.filter((w) => w.tabs.includes('b.txt')).map((w) => w.id).join() === 'w' && s.welcome === 1,
     `a file opens in the workspace in front, behind the welcome window (${s.workspaces.map((w) => `${w.name} ${brief(w)}`).join(', ')})`);
+  // `tern <file>` brings its workspace forward as well: the one opened first.
+  await send({ cmd: 'open', path: notes });
+  await open(dir('other/a.txt'));
+  s = await waitFor((s) => s.workspaces.some((w) => w.tabs.includes('a.txt')));
+  check(s.workspaces.filter((w) => w.tabs.includes('a.txt')).map((w) => w.name).join() === 'plain',
+    `and then in the one \`tern <file>\` brought forward (${s.workspaces.map((w) => `${w.name} ${brief(w)}`).join(', ')})`);
   await quit();
 
   // ---- only the welcome window: the workspace takes its place ----
@@ -213,7 +220,7 @@ try {
   failures.push(String(e));
 } finally {
   child?.kill();
-  if (!process.env.TERN_KEEP) fs.rmSync(work, { recursive: true, force: true });
+  await cleanUp(work);
 }
 console.log(failures.length ? `\n${failures.length} check(s) failed` : '\nAll checks passed');
 process.exit(failures.length ? 1 : 0);

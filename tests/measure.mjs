@@ -6,6 +6,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { cleanUp } from './fixtures/cleanup.mjs';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const bin = process.argv[2] ?? path.join(root, 'target/release/tern');
@@ -31,7 +32,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // macOS sets what is in the app's Info.plist (scripts/bundle.sh) when it opens Tern.app; this starts the program itself.
 const plist = fs.readFileSync(path.join(root, 'scripts/bundle.sh'), 'utf8').match(/<key>LSEnvironment<\/key><dict>(.*)<\/dict>/)?.[1] ?? '';
 const appEnv = Object.fromEntries([...plist.matchAll(/<key>(.*?)<\/key><string>(.*?)<\/string>/g)].map((m) => [m[1], m[2]]));
-const child = spawn(bin, [], { env: { ...process.env, ...appEnv, TERN_USER_DATA: ud, TERN_TEST: '1' }, stdio: 'ignore' });
+const child = spawn(bin, [], { env: { ...process.env, ...appEnv, TERN_USER_DATA: ud, TERN_TEST: 'front' }, stdio: 'ignore' });
 const pid = child.pid;
 const footprint = () => {
   const out = execFileSync('footprint', ['-p', String(pid)], { encoding: 'utf8' });
@@ -111,6 +112,6 @@ breakdown('after burst');
 await send({ cmd: 'quit' });
 await sleep(500);
 child.kill();
-fs.rmSync(work, { recursive: true, force: true });
+await cleanUp(work);
 console.log(`\n=== ${label} (one process) ===`);
 for (const [k, v] of Object.entries(results)) console.log(k.padEnd(11), JSON.stringify(v));

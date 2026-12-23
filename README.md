@@ -91,6 +91,14 @@ their history. How both comparisons were measured, and how to run them yourself,
   and push, commit box and changes. A block's clock shows that repository on its own, at its history. The branch
   button in the title bar names the shown tab's repository, and the Git badge counts every repository's changes.
   The section's chevron still folds its projects away.
+- **Focus Mode: only the tasks you are on.** ⌥⌘F (or the button beside the gear, or **View → Focus Mode**) swaps the
+  project list for a list of tasks, empty to begin with. **Add task** asks for a title, a line or two on where it
+  stands, a project (or **Open folder…** for one that isn't open) and which of its terminals the task needs. Click a
+  task and its project is on screen with only those terminals as tabs; Files, Git and the editor show the whole
+  project as always. ⌘E goes back to the task you were on before, the way ⌘Tab does between apps, at the tab you left.
+  Click the description to change it, double-click the title, or use the task's **⋯** to pick other terminals. The
+  terminals you don't see keep running, and leaving Focus Mode brings every project and terminal back. The next session
+  starts empty and offers to bring the last tasks back.
 - **Project colours.** Give a project (or group) a colour and it becomes the window's accent while that project is
   shown: the cursor, the marker on the active row and tab, the Files and Git buttons, the editor's caret and buttons.
   A project with no colour uses the theme's amber. Each window follows its own project, and each project's row in the
@@ -103,8 +111,11 @@ their history. How both comparisons were measured, and how to run them yourself,
   reopen Tern; older workspaces are a click away in **File → Open recent**.
 - **Tab completion and path suggestions.** Tab completes as your shell does. While you type an argument at the
   prompt, a list under it shows the files and folders that match, read from that folder; after `cd`, `pushd` and
-  `rmdir` it lists only folders. ↑/↓ pick an entry, Tab types it (a folder's own entries are listed next), Escape
-  closes the list. Programs you run (vim, Claude Code, ssh) get every key untouched.
+  `rmdir` it lists only folders. ↑/↓ highlight an entry, Enter or Tab types it (a folder's own entries are listed
+  next), Escape closes the list. After `cd` the first folder is highlighted as you type: `cd doc`, Enter, Enter takes
+  you into `documents`. After other commands no entry is highlighted until you press ↓, and Enter runs the command
+  as before, so `cargo test` still runs beside a `tests` folder. Programs you run (vim, Claude Code, ssh) get every
+  key untouched.
 - **Paths and links you can click.** Hold ⌘ over any output, Claude Code's and Codex's included, and the link under
   the pointer is underlined. ⌘-click `src/app.ts:12:5` to open the file at that line, a folder to show it in Files,
   or a web link to open it in the browser. Paths are looked for in the terminal's folder, then in the project's;
@@ -132,6 +143,12 @@ their history. How both comparisons were measured, and how to run them yourself,
 ### Editor
 
 - Syntax highlighting for common languages, search, and save (⌘S).
+- **Click a word** and its other uses in the file are highlighted: whole words with the same capitals. Select part of a
+  line and the same text is highlighted wherever it is in the file.
+- **Find** (⌘F) highlights every match in the file and frames the one it is at; Enter goes to the next.
+- **A minimap**, off until you turn it on in **Settings → Text editor**: the whole file as an outline beside its text,
+  a plain bar for each line, with marks where the highlighted words or Find's matches are. Click or drag in it to
+  scroll.
 - **Right-click a file's tab** to show the file in Finder or in Files, copy its path (full, or relative to the project)
   or close it. Drag the tab onto a terminal to type its path.
 - **A new text file** to paste into and read (**Text** in the title bar, ⌥⌘N, or **File → New text file**). It is
@@ -142,6 +159,14 @@ their history. How both comparisons were measured, and how to run them yourself,
   type on its text: rustfmt, prettier, ruff or black, gofmt, shfmt, taplo or clang-format. Tern uses the project's own
   copy (`node_modules/.bin/prettier`) or one on your shell's PATH, and says how to install it when it is missing. The
   result stays unsaved until ⌘S.
+- **Go to definition**: hold ⌘ over a name or an import path and it is underlined when Tern can follow it; ⌘-click
+  goes there. F12 does the same from the cursor, and so does **Go to definition** in the command palette. A call or
+  an imported name leads to where it is declared, in the same file or another; an import path opens its file, in the
+  tab it already has. It works in JavaScript, TypeScript, Rust, Python and Go, on the text as it is on screen, saved
+  or not. Tern reads the code's syntax and follows imports itself rather than running a language server, so nothing
+  is indexed and nothing runs until you ask. In exchange it knows names, not types: for `user.save()` it finds a
+  `save` in the project, the nearest one first, and says when there are more. A name that nothing in the file brings
+  in is looked for through the project when you click, not while the pointer only moves.
 - **Markdown preview**: with a `.md` file open, run **Markdown: Open preview** from the command palette, or click the
   eye above the file, to read it formatted; the same place takes you back to the source. It follows your unsaved edits
   and changes on disk. Links open files in Tern and web pages in your browser. Pictures on the web are not downloaded:
@@ -150,7 +175,7 @@ their history. How both comparisons were measured, and how to run them yourself,
 ### Command palette and quick open
 
 - **⇧⌘P** opens the command palette: type part of a command's name, move with ↑ ↓ and press Enter. It lists what
-  the menus do, with their shortcuts, and Format document.
+  the menus do, with their shortcuts, Format document and Go to definition.
 - **⌘P** finds a file in the project by name, or a terminal by its name or folder; terminals are listed first and
   marked. Enter opens the file or shows the terminal. Escape or a click outside closes either.
 
@@ -166,8 +191,19 @@ their history. How both comparisons were measured, and how to run them yourself,
 - **Pull and push** beside the branch at the top of the panel: **↓ 2** pulls the two commits waiting on the remote,
   **↑ 1** pushes the one made here. The numbers are checked against the remote when you press **Refresh** and when
   you switch branches, in Tern or in a terminal; Tern never fetches on its own while idle. A branch with no remote
-  branch yet gets only **↑**, which publishes it. When a pull stops on conflicts, or both sides have changed, the
-  panel says what to do next. A long branch name is cut short, with the whole name in its tooltip.
+  branch yet gets only **↑**, which publishes it. A long branch name is cut short, with the whole name in its
+  tooltip. A pull or push that fails says why in a sentence, with what git printed one click away: a push the remote
+  rejects because it has commits you don't offers **Pull now**, and a sign-in or a network that failed is called
+  that, never a conflict. Nothing is ever forced.
+- **Conflicts**: when a merge, rebase, cherry-pick or pull stops, the panel says what is under way, marks the files
+  in conflict with **!** and offers **View conflicts**. A file's conflicts open in a tab with both versions labelled
+  (**Current change** and **Incoming change**, with a line on which branch or commit each one is, since a rebase
+  swaps them). **Accept Current**, **Accept Incoming** or **Accept Both** for each, with **Undo**, then **Save**
+  writes your choices to the file, a few at a time if you like. A file one side deleted, or one that isn't text,
+  says what happened and offers the ways out (**Keep file**, **Delete file**, **Use current file**, **Use incoming
+  file**). Looking changes nothing: a file is staged only by **Mark as resolved** or its **+**, which asks first if
+  conflict markers are left, and **Stage all** and **Commit all** leave conflicted files alone. With nothing left
+  to resolve, **Finish merge** (or **Continue rebase**) goes on; **Abort** asks, then puts the branch back.
 - **Live**: changes an agent, a build or a git command in a terminal makes show up within a second in the list,
   in open diffs and in the file browser, with no refresh. Paths .gitignore leaves out (such as `target/` or
   `node_modules/`) are skipped, so a build costs nothing.
@@ -209,8 +245,8 @@ their history. How both comparisons were measured, and how to run them yourself,
 ### Themes and settings
 
 - **A Settings page** (⌘, or the gear under the project list) that takes the place of the terminals, with its
-  sections listed on the left: theme, terminal font and text size, where the projects go and what the list shows, and
-  the keys and mouse buttons for every action. Esc or **Back to terminals** returns.
+  sections listed on the left: theme, terminal font and text size, the editor's minimap, where the projects go and what
+  the list shows, and the keys and mouse buttons for every action. Esc or **Back to terminals** returns.
 - **Thirteen themes**, from **Settings → Appearance** or **View → Theme**: Dark, Light, Midnight (true black), High
   contrast dark and light, One Dark, Dracula, Monokai, Nord, Gruvbox Dark, Solarized Dark and Light, and GitHub Light.
   Each colours the window, the terminal and the code in the editor. **Match system** follows macOS between a dark and
@@ -222,6 +258,11 @@ their history. How both comparisons were measured, and how to run them yourself,
   checks it and puts it in place of the app; **Restart** then opens the new version, with your terminals back in their
   folders.
   **Tern → Check for Updates…** and **Settings → Updates** check at once.
+- **The version you run, and what is new in it.** The version is at the bottom of the project list; click it for
+  **Settings → About Tern**, which lists that version's features, improvements and fixes, also offline.
+- **Report an issue**, next to the version (and in the command palette and the **Help** menu), opens Tern's issue
+  templates on GitHub in your default browser. Tern adds nothing to it: **Copy** in **Settings → About Tern** copies
+  your Tern and macOS versions, to paste in if you want to.
 
 ## Install
 
@@ -297,13 +338,17 @@ without warnings.
 | ⌘P | Go to a file or a terminal by name |
 | ⌘J | Focus the terminal |
 | ⌘K | Clear the terminal |
-| Tab, ↑ ↓, Escape | In the path suggestion list: type the highlighted entry, move, close |
+| Enter or Tab, ↑ ↓, Escape | In the path suggestion list: type the highlighted entry (Tab: the first, when none is), move, close |
+| ⌥⌘F | Focus Mode: turn it on, or leave it |
+| ⌘E | In Focus Mode: back to the task shown before this one |
 | ⌃⌘S | Collapse the project list on the left to squares, or expand it |
 | ⌘B | Files |
 | ⇧⌘G | Git |
 | ⌘O | Open a folder as a new workspace |
 | ⇧⌘N | New Tern window |
 | ⌘S | Save the open file |
+| ⌘F | Find in the open file |
+| F12, ⌘-click | In the editor: go to the definition of the name at the cursor, or the one clicked |
 | ⌥⌘N | New text file, untitled until saved |
 | ⌘W / ⇧⌘W | Close the tab / the window |
 | ⌘= / ⌘- / ⌘0 | Text size bigger / smaller / reset |
@@ -337,6 +382,9 @@ current value, so the file always shows what you can set.
     "workspaces": false,
     "workspaceNewTerminal": "tab"
   },
+  "editor": {
+    "minimap": false
+  },
   "colors": {
     "dark": { "accent": "#e9a84c" },
     "light": {}
@@ -357,6 +405,7 @@ current value, so the file always shows what you can set.
 | `fontFamily` | A font installed on your Mac, or `"auto"` (JetBrains Mono, else SF Mono, else Menlo) |
 | `fontSize` | The terminal's text size, 6–40. ⌘= and ⌘- change it until you quit; ⌘0 returns to this |
 | `terminalList` | `projects`: `"left"` (a list on the left) or `"top"` (a bar under the title bar). Also which lines each project shows under its name, and how strongly a terminal's colour tints its tab (0–1). `workspaces`: a section opens as one workspace. `workspaceNewTerminal`: where a workspace's **+** opens a terminal, `"tab"` (the shown tab's folder) or `"ask"` (a menu of its projects) |
+| `editor` | `minimap`: `true` for an outline of the open file beside its text |
 | `colors` | Colours to change in a theme, under the theme's name as in `theme`, as `"name": "#rrggbb"` |
 | `bindings` | Keys and mouse buttons changed in **Settings → Input bindings**, by action; an action that isn't here has its defaults, and `[]` gives it none. A key is `cmd-p`, `shift-cmd-g` or `f7`, a button `click`, `right-click`, `middle-click`, `mouse4` or `mouse5`, with the same `ctrl-`, `alt-`, `shift-` and `cmd-` before it. After it, `in terminal`, `in editor`, or for a button also `in terminalTabs`, `in editorTabs` or `in projectList`, keeps it to that part of the window |
 | `openLinksIn` | What opens a web link ⌘-clicked in a terminal: `"chrome"` (Google Chrome, or the default browser if Chrome isn't installed) or `"system"` (the default browser) |

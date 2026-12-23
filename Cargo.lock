@@ -7050,7 +7050,7 @@ dependencies = [
 
 [[package]]
 name = "tern"
-version = "0.7.1"
+version = "0.9.0"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
@@ -7061,6 +7061,7 @@ dependencies = [
  "ignore",
  "image",
  "libc",
+ "lsp-types",
  "markdown",
  "memchr",
  "notify",
@@ -7069,6 +7070,7 @@ dependencies = [
  "schemars",
  "serde",
  "serde_json",
+ "tree-sitter",
  "url",
 ]
 

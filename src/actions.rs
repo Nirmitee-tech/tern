@@ -38,11 +38,16 @@ actions!(
         OpenSettings,
         CloseSettings,
         CheckForUpdates,
+        ReportIssue,
         CommandPalette,
         QuickOpen,
         FormatDocument,
+        GoToDefinition,
         ToggleRendered,
         ToggleSidebar,
+        ToggleFocusMode,
+        AddTask,
+        SwitchTask,
     ]
 );
 

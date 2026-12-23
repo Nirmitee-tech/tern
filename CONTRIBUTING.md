@@ -76,6 +76,7 @@ checksums, and `--universal` to build one app for Apple silicon and Intel Macs, 
 | `src/main.rs`, `src/app.rs`, `src/actions.rs` | Start-up, windows and menus |
 | `src/bindings.rs`, `src/bindings_page.rs` | Every command with its keys and mouse buttons, and the part of the Settings page that changes them |
 | `src/workspace.rs` | A window: the projects (a list on the left or a bar on top) and their tabs, sections, dragging, panels, editor area, saving |
+| `src/workspace/focus.rs` | Focus Mode: tasks in place of the projects, the card that adds one, switching between them |
 | `src/arrange.rs` | The order of terminals: keeping sections and projects together, moving dragged ones |
 | `src/terminal/mod.rs` | Starting a shell in a pseudo-terminal (alacritty_terminal) |
 | `src/terminal/view.rs` | Drawing a terminal, selection, scrolling, ⌘-click, dropped files |
@@ -86,8 +87,11 @@ checksums, and `--universal` to build one app for Apple silicon and Intel Macs, 
 | `src/explorer.rs`, `src/search.rs` | The file tree, search, new files and folders |
 | `src/gitpanel.rs`, `src/branches.rs`, `src/git.rs` | Git changes (stage, revert, commit, push), history graph, branch switcher, and running git |
 | `src/repos.rs` | The Git panel of a workspace: one block per repository, or a project's one panel |
+| `src/conflict.rs` | A file git couldn't merge: which kind of conflict it is, what its tab shows, and the text that keeping a side leaves |
 | `src/watch.rs` | Watching a repository for changes (FSEvents), so git, diffs and files follow along |
-| `src/editor.rs` | Open files and diffs |
+| `src/editor.rs` | Open files, diffs and conflicts |
+| `src/marks.rs`, `src/minimap.rs` | What stands out in an open file: the other uses of the word at the cursor, or Find's matches; and the outline beside the text that marks them too |
+| `src/definition/` | Go to definition, with no language server: what a source file declares and imports (`outline.rs`), the file an import names (`modules.rs`), following a name to where it is declared (`mod.rs`) |
 | `src/markdown.rs` | A Markdown file shown formatted: checking it before it is drawn, its links and pictures |
 | `src/palette.rs`, `src/format.rs` | The command palette and quick open; Format document (finding and running formatters) |
 | `src/store.rs` | Saved workspaces (`state.json`) |
@@ -97,6 +101,7 @@ checksums, and `--universal` to build one app for Apple silicon and Intel Macs, 
 | `src/control.rs` | The local socket used by the `tern` command and by the tests |
 | `src/browser.rs` | Opening web links from terminals, in Chrome or the default browser |
 | `src/update.rs` | Updates from GitHub releases: checking, downloading, checking the download, replacing the app |
+| `src/about.rs` | What Settings → About Tern says: what's new in this version (`assets/whats-new.md`, compiled in), the details for a bug report, reporting an issue |
 | `src/remote.rs`, `src/tether.rs` | Remote Access: its button and panel with the QR code; installing, starting and stopping Tether, and reading its state |
 | `src/procinfo.rs`, `src/paths.rs`, `src/ui.rs` | Helpers |
 | `bin/tern` | The `tern <file>` shell command |
@@ -112,7 +117,7 @@ Tern is built on [GPUI](https://www.gpui.rs) through [GPUI Kit](https://github.c
 ## Tests
 
 ```sh
-cargo test                                   # unit tests: git parsing, graph layout, search, paths, keys, store, settings
+cargo test                                   # unit tests: git parsing, graph layout, search, paths, keys, store, settings, definitions
 cargo build --features test-support          # a debug build the end-to-end tests drive (adds screenshots)
 node tests/smoke.mjs                         # terminals, files, editor and git against a throwaway repository
 node tests/tabs.mjs                          # the terminal menu, colours and groups, with real clicks
@@ -126,17 +131,23 @@ node tests/memory.mjs                        # the memory of pictures and big fi
 node tests/git.mjs                           # git list and tree, history, branches, live updates, stage/revert/commit/push
 node tests/settings.mjs                      # tinted rows, what the list shows, the light theme, settings.json reloads, the Settings page
 node tests/bindings.mjs                      # Settings → Input bindings: choosing keys and mouse buttons, taken ones, parts of the window, a restart
-node tests/complete.mjs                      # Tab reaching the shell, path suggestions after cd, cat, ls
+node tests/complete.mjs                      # Tab reaching the shell, path suggestions after cd, cat, ls, Enter typing one or running the command
 node tests/projects.mjs                      # the tabs layout: projects, tabs, ⌘T, ⌘1…⌘9, a new project, ⇧⌘N, each project's own files and panels
 node tests/drag.mjs                          # dragging projects, sections and tabs, and terminals into groups, with real drags
 node tests/empty-project.mjs                 # a project with no terminal: it stays in the list, its screen, ⌘T, Close project, a restart
+node tests/focus.mjs                         # Focus Mode: adding tasks, only their terminals as tabs, switching, editing, a closed terminal, a restart, leaving
 node tests/panes.mjs                         # each project's own files and panels over a restart, from an older state.json, and as groups change
 node tests/update.mjs                        # the updater against a release made on disk: when it checks, offer, checksum, install, restart
+node tests/about.mjs                         # the version under the project list, Settings → About Tern, Report an issue (uses your clipboard)
 node tests/remote.mjs                        # Remote Access with stand-ins for brew and tether: install, start, a Tether account, the link, stop (uses your clipboard)
 node tests/paste.mjs                         # ⌘V: text, and an image as Ctrl+V for Claude Code and Codex (uses your clipboard)
 node tests/gitpanel.mjs                      # the Git header: a long branch name, pull and push; reverting a folder
+node tests/git-many-changes.mjs              # 3,000 changed files: only the rows on screen are built, a frame stays fast, rows still scroll, open, stage and revert
+node tests/conflicts.mjs                     # conflicts: a merge, rebase and cherry-pick that stop, choosing sides, a pull that stops, a rejected push
 node tests/palette.mjs                       # ⇧⌘P and ⌘P with real keys, Format document (rustfmt), ⌘1…⌘9 and ⌥⌘1…⌥⌘9
 node tests/markdown.mjs                      # a Markdown file shown formatted: palette, edits, links, pictures, a document the parser can't read (uses your clipboard)
+node tests/definition.mjs                    # Go to definition: ⌘ over a name, ⌘-click on calls, imports and import paths, F12, the palette, a name found through the project
+node tests/marks.mjs                         # the uses of a clicked word, Find's matches, and the minimap: its rows, marks, clicks, drags and wheel
 node tests/sidebar.mjs                       # the list collapsed to project squares: real clicks, ⌘1…⌘9, both layouts, a restart
 node tests/welcome.mjs                       # the welcome window: a recent workspace opens in its place; ⌘W and ⇧⌘W close windows
 node tests/agents.mjs                        # the dots for agents working, waiting and finished: hidden projects, kill -9, closing, quitting
@@ -144,8 +155,9 @@ node tests/bench-projects.mjs                # five projects at once: memory and
 ```
 
 The end-to-end tests need Node 18 or later. Each starts its own Tern with a temporary data folder and drives it
-through the control socket, so they don't touch your workspaces. A window appears while they run. Set `TERN_SHOTS`
-to a folder to keep their screenshots, and `TERN_KEEP=1` to keep their temporary files.
+through the control socket, so they don't touch your workspaces. Its window opens behind the app you are using, so
+you can keep working while they run. Set `TERN_SHOTS` to a folder to keep their screenshots, and `TERN_KEEP=1` to
+keep their temporary files.
 
 To check the Intel build on an Apple silicon Mac, build it with `cargo build --features test-support --target
 x86_64-apple-darwin` and pass `target/x86_64-apple-darwin/debug/tern` to a test: it runs under Rosetta. On macOS 27,
@@ -153,11 +165,12 @@ Rosetta can't start Apple's `/usr/bin/git` (its command line tools are arm64 onl
 `git` first in `PATH` that runs `exec arch -arm64 /usr/bin/git "$@"`.
 
 The control socket accepts test commands only when Tern was started with `TERN_TEST=1`: `state` (what's on screen),
-`type`, `key` (with `mods` such as `"cmd-shift"`), `mouse` (click, move, scroll, drag, file drop), `open_urls` (as
+`type`, `key` (with `mods` such as `"cmd-shift"`, and `up` to let it go too, which is when Space presses a button), `mouse` (click, move, scroll, drag, file drop), `open_urls` (as
 macOS hands over what is dropped on the Dock icon), `action`, `tab`,
-`project`, `explorer`, `git`, `branch`,
-`settings`, `settings_page`, `update`, `screenshot` and `quit`. They're implemented in `src/control.rs` and `test_command` in `src/workspace.rs`. A new
-feature should come with a test in this style, and new logic with unit tests.
+`project`, `focus` (Focus Mode's tasks and the card that adds one), `explorer`, `git`, `branch`,
+`settings`, `settings_page`, `editor_bounds` (where some of the open file's text is, to point at it), `update`, `screenshot` and `quit`. They're implemented in `src/control.rs` and `test_command` in `src/workspace.rs`. A new
+feature should come with a test in this style, and new logic with unit tests. End a test with `cleanUp`
+(`tests/fixtures/cleanup.mjs`), which waits for shells still writing in its temporary folder.
 
 ## Keep it small and fast
 
@@ -183,7 +196,8 @@ reading its code, by pushing its branch to this repository: `gh pr checkout 57`,
 
 For changes to drawing, terminals, panels or anything that runs in the background, run both scripts on `main` and on
 your branch and put both results in the pull request: the budget is set for CircleCI's Mac, so on your own Mac
-compare before and after. `node tests/compare-ide.mjs <three folders>` compares
+compare before and after. The benchmarks start Tern in front of your other apps (`TERN_TEST=front`); leave it there,
+because a covered window isn't drawn and would measure too light. `node tests/compare-ide.mjs <three folders>` compares
 Tern with VS Code, Cursor and Antigravity on three projects with Claude Code in each (the README's table). `node tests/compare.mjs <three
 folders>` compares Tern with Terminal and Warp on the same work.
 
@@ -233,11 +247,15 @@ It runs `scripts/auto-release.mjs`, which:
   or `scripts/bundle.sh`): docs, tests or CI alone make no release;
 - goes up the step you chose, or by default a minor version when a `feat/` branch was merged since the last
   release (0.4.1 → 0.5.0), else a patch version (0.4.1 → 0.4.2);
-- sets the version in `Cargo.toml` and `Cargo.lock`, commits `Release vX.Y.Z`, tags it and pushes both.
-  `node scripts/auto-release.mjs --dry-run` says what it would do.
+- sets the version in `Cargo.toml` and `Cargo.lock`, writes `assets/whats-new.md`, commits `Release vX.Y.Z`, tags it
+  and pushes both. `node scripts/auto-release.mjs --dry-run` says what it would do, and shows the notes.
 
 So never change the version in a pull request. To release from your own machine instead, run
-`scripts/release.sh 1.0.0` from an up-to-date `main`: it sets the version, commits, tags and pushes.
+`scripts/release.sh 1.0.0` from an up-to-date `main`: it does the same.
+
+`assets/whats-new.md` is what **Settings → About Tern** lists for the version (`scripts/whats-new.mjs` writes it): the
+titles of the pull requests merged since the last one that changed the app, with `feat/` branches under New, `perf/`
+under Improved and `fix/` under Fixed. So title a pull request for the people who use Tern, not for its reviewers.
 
 The workflow pushes with a deploy key, because a push with GitHub's own workflow token starts no other workflow and
 can't pass `main`'s protection. Setting it up, once (`gh` signed in as a repository admin):
@@ -274,8 +292,9 @@ macOS 13 and 14, right-click → **Open**). Signing with a Developer ID and nota
 Tern is macOS-only today, but most of it isn't. GPUI and alacritty_terminal run on Windows and Linux. The
 macOS-specific parts are:
 
-- `src/procinfo.rs`: reading a terminal's folder and running program (`proc_pidinfo`, `tcgetpgrp`). Linux can read
-  `/proc`; Windows needs the shell to report its folder.
+- `src/procinfo.rs`: reading a terminal's folder and running program (`proc_pidinfo`, `tcgetpgrp`), and the macOS
+  version and chip for a bug report (`sysctlbyname`). Linux can read `/proc`; Windows needs the shell to report its
+  folder.
 - `src/control.rs`: a Unix socket for the `tern` command and tests (a named pipe on Windows).
 - `src/terminal/mod.rs`: the shell runs on a Unix pty, `$SHELL` with `-l`, and `PATH` is joined with `:`.
 - `src/update.rs`: the updater runs `curl`, `ditto`, `shasum`, `plutil` and `codesign`, and reopens the app with `open`.

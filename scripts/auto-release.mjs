@@ -9,13 +9,15 @@
 // By default the version goes up a minor step when a feat/ branch was merged since the last one (0.4.1 → 0.5.0),
 // else a patch step (0.4.1 → 0.4.2); --bump=patch, minor or major picks the step instead.
 //
-// It sets the version in Cargo.toml and Cargo.lock, commits "Release vX.Y.Z" and tags it. It pushes nothing.
+// It sets the version in Cargo.toml and Cargo.lock, writes what's new in it (scripts/whats-new.mjs, for Settings >
+// About Tern), commits "Release vX.Y.Z" and tags it. It pushes nothing.
 //
 //   node scripts/auto-release.mjs --dry-run    say what the next release would be, change nothing
 //   node scripts/auto-release.mjs              make the commit and the tag
 //   --bump=auto|patch|minor|major              the version step; auto (the default) as above
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import { APP, FILE as WHATS_NEW, commitsIn, versionTags, whatsNew } from './whats-new.mjs';
 
 const dry = process.argv.includes('--dry-run');
 const bump = process.argv.find((a) => a.startsWith('--bump='))?.slice('--bump='.length) || 'auto';
@@ -23,8 +25,6 @@ if (!['auto', 'patch', 'minor', 'major'].includes(bump)) {
   console.error(`--bump is auto, patch, minor or major, not ${bump}.`);
   process.exit(2);
 }
-const repo = process.env.GITHUB_REPOSITORY || 'Nirmitee-tech/tern';
-const APP = /^(src\/|assets\/|bin\/|Cargo\.toml$|Cargo\.lock$|scripts\/bundle\.sh$)/;
 
 const git = (...a) => execFileSync('git', a, { encoding: 'utf8' }).trim();
 const output = (key, value) => process.env.GITHUB_OUTPUT && fs.appendFileSync(process.env.GITHUB_OUTPUT, `${key}=${value}\n`);
@@ -32,7 +32,7 @@ const parse = (v) => v.replace(/^v/, '').split('.').map(Number);
 const compare = (a, b) => parse(a).reduce((r, n, i) => r || n - parse(b)[i], 0);
 
 // The last version: the highest vX.Y.Z tag, or Cargo.toml's if a release commit's tag never got pushed.
-const tags = git('tag', '--list', 'v*').split('\n').filter((t) => /^v\d+\.\d+\.\d+$/.test(t)).sort(compare);
+const tags = versionTags();
 if (!tags.length) {
   console.error('No version tag such as v1.2.3 here: fetch the tags first (git fetch --tags).');
   process.exit(2);
@@ -56,19 +56,14 @@ if (!app.length) {
 }
 
 // The pull requests merged since the last version, to tell a feature from a fix by their branch names.
-const headers = { accept: 'application/vnd.github+json', 'user-agent': 'tern-auto-release' };
-const token = process.env.GITHUB_TOKEN || process.env.GH_TOKEN;
-if (token) headers.authorization = `Bearer ${token}`;
 const prs = new Map();
 let lookedUp = true;
-for (const sha of git('log', '--format=%H', `${lastTag}..HEAD`).split('\n').filter(Boolean)) {
-  try {
-    const res = await fetch(`https://api.github.com/repos/${repo}/commits/${sha}/pulls`, { headers });
-    if (!res.ok) throw new Error(`GitHub answered ${res.status}`);
-    for (const pr of await res.json()) if (pr.merged_at) prs.set(pr.number, pr.head.ref);
-  } catch (e) {
+const commits = await commitsIn(`${lastTag}..HEAD`);
+for (const c of commits) {
+  for (const pr of c.prs) prs.set(pr.number, pr.ref);
+  if (c.error) {
     lookedUp = false;
-    console.log(`Couldn't read the pull request of ${sha.slice(0, 7)} (${e.message}); it counts as a fix.`);
+    console.log(`Couldn't read the pull request of ${c.sha.slice(0, 7)} (${c.error}); it counts as a fix.`);
   }
 }
 const feature = [...prs.values()].some((ref) => ref.startsWith('feat/'));
@@ -80,6 +75,8 @@ console.log(`Last version ${lastTag}; the app changed in ${app.length} file(s): 
 console.log(`Pull requests since: ${prs.size ? [...prs].map(([n, ref]) => `#${n} (${ref})`).join(', ') : lookedUp ? 'none found' : 'unknown'}`);
 const why = bump !== 'auto' ? `${step}, as asked` : feature ? 'a feature was merged: minor' : 'fixes only: patch';
 console.log(`Next version: ${next} (${why})`);
+const notes = whatsNew(next, commits);
+console.log(`What's new, as Settings > About Tern will show it:\n\n${notes}`);
 output('version', next);
 if (dry) process.exit(0);
 
@@ -93,6 +90,7 @@ const once = (file, text, pattern, to) => {
 const writes = {
   'Cargo.toml': once('Cargo.toml', cargoToml, /^version = "[^"]+"/m, `version = "${next}"`),
   'Cargo.lock': once('Cargo.lock', fs.readFileSync('Cargo.lock', 'utf8'), /(\[\[package\]\]\nname = "tern"\nversion = ")[^"]+"/, `$1${next}"`),
+  [WHATS_NEW]: notes,
 };
 for (const [file, text] of Object.entries(writes)) fs.writeFileSync(file, text);
 const files = Object.keys(writes);

@@ -11,6 +11,7 @@ use gpui_kit::component::{Sizable, Size as ControlSize};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use crate::about;
 use crate::actions::CloseSettings;
 use crate::bindings;
 use crate::bindings_page::BindingsPage;
@@ -34,23 +35,28 @@ pub enum SettingsEvent {
 pub enum Section {
     Appearance,
     Terminal,
+    Editor,
     Projects,
     Bindings,
     File,
     Updates,
+    About,
 }
 
 impl Section {
-    pub const ALL: [Section; 6] = [Section::Appearance, Section::Terminal, Section::Projects, Section::Bindings, Section::File, Section::Updates];
+    pub const ALL: [Section; 8] =
+        [Section::Appearance, Section::Terminal, Section::Editor, Section::Projects, Section::Bindings, Section::File, Section::Updates, Section::About];
 
     fn title(self) -> &'static str {
         match self {
             Section::Appearance => "Appearance",
             Section::Terminal => "Terminal",
+            Section::Editor => "Text editor",
             Section::Projects => "Projects",
             Section::Bindings => "Input bindings",
             Section::File => "Settings file",
             Section::Updates => "Updates",
+            Section::About => "About Tern",
         }
     }
 
@@ -58,10 +64,12 @@ impl Section {
         match self {
             Section::Appearance => "icons/palette.svg",
             Section::Terminal => "icons/terminal.svg",
+            Section::Editor => "icons/file-code.svg",
             Section::Projects => "icons/panel-left.svg",
             Section::Bindings => "icons/keyboard.svg",
             Section::File => "icons/file-text.svg",
             Section::Updates => "icons/circle-arrow-up.svg",
+            Section::About => "icons/info.svg",
         }
     }
 
@@ -69,10 +77,12 @@ impl Section {
         match self {
             Section::Appearance => "How Tern looks.",
             Section::Terminal => "The text in your terminals, and the links in it.",
+            Section::Editor => "How the files you open are shown.",
             Section::Projects => "Where your projects go, and what each one shows.",
             Section::Bindings => "The keys and mouse buttons for everything Tern does. Select one to change it.",
             Section::File => "Every setting lives in one JSON file. This page writes to it as you change things.",
             Section::Updates => "New versions of Tern, from its releases on GitHub.",
+            Section::About => "The version you are running, what is new in it, and where to report a problem.",
         }
     }
 
@@ -81,10 +91,12 @@ impl Section {
         match self {
             Section::Appearance => "appearance",
             Section::Terminal => "terminal",
+            Section::Editor => "editor",
             Section::Projects => "projects",
             Section::Bindings => "bindings",
             Section::File => "file",
             Section::Updates => "updates",
+            Section::About => "about",
         }
     }
 
@@ -344,6 +356,18 @@ impl SettingsPage {
         vec![text, group("Links", vec![links])]
     }
 
+    fn editor(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let minimap = cx.global::<Settings>().file.editor.minimap;
+        vec![group(
+            "Beside the text",
+            vec![row(
+                "Minimap",
+                "An outline of the whole file, with marks where the highlighted word or Find's matches are. Click or drag in it to scroll.",
+                Switch::new("minimap").checked(minimap).on_click(|on, _, cx| crate::app::set_minimap(*on, cx)),
+            )],
+        )]
+    }
+
     fn projects(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let l = cx.global::<Settings>().file.terminal_list.clone();
         let top = l.projects == ProjectList::Top;
@@ -497,8 +521,48 @@ impl SettingsPage {
         )]
     }
 
+    fn about(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let system = crate::procinfo::system();
+        // An update that is installed runs from the next start: until then this page is still about the old one.
+        let detail = match &cx.global::<Updates>().status {
+            Status::Ready(r) => format!("{system}. Tern {} is installed and runs after a restart.", r.version),
+            _ => system,
+        };
+        let copy = ui::small_button("copy-details", "Copy")
+            .tooltip(ui::tooltip("Copy these versions for a bug report"))
+            .on_click(|_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(about::details())));
+        let version = group("Version", vec![row(format!("Tern {}", update::current()), detail, copy)]);
+        let github = group(
+            "GitHub",
+            vec![
+                row(
+                    "GitHub repository",
+                    about::REPOSITORY.trim_start_matches("https://"),
+                    ui::small_button("open-repository", "Open").on_click(|_, _, cx| crate::browser::open_page(about::REPOSITORY, cx)),
+                ),
+                row(
+                    "Have an issue?",
+                    "Choose a template and write it on GitHub. Tern sends nothing by itself.",
+                    ui::small_button("report-issue", "Click here").on_click(|_, _, cx| about::report_issue(cx)),
+                ),
+            ],
+        );
+        let parts = about::whats_new();
+        let notes = if parts.is_empty() {
+            row(
+                "No release notes in this build",
+                "The notes of every version are on GitHub.",
+                ui::small_button("open-releases", "See releases").on_click(|_, _, cx| crate::browser::open_page(about::RELEASES, cx)),
+            )
+        } else {
+            div().flex().flex_col().gap(px(14.)).px(px(16.)).py(px(14.)).children(parts.into_iter().map(changes)).into_any_element()
+        };
+        // The links before the notes: a big release's list is long.
+        vec![version, github, group(format!("What's new in {}", update::current()), vec![notes])]
+    }
+
     /// Test hooks: "section" (a section's key), "toggle" ("folder", "branch", "program"),
-    /// "font_size" (a number), "projects" ("left"/"top"), "open_file" (as "Open in editor").
+    /// "font_size" (a number), "minimap" (true/false), "projects" ("left"/"top"), "open_file" (as "Open in editor").
     /// The Input bindings section's are BindingsPage::test_op's, after "bindings_".
     pub fn test_op(&mut self, op: &str, arg: &serde_json::Value, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(op) = op.strip_prefix("bindings_") {
@@ -517,6 +581,7 @@ impl SettingsPage {
                 settings::update(cx, |f| f.font_size = size.clamp(*FONT_SIZES.start(), *FONT_SIZES.end()));
             }
             "projects" => crate::app::set_project_list(arg.as_str().unwrap_or("left"), cx),
+            "minimap" => crate::app::set_minimap(arg.as_bool().unwrap_or(true), cx),
             "workspaces" => crate::app::set_workspaces(arg.as_bool().unwrap_or(true), cx),
             "workspace_new_terminal" => crate::app::set_workspace_new_terminal(arg.as_str().unwrap_or("tab"), cx),
             "open_file" => {
@@ -553,10 +618,12 @@ impl Render for SettingsPage {
         let groups = match section {
             Section::Appearance => self.appearance(cx),
             Section::Terminal => self.terminal(cx),
+            Section::Editor => self.editor(cx),
             Section::Projects => self.projects(cx),
             Section::Bindings => vec![self.bindings_page(window, cx).into_any_element()],
             Section::File => self.file(cx),
             Section::Updates => self.updates(cx),
+            Section::About => self.about(cx),
         };
         let card = self.bindings.clone().and_then(|b| b.update(cx, |b, cx| b.card(cx)));
         div()
@@ -608,13 +675,13 @@ fn system_theme_menu(id: &'static str, current: ThemeId) -> impl IntoElement {
 // ---------- building blocks ----------
 
 /// A titled card of settings rows.
-pub fn group(title: &'static str, rows: Vec<AnyElement>) -> AnyElement {
+pub fn group(title: impl Into<SharedString>, rows: Vec<AnyElement>) -> AnyElement {
     let n = rows.len();
     div()
         .flex()
         .flex_col()
         .gap(px(8.))
-        .child(div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(c(theme::MUTED)).child(title))
+        .child(div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(c(theme::MUTED)).child(title.into()))
         .child(
             div()
                 .flex()
@@ -648,6 +715,24 @@ fn row(title: impl Into<SharedString>, detail: impl Into<SharedString>, control:
         )
         .child(div().flex_none().child(control))
         .into_any_element()
+}
+
+/// Some of what is new in a version: a heading and its changes.
+fn changes(part: about::Part) -> Div {
+    let change = |text: &'static str| {
+        div()
+            .flex()
+            .gap(px(8.))
+            .child(div().flex_none().text_color(c(theme::FAINT)).child("•"))
+            .child(div().flex_1().min_w_0().text_color(c(theme::TEXT_SOFT)).child(text))
+    };
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(5.))
+        .text_size(px(12.5))
+        .child(div().font_weight(FontWeight::MEDIUM).text_color(c(theme::TEXT)).child(part.heading))
+        .children(part.changes.into_iter().map(change))
 }
 
 /// One choice of a segmented control: its element id, its label, whether it is the one chosen, and

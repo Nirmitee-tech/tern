@@ -23,7 +23,7 @@ body:
     id: version
     attributes:
       label: Tern version
-      description: The commit you built from (`git rev-parse --short HEAD` in your Tern folder).
+      description: It is at the bottom of the project list. **Settings → About Tern → Copy** copies it with your macOS version and Mac.
   - type: input
     id: macos
     attributes:
