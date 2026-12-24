@@ -78,6 +78,9 @@ pub enum Panel {
     Git,
 }
 
+/// How narrow and how wide the list of a tab's terminals can be dragged. At its narrowest a name still has a few letters.
+pub const SUBTABS_WIDTH: std::ops::RangeInclusive<f32> = 72.0..=420.0;
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Layout {
@@ -87,6 +90,8 @@ pub struct Layout {
     pub editor_fraction: f32,
     /// The editor's share of the height when it is above or below the terminal.
     pub editor_height: f32,
+    /// The list of a tab's terminals, in a tab with several.
+    pub subtabs_width: f32,
     /// The Git panel shows changed files as a folder tree rather than a list.
     pub git_tree: bool,
     /// The project list on the left is collapsed to a strip of squares, one per project, that
@@ -96,7 +101,16 @@ pub struct Layout {
 
 impl Default for Layout {
     fn default() -> Self {
-        Layout { panel: None, panel_width: 280., rail_width: 220., editor_fraction: 0.5, editor_height: 0.5, git_tree: false, rail_collapsed: false }
+        Layout {
+            panel: None,
+            panel_width: 280.,
+            rail_width: 220.,
+            editor_fraction: 0.5,
+            editor_height: 0.5,
+            subtabs_width: 140.,
+            git_tree: false,
+            rail_collapsed: false,
+        }
     }
 }
 
@@ -459,6 +473,7 @@ impl Workspace {
         l.rail_width = l.rail_width.clamp(150., 480.);
         l.editor_fraction = l.editor_fraction.clamp(0.15, 0.85);
         l.editor_height = l.editor_height.clamp(0.15, 0.85);
+        l.subtabs_width = l.subtabs_width.clamp(*SUBTABS_WIDTH.start(), *SUBTABS_WIDTH.end());
         self
     }
 
@@ -647,7 +662,7 @@ mod tests {
             r#"{"version":1,"openWindows":["w1","gone"],"workspaces":[
               {"id":"w1","name":"  ","terminals":[{"id":"t1","cwd":"/x/proj"},{"id":"t2","cwd":"rel"},{"id":"t3","cwd":"/y","title":""}],
                "activeTerminalId":"nope","openFiles":["/x/proj/a.ts"],"activeFile":"/other",
-               "layout":{"panel":"git","panelWidth":99999,"railWidth":220,"editorFraction":0.5}},
+               "layout":{"panel":"git","panelWidth":99999,"railWidth":220,"editorFraction":0.5,"subtabsWidth":3}},
               {"name":"no id"}]}"#,
         );
         assert_eq!(s.workspaces.len(), 1);
@@ -660,7 +675,7 @@ mod tests {
         assert_eq!(w.active_terminal_id.as_deref(), Some("t1"));
         assert_eq!(w.active_file, Some(PathBuf::from("/x/proj/a.ts")));
         assert_eq!(w.layout.panel, Some(Panel::Git));
-        assert_eq!(w.layout.panel_width, 700.);
+        assert_eq!((w.layout.panel_width, w.layout.subtabs_width), (700., 72.));
         assert_eq!(s.open_windows, vec!["w1".to_string()]);
     }
 

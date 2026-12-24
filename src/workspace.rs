@@ -36,7 +36,9 @@ use crate::repos::Repos;
 use crate::settings::{self, EditorPosition, NewTerminalIn, ProjectList, Settings};
 use crate::settings_page::{SettingsEvent, SettingsPage};
 use crate::splits;
-use crate::store::{FocusTask, Group, Panel, ProjectView, Section, TAB_COLORS, TerminalState, WORKSPACE_KEY, Workspace, new_id, project_key, workspace_key};
+use crate::store::{
+    FocusTask, Group, Panel, ProjectView, SUBTABS_WIDTH, Section, TAB_COLORS, TerminalState, WORKSPACE_KEY, Workspace, new_id, project_key, workspace_key,
+};
 use crate::terminal::status::Tally;
 use crate::terminal::view::{TerminalEvent, TerminalView};
 use crate::theme::{self, c};
@@ -74,6 +76,12 @@ enum Drag {
         x0: f32,
         share: f32,
         each: f32,
+    },
+    /// The left edge of the list of a tab's terminals; `most` is how wide it can get in this window.
+    Subtabs {
+        x0: f32,
+        w0: f32,
+        most: f32,
     },
 }
 
@@ -4072,7 +4080,9 @@ impl WorkspaceView {
             Some(Rename::Terminal(rid, input)) if *rid == id => TabName::Input(input.clone()),
             _ => TabName::Text(t.tab_name()),
         };
-        let process = t.info.process.clone().filter(|_| list.show_program);
+        // A narrow list of a tab's terminals keeps its room for their names.
+        let room = n.is_some() || self.ws.layout.subtabs_width >= 120.;
+        let process = t.info.process.clone().filter(|_| list.show_program && room);
         // In a workspace a tab carries its project's colour, and its tooltip the project's name.
         let project = self.tab_project(ix, cx);
         let tip = format!(
@@ -4198,6 +4208,12 @@ impl WorkspaceView {
         self.drag = Some(match kind {
             "rail" => Drag::Rail { x0: x, w0: l.rail_width },
             "panel" => Drag::Panel { x0: x, w0: l.panel_width },
+            "subtabs" => {
+                // As wide as it is drawn: in a narrow window that is less than was saved.
+                let w0 = f32::from(self.pane_scroll.bounds().size.width);
+                let most = (w0 + f32::from(self.split_bounds.get().size.width)) * panes::LIST_MOST;
+                Drag::Subtabs { x0: x, w0, most: most.clamp(*SUBTABS_WIDTH.start(), *SUBTABS_WIDTH.end()) }
+            }
             "editor-height" => {
                 let used = TITLE_BAR + if self.projects_on_top(cx) { 40. } else { 0. } + 5.;
                 let down = if cx.global::<Settings>().file.editor.position == EditorPosition::Above { 1. } else { -1. };
@@ -4225,6 +4241,7 @@ impl WorkspaceView {
             Drag::Panel { x0, w0 } => l.panel_width = (w0 + x - x0).clamp(180., 640.),
             Drag::Editor { x0, f0, total } => l.editor_fraction = (f0 - (x - x0) / total).clamp(0.15, 0.85),
             Drag::EditorHeight { y0, f0, total, down } => l.editor_height = (f0 + down * (f32::from(e.position.y) - y0) / total).clamp(0.15, 0.85),
+            Drag::Subtabs { x0, w0, most } => l.subtabs_width = (w0 + x0 - x).clamp(*SUBTABS_WIDTH.start(), most),
             Drag::Pane { a, b, x0, share, each } => self.ws.splits.iter_mut().for_each(|split| split.set_share(&a, &b, share + (x - x0) * each)),
         }
         cx.notify();

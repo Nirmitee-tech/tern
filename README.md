@@ -108,8 +108,8 @@ their history. How both comparisons were measured, and how to run them yourself,
 - **Several terminals in one tab.** **Split terminal** (⌘D, or the button at the end of the tab bar) adds a terminal to
   the tab you're in, in the same folder. All of the tab's terminals show at once, and a list on the right has one row for
   each: click a row or its terminal, or press ⌥⌘ and an arrow, to go to it. Drag a row up to the tab bar (or press ⇧⌘↩) to
-  give that terminal a tab of its own, drag a tab into the list to add it, and drag the line between two terminals to
-  resize them. The tab takes the name of its first terminal until you double-click it to name it. ⌘W closes the terminal
+  give that terminal a tab of its own, drag a tab into the list to add it, and drag the line between two terminals, or the
+  list's left edge, to resize them. The tab takes the name of its first terminal until you double-click it to name it. ⌘W closes the terminal
   you're in, and the tab's × all of them, after asking. Tabs come back as they were after a restart, and in Focus Mode a
   task shows only its own terminals in them.
 - **Tab menus and colours.** Every tab has a menu (a right-click) to rename it, copy its path, colour it (the tab is

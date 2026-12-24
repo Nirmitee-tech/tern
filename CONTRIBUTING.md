@@ -137,7 +137,7 @@ node tests/projects.mjs                      # the tabs layout: projects, tabs, 
 node tests/drag.mjs                          # dragging projects, sections and tabs, and terminals into groups, with real drags
 node tests/empty-project.mjs                 # a project with no terminal: it stays in the list, its screen, ⌘T, Close project, a restart
 node tests/focus.mjs                         # Focus Mode: adding tasks, only their terminals as tabs, switching, editing, a closed terminal, a restart, leaving
-node tests/splits.mjs                        # several terminals in one tab: the list, dragging in and out, a divider, naming, a restart
+node tests/splits.mjs                        # several terminals in one tab: the list, dragging in and out, the dividers, naming, a restart
 node tests/splits-tabs.mjs                   # those tabs in Focus Mode, groups and workspaces; moved and closed whole; a dropped file and links in a pane
 node tests/editor-position.mjs               # the editor beside, above and below the terminal: its divider, a low window, the setting
 node tests/panes.mjs                         # each project's own files and panels over a restart, from an older state.json, and as groups change

@@ -11,8 +11,8 @@ use crate::splits::{self, Split};
 
 /// Thickness of the part of a divider that can be dragged.
 const DIVIDER: f32 = 5.;
-/// Width of the list of a tab's terminals. In a narrow window it takes no more than a part of the room.
-const LIST_WIDTH: f32 = 168.;
+/// The most of a tab's room its list of terminals takes, however wide it was dragged in a wider window.
+pub(super) const LIST_MOST: f32 = 0.5;
 
 impl WorkspaceView {
     fn id_at(&self, ix: usize, cx: &App) -> String {
@@ -218,7 +218,9 @@ impl WorkspaceView {
             .child(canvas(move |b, _, _| bounds.set(b), |_, _, _, _| {}).absolute().size_full())
             .children(panes);
         let list = self.render_list(split, cx);
-        div().size_full().flex().child(panes).child(list).into_any_element()
+        let edge = ui::splitter("split-subtabs").bg(c(theme::RAIL));
+        let edge = edge.on_mouse_down(MouseButton::Left, cx.listener(|this, e, window, cx| this.start_drag("subtabs", e, window, cx)));
+        div().size_full().flex().child(panes).child(edge).child(list).into_any_element()
     }
 
     /// The line between two panes, dragged to share their room out differently. `whole` is what the shares add up to.
@@ -275,12 +277,10 @@ impl WorkspaceView {
         div()
             .relative()
             .flex_none()
-            .w(px(LIST_WIDTH))
-            .max_w(relative(0.3))
+            .w(px(self.ws.layout.subtabs_width))
+            .max_w(relative(LIST_MOST))
             .h_full()
             .bg(c(theme::RAIL))
-            .border_l_1()
-            .border_color(c(theme::LINE))
             .on_drag_move(cx.listener(|this, e: &DragMoveEvent<Dragged>, _, cx| this.drag_over(Bar::Panes, e, cx)))
             .on_drop(cx.listener(|this, dragged: &Dragged, _, cx| {
                 let at = this.pane_drop.take();

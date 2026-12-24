@@ -1,5 +1,5 @@
 // End-to-end check of several terminals in one tab: ⌘D adds one, side by side, with the tab's terminals in a list on the
-// right; moving between them, dragging one to the tab bar and a tab into the list, a divider, naming the
+// right; moving between them, dragging one to the tab bar and a tab into the list, the dividers, naming the
 // tab, closing one, and all of it back after a restart. What else decides which terminals show (Focus Mode, workspaces)
 // is in tests/splits-tabs.mjs. Build first: cargo build --features test-support
 // Usage: node tests/splits.mjs [path-to-binary]   Screenshots go to $TERN_SHOTS (default /tmp).
@@ -225,6 +225,28 @@ try {
   s = await state();
   check(wider.cols > half.cols + 12 && s.splits.shares[0] > s.splits.shares[1], `dragging the divider widens the one on its left (${half.cols} to ${wider.cols} columns)`);
 
+  // The list's left edge drags too: wider, and narrower down to where a name still shows.
+  const list = (s) => Math.round(s.splits.rows[0].w);
+  const pull = async (by) => {
+    const r = (await state()).splits.rows[0];
+    // The rows are 5 in from the list, and the line in the middle of the divider's 5.
+    const x = r.x - 5 - 2.5;
+    await send({ cmd: 'mouse', kind: 'drag', x, y: r.y + 300, to_x: x + by, to_y: r.y + 300 });
+    return state();
+  };
+  const was = list(await state());
+  const before = await size();
+  s = await pull(-90);
+  check(Math.abs(list(s) - was - 90) <= 1 && (await size()).cols < before.cols, `dragging the list's edge makes it wider (${was} to ${list(s)})`);
+  s = await pull(400);
+  check(list(s) === 62 && (await size()).cols > before.cols, `and narrower, but not gone (${list(s)})`);
+  await shot('4-narrow-list');
+  s = await pull(-2000);
+  check(list(s) === 410, `nor over the terminals (${list(s)})`);
+  s = await pull(210);
+  const width = list(s);
+  check(s.splits.shown.length === 2, 'the terminals stay in the tab');
+
   // A double-click names the tab, apart from its terminals.
   await click(tab(s, t3));
   await click(tab(s, t3), { count: 2 });
@@ -247,6 +269,7 @@ try {
   s = await waitFor((s) => s.splits.shown.length === 2 && s.splits.onScreen.every((id) => byId(s, id).grid && prompt(byId(s, id))));
   check(same(s.splits.shown, [t3, 't1']) && same(s.splits.shares.map((x) => x.toFixed(2)), shares.map((x) => x.toFixed(2))), `after a restart they are together as they were (${JSON.stringify(s.splits.shown)}, ${s.splits.shares})`);
   check(s.tabBar.includes('Servers'), `under the tab's name (${s.tabBar})`);
+  check(list(s) === width, `and the list is as wide as it was dragged (${list(s)})`);
   // No name goes back to that of its first terminal.
   await click(tab(s, t3));
   await click(tab(s, t3), { count: 2 });
