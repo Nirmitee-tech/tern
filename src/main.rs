@@ -32,6 +32,7 @@ mod store;
 mod terminal;
 mod tether;
 mod theme;
+mod themes;
 mod ui;
 mod update;
 mod watch;

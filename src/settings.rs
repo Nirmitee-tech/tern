@@ -9,21 +9,67 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime};
 
 use gpui_kit::{App, Global, SharedString, WindowAppearance};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error};
 use serde_json::{Map, Value};
 
 use crate::theme;
+use crate::themes::ThemeId;
 
 pub const DEFAULT_FONT_SIZE: f32 = 13.;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ThemeChoice {
-    #[default]
-    Dark,
-    Light,
-    /// Follow macOS: light or dark as the system appearance changes.
+    Fixed(ThemeId),
+    /// Follow macOS: one of `systemThemes` as the system appearance changes.
     System,
+}
+
+impl ThemeChoice {
+    /// Its name in settings.json.
+    pub fn key(self) -> &'static str {
+        match self {
+            ThemeChoice::Fixed(id) => id.key(),
+            ThemeChoice::System => "system",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<ThemeChoice> {
+        if key == "system" { Some(ThemeChoice::System) } else { ThemeId::from_key(key).map(ThemeChoice::Fixed) }
+    }
+}
+
+impl Serialize for ThemeChoice {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(self.key())
+    }
+}
+
+impl<'de> Deserialize<'de> for ThemeChoice {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let key = String::deserialize(d)?;
+        ThemeChoice::from_key(&key).ok_or_else(|| D::Error::custom(format!("unknown theme \"{key}\". Known themes: system, {}", ThemeId::keys())))
+    }
+}
+
+/// The themes "system" switches between.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SystemThemes {
+    pub dark: ThemeId,
+    pub light: ThemeId,
+}
+
+impl Default for SystemThemes {
+    fn default() -> Self {
+        SystemThemes { dark: ThemeId::Dark, light: ThemeId::Light }
+    }
+}
+
+impl SystemThemes {
+    /// Use `id` while macOS is dark, or while it is light: whichever the theme is.
+    pub fn set(&mut self, id: ThemeId) {
+        if id.is_dark() { self.dark = id } else { self.light = id }
+    }
 }
 
 /// Where a window's projects go. Their terminals are always tabs on top of the terminal.
@@ -98,12 +144,13 @@ pub struct TextEditor {
     pub minimap: bool,
 }
 
-/// Colours to use instead of the theme's, by token name (theme::NAMES): `"accent": "#e9a84c"`.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct ColorOverrides {
-    pub dark: BTreeMap<String, String>,
-    pub light: BTreeMap<String, String>,
+/// Colours to use instead of a theme's, by the theme's name and then by token name (theme::NAMES):
+/// `"dark": { "accent": "#e9a84c" }`.
+pub type ColorOverrides = BTreeMap<String, BTreeMap<String, String>>;
+
+/// The two first themes, with nothing changed: the file then shows where the colours go.
+fn no_overrides() -> ColorOverrides {
+    [ThemeId::Dark, ThemeId::Light].map(|t| (t.key().to_string(), BTreeMap::new())).into()
 }
 
 /// The contents of settings.json.
@@ -111,6 +158,7 @@ pub struct ColorOverrides {
 #[serde(rename_all = "camelCase", default)]
 pub struct SettingsFile {
     pub theme: ThemeChoice,
+    pub system_themes: SystemThemes,
     /// "auto": JetBrains Mono when installed, else SF Mono, else Menlo.
     pub font_family: String,
     pub font_size: f32,
@@ -130,12 +178,13 @@ pub struct SettingsFile {
 impl Default for SettingsFile {
     fn default() -> Self {
         SettingsFile {
-            theme: ThemeChoice::default(),
+            theme: ThemeChoice::Fixed(ThemeId::Dark),
+            system_themes: SystemThemes::default(),
             font_family: "auto".into(),
             font_size: DEFAULT_FONT_SIZE,
             terminal_list: TerminalList::default(),
             editor: TextEditor::default(),
-            colors: ColorOverrides::default(),
+            colors: no_overrides(),
             bindings: Default::default(),
             open_links_in: LinkBrowser::default(),
             check_for_updates: true,
@@ -164,7 +213,19 @@ pub fn parse(text: &str) -> Result<(SettingsFile, Vec<String>), String> {
         problems.push(format!("terminalList.colorStrength {strength} is outside 0–1."));
         *strength = strength.clamp(0., 1.);
     }
-    for (mode, map) in [("dark", &file.colors.dark), ("light", &file.colors.light)] {
+    let system = &mut file.system_themes;
+    if !system.dark.is_dark() {
+        problems.push(format!("systemThemes.dark: \"{}\" is a light theme.", system.dark.key()));
+        system.dark = ThemeId::Dark;
+    }
+    if system.light.is_dark() {
+        problems.push(format!("systemThemes.light: \"{}\" is a dark theme.", system.light.key()));
+        system.light = ThemeId::Light;
+    }
+    for (mode, map) in &file.colors {
+        if ThemeId::from_key(mode).is_none() {
+            problems.push(format!("colors: unknown theme \"{mode}\". Known themes: {}.", ThemeId::keys()));
+        }
         for (name, value) in map {
             if theme::token_index(name).is_none() {
                 problems.push(format!("colors.{mode}: unknown colour \"{name}\". Known colours: {}.", theme::NAMES.join(", ")));
@@ -184,9 +245,9 @@ pub fn parse_hex(s: &str) -> Option<u32> {
 }
 
 /// The theme's colours with the file's overrides for that theme on top.
-pub fn palette(file: &SettingsFile, dark: bool) -> [u32; theme::COUNT] {
-    let (mut palette, overrides) = if dark { (theme::DARK, &file.colors.dark) } else { (theme::LIGHT, &file.colors.light) };
-    for (name, value) in overrides {
+pub fn palette(file: &SettingsFile, id: ThemeId) -> [u32; theme::COUNT] {
+    let mut palette = *id.palette();
+    for (name, value) in file.colors.get(id.key()).into_iter().flatten() {
         if let (Some(i), Some(hex)) = (theme::token_index(name), parse_hex(value)) {
             palette[i] = hex;
         }
@@ -242,28 +303,28 @@ pub fn init(cx: &mut App) {
     apply(cx);
 }
 
-/// Whether the theme in use is dark.
-fn wants_dark(file: &SettingsFile, cx: &App) -> bool {
+/// The theme to use.
+fn theme_in_use(file: &SettingsFile, cx: &App) -> ThemeId {
     match file.theme {
-        ThemeChoice::Dark => true,
-        ThemeChoice::Light => false,
-        ThemeChoice::System => matches!(cx.window_appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark),
+        ThemeChoice::Fixed(id) => id,
+        ThemeChoice::System if matches!(cx.window_appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark) => file.system_themes.dark,
+        ThemeChoice::System => file.system_themes.light,
     }
 }
 
 /// Fill the colour table from the settings and redraw every window.
 pub fn apply(cx: &mut App) {
     let file = &cx.global::<Settings>().file;
-    let dark = wants_dark(file, cx);
+    let id = theme_in_use(file, cx);
     let appearance = match file.theme {
-        ThemeChoice::Dark => Some(WindowAppearance::Dark),
-        ThemeChoice::Light => Some(WindowAppearance::Light),
+        ThemeChoice::Fixed(id) if id.is_dark() => Some(WindowAppearance::Dark),
+        ThemeChoice::Fixed(_) => Some(WindowAppearance::Light),
         ThemeChoice::System => None,
     };
-    theme::set_palette(&palette(file, dark), dark);
+    theme::set_palette(&palette(file, id), id.is_dark());
     // Native parts (window buttons, alerts, the file picker) follow the same choice.
     cx.set_window_appearance(appearance);
-    theme::apply(cx);
+    theme::apply(id.syntax(), cx);
     // Before the menus, which show the keys.
     crate::bindings::apply(cx);
     if cx.has_global::<crate::app::AppState>() {
@@ -275,7 +336,7 @@ pub fn apply(cx: &mut App) {
 /// The system went light or dark. Only matters when following it.
 pub fn appearance_changed(cx: &mut App) {
     let file = &cx.global::<Settings>().file;
-    if file.theme == ThemeChoice::System && wants_dark(file, cx) != theme::is_dark() {
+    if file.theme == ThemeChoice::System && theme_in_use(file, cx).is_dark() != theme::is_dark() {
         apply(cx);
     }
 }
@@ -389,7 +450,7 @@ mod tests {
         assert_eq!(parse("").unwrap().0, SettingsFile::default());
         let (f, problems) = parse(r#"{"theme":"light","terminalList":{"showBranch":false}}"#).unwrap();
         assert!(problems.is_empty());
-        assert_eq!(f.theme, ThemeChoice::Light);
+        assert_eq!(f.theme, ThemeChoice::Fixed(ThemeId::Light));
         assert!(!f.terminal_list.show_branch);
         assert!(f.terminal_list.show_folder, "unset keys keep their defaults");
         assert_eq!(f.font_size, DEFAULT_FONT_SIZE);
@@ -456,13 +517,38 @@ mod tests {
     #[test]
     fn overrides_replace_only_their_colours() {
         let (f, _) = parse(r##"{"colors": {"dark": {"accent": "#112233", "terminalRed": "ff0000"}, "light": {"background": "#ffffff"}}}"##).unwrap();
-        let dark = palette(&f, true);
+        let dark = palette(&f, ThemeId::Dark);
         assert_eq!(dark[theme::AMBER as usize], 0x112233);
         assert_eq!(dark[theme::ANSI_RED as usize], 0xff0000);
         assert_eq!(dark[theme::BG as usize], theme::DARK[theme::BG as usize]);
-        let light = palette(&f, false);
+        let light = palette(&f, ThemeId::Light);
         assert_eq!(light[theme::BG as usize], 0xffffff);
         assert_eq!(light[theme::AMBER as usize], theme::LIGHT[theme::AMBER as usize]);
+        assert_eq!(palette(&f, ThemeId::Dracula), *ThemeId::Dracula.palette(), "the dark theme's colours stay in the dark theme");
+        let (f, problems) = parse(r##"{"colors": {"dracula": {"accent": "#112233"}, "draculla": {}}}"##).unwrap();
+        assert_eq!(palette(&f, ThemeId::Dracula)[theme::AMBER as usize], 0x112233);
+        assert_eq!(problems.len(), 1, "{problems:?}");
+    }
+
+    #[test]
+    fn every_theme_is_saved_and_read_back_by_name() {
+        for choice in ThemeId::ALL.iter().map(|t| ThemeChoice::Fixed(*t)).chain([ThemeChoice::System]) {
+            let file = SettingsFile { theme: choice, ..Default::default() };
+            let (again, problems) = parse(&serde_json::to_string(&file).unwrap()).unwrap();
+            assert_eq!((again, problems.len()), (file, 0));
+        }
+    }
+
+    #[test]
+    fn the_system_switches_between_a_dark_and_a_light_theme() {
+        let (f, problems) = parse(r#"{"theme": "system", "systemThemes": {"dark": "nord"}}"#).unwrap();
+        assert_eq!((f.system_themes.dark, f.system_themes.light, problems.len()), (ThemeId::Nord, ThemeId::Light, 0));
+        let (f, problems) = parse(r#"{"systemThemes": {"dark": "github-light", "light": "nord"}}"#).unwrap();
+        assert_eq!((f.system_themes, problems.len()), (SystemThemes::default(), 2));
+        let mut s = SystemThemes::default();
+        s.set(ThemeId::SolarizedLight);
+        s.set(ThemeId::Midnight);
+        assert_eq!(s, SystemThemes { dark: ThemeId::Midnight, light: ThemeId::SolarizedLight });
     }
 
     #[test]
