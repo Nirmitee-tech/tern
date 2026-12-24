@@ -1,7 +1,7 @@
 // End-to-end check of several terminals in one tab: ⌘D adds one, side by side, with the tab's terminals in a list on the
-// right; moving between them, dragging one to the tab bar and a tab into the list, a divider, the setting that stacks
-// them, naming the tab, closing one, and all of it back after a restart. What else decides which terminals show (Focus
-// Mode, workspaces) is in tests/splits-tabs.mjs. Build first: cargo build --features test-support
+// right; moving between them, dragging one to the tab bar and a tab into the list, a divider, naming the
+// tab, closing one, and all of it back after a restart. What else decides which terminals show (Focus Mode, workspaces)
+// is in tests/splits-tabs.mjs. Build first: cargo build --features test-support
 // Usage: node tests/splits.mjs [path-to-binary]   Screenshots go to $TERN_SHOTS (default /tmp).
 import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -225,17 +225,6 @@ try {
   s = await state();
   check(wider.cols > half.cols + 12 && s.splits.shares[0] > s.splits.shares[1], `dragging the divider widens the one on its left (${half.cols} to ${wider.cols} columns)`);
 
-  // The setting stacks them, in every tab.
-  await send({ cmd: 'settings', op: 'terminal_split', value: 'stacked' });
-  s = await waitFor((s) => s.splits.stacked);
-  const stacked = await size();
-  s = await state();
-  check(byId(s, t3).grid[0] === byId(s, 't1').grid[0] && byId(s, 't1').grid[1] > ay + 100 && stacked.rows < whole.rows * 0.75, `stacked, one is above the other (${JSON.stringify(stacked)})`);
-  check(s.splits.rows.length === 2 && s.splits.rows[0].x > 1200, 'with the list still on the right');
-  await shot('2-stacked');
-  const bad = await send({ cmd: 'settings', op: 'terminal_split', value: 'diagonal' });
-  check(bad.file?.terminalSplit === 'stacked', `an unknown way changes nothing (${bad.file?.terminalSplit})`);
-
   // A double-click names the tab, apart from its terminals.
   await click(tab(s, t3));
   await click(tab(s, t3), { count: 2 });
@@ -256,7 +245,7 @@ try {
   child = launch();
   ({ send, close } = await connect());
   s = await waitFor((s) => s.splits.shown.length === 2 && s.splits.onScreen.every((id) => byId(s, id).grid && prompt(byId(s, id))));
-  check(same(s.splits.shown, [t3, 't1']) && s.splits.stacked && same(s.splits.shares.map((x) => x.toFixed(2)), shares.map((x) => x.toFixed(2))), `after a restart they are together as they were (${JSON.stringify(s.splits.shown)}, ${s.splits.shares})`);
+  check(same(s.splits.shown, [t3, 't1']) && same(s.splits.shares.map((x) => x.toFixed(2)), shares.map((x) => x.toFixed(2))), `after a restart they are together as they were (${JSON.stringify(s.splits.shown)}, ${s.splits.shares})`);
   check(s.tabBar.includes('Servers'), `under the tab's name (${s.tabBar})`);
   // No name goes back to that of its first terminal.
   await click(tab(s, t3));
@@ -266,10 +255,9 @@ try {
   await key('enter');
   s = await waitFor((s) => s.renaming === '');
   check(!s.tabBar.includes('Servers'), `and with no name it goes by its first terminal's (${s.tabBar})`);
-  await shot('3-restored');
+  await shot('2-restored');
 
   // Closing one goes to the next in its tab, and the last left is a tab as any other.
-  await send({ cmd: 'settings', op: 'terminal_split', value: 'beside' });
   await action(`select_terminal:${s.terminals.findIndex((t) => t.id === t3)}`);
   await key('w', 'cmd');
   s = await waitFor((s) => !byId(s, t3) && active(s));
@@ -285,18 +273,16 @@ try {
   s = await waitFor((s) => s.splits.all.length === 0);
   check(s.splits.all.length === 0 && active(s)?.id === 't1', `one moved to another project leaves the tab (${JSON.stringify(s.splits.all)}, ${active(s)?.id})`);
 
-  // Where the settings are, and the keys.
+  // The keys, in Settings.
   await send({ cmd: 'settings_page', op: 'open' });
-  await send({ cmd: 'settings_page', op: 'section', value: 'terminal' });
-  await shot('4-setting');
   await send({ cmd: 'settings_page', op: 'section', value: 'bindings' });
   await send({ cmd: 'settings_page', op: 'bindings_search', value: 'tab' });
-  await shot('5-shortcuts');
+  await shot('3-shortcuts');
   await send({ cmd: 'settings_page', op: 'bindings_search', value: '' });
   s = await state();
   const keys = (id) => s.bindings?.rows.find((r) => r.id === id)?.bindings;
   check(same(keys('splitTerminal'), ['cmd-d in terminal']) && keys('nextPane')?.length === 2 && keys('previousPane')?.length === 2 && keys('ownTab')?.length === 1, `their shortcuts are in Input bindings (${['splitTerminal', 'nextPane', 'previousPane', 'ownTab'].map((id) => `${id}: ${keys(id)}`).join('; ')})`);
-  check(['splitsBeside', 'splitsStacked', 'editorBeside', 'editorAbove', 'editorBelow'].every((id) => same(keys(id), [])), 'and so are the layouts of split terminals and the editor, to give a key');
+  check(['editorBeside', 'editorAbove', 'editorBelow'].every((id) => same(keys(id), [])), "and so are the editor's places, to give a key");
   close();
 } catch (e) {
   failures.push(String(e?.stack ?? e));

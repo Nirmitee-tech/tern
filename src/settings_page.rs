@@ -16,7 +16,7 @@ use crate::actions::CloseSettings;
 use crate::bindings;
 use crate::bindings_page::BindingsPage;
 use crate::paths;
-use crate::settings::{self, DEFAULT_FONT_SIZE, EditorPosition, LinkBrowser, NewTerminalIn, ProjectList, Settings, TerminalSplit, ThemeChoice};
+use crate::settings::{self, DEFAULT_FONT_SIZE, EditorPosition, LinkBrowser, NewTerminalIn, ProjectList, Settings, ThemeChoice};
 use crate::theme::{self, c, ca};
 use crate::themes::ThemeId;
 use crate::ui;
@@ -76,7 +76,7 @@ impl Section {
     fn blurb(self) -> &'static str {
         match self {
             Section::Appearance => "How Tern looks.",
-            Section::Terminal => "The text in your terminals, how they share a tab, and the links in them.",
+            Section::Terminal => "The text in your terminals, and the links in it.",
             Section::Editor => "Where the files you open go, and how they are shown.",
             Section::Projects => "Where your projects go, and what each one shows.",
             Section::Bindings => "The keys and mouse buttons for everything Tern does. Select one to change it.",
@@ -353,20 +353,7 @@ impl SettingsPage {
                 ),
             ],
         );
-        let split = s.file.terminal_split;
-        let split_as = |to: TerminalSplit| Box::new(move |cx: &mut App| crate::app::set_terminal_split(to.key(), cx));
-        let tabs = group(
-            "Tabs",
-            vec![row(
-                "Show split terminals",
-                format!("{} adds a terminal to the tab you're in. They show side by side, or stacked one above the other.", keys("splitTerminal", cx)),
-                segmented(vec![
-                    ("split-beside", "Side by side", split == TerminalSplit::Beside, split_as(TerminalSplit::Beside)),
-                    ("split-stacked", "Stacked", split == TerminalSplit::Stacked, split_as(TerminalSplit::Stacked)),
-                ]),
-            )],
-        );
-        vec![text, tabs, group("Links", vec![links])]
+        vec![text, group("Links", vec![links])]
     }
 
     fn editor(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -377,12 +364,12 @@ impl SettingsPage {
         let layout = group(
             "Layout",
             vec![row(
-                "Show the editor",
-                "Beside the terminal, or across the window above or below it.",
+                "Editor and terminal",
+                "Side by side, or one above the other across the window.",
                 segmented(vec![
-                    place("editor-beside", "Beside", EditorPosition::Beside),
-                    place("editor-above", "Above", EditorPosition::Above),
-                    place("editor-below", "Below", EditorPosition::Below),
+                    place("editor-beside", "Side by side", EditorPosition::Beside),
+                    place("editor-above", "Editor above", EditorPosition::Above),
+                    place("editor-below", "Editor below", EditorPosition::Below),
                 ]),
             )],
         );

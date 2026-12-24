@@ -103,13 +103,6 @@ pub struct SetEditorPosition {
     pub at: String,
 }
 
-/// How the terminals in one tab are laid out: "beside" each other or "stacked".
-#[derive(Clone, PartialEq, Deserialize, schemars::JsonSchema, Action)]
-#[action(namespace = tern)]
-pub struct SetTerminalSplit {
-    pub to: String,
-}
-
 /// Where the projects go: "left" (a list on the left) or "top" (a bar under the title bar).
 #[derive(Clone, PartialEq, Deserialize, schemars::JsonSchema, Action)]
 #[action(namespace = tern)]

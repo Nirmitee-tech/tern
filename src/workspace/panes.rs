@@ -7,7 +7,6 @@
 //! a task in Focus Mode shows only its own, and the others are back in their panes when it ends.
 
 use super::*;
-use crate::settings::TerminalSplit;
 use crate::splits::{self, Split};
 
 /// Thickness of the part of a divider that can be dragged.
@@ -199,14 +198,13 @@ impl WorkspaceView {
 
     // ---------- drawing ----------
 
-    /// The panes of a tab, next to each other or one above the other, and the list of its terminals on the right.
+    /// The panes of a tab, side by side, and the list of its terminals on the right.
     pub(super) fn render_split(&mut self, split: &Split, cx: &mut Context<Self>) -> AnyElement {
-        let stacked = stacked(cx);
         let whole: f32 = split.panes.iter().map(|p| p.share).sum();
         let mut panes: Vec<AnyElement> = vec![];
         for (i, pane) in split.panes.iter().enumerate() {
             if i > 0 {
-                panes.push(self.pane_divider(&split.panes[i - 1], &pane.id, whole, stacked, cx));
+                panes.push(self.pane_divider(&split.panes[i - 1], &pane.id, whole, cx));
             }
             panes.push(self.render_pane(&pane.id, pane.share / whole * split.panes.len() as f32, cx));
         }
@@ -217,7 +215,6 @@ impl WorkspaceView {
             .flex_1()
             .min_w_0()
             .h_full()
-            .when(stacked, |d| d.flex_col())
             .child(canvas(move |b, _, _| bounds.set(b), |_, _, _, _| {}).absolute().size_full())
             .children(panes);
         let list = self.render_list(split, cx);
@@ -225,7 +222,7 @@ impl WorkspaceView {
     }
 
     /// The line between two panes, dragged to share their room out differently. `whole` is what the shares add up to.
-    fn pane_divider(&self, before: &splits::Pane, after: &str, whole: f32, stacked: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn pane_divider(&self, before: &splits::Pane, after: &str, whole: f32, cx: &mut Context<Self>) -> AnyElement {
         let (a, b, share) = (before.id.clone(), after.to_string(), before.share);
         let bounds = self.split_bounds.clone();
         div()
@@ -233,26 +230,20 @@ impl WorkspaceView {
             .flex_none()
             .flex()
             .justify_center()
-            .items_center()
-            .map(|d| {
-                if stacked {
-                    d.h(px(DIVIDER)).w_full().cursor(CursorStyle::ResizeUpDown)
-                } else {
-                    d.w(px(DIVIDER)).h_full().cursor(CursorStyle::ResizeLeftRight)
-                }
-            })
+            .w(px(DIVIDER))
+            .h_full()
+            .cursor(CursorStyle::ResizeLeftRight)
             .hover(|d| d.bg(theme::ca(theme::AMBER, 0.25)))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, e: &MouseDownEvent, _, _| {
-                    let size = bounds.get().size;
-                    let (start, length) = if stacked { (e.position.y, size.height) } else { (e.position.x, size.width) };
-                    if length > px(1.) {
-                        this.drag = Some(Drag::Pane { a: a.clone(), b: b.clone(), stacked, start: f32::from(start), share, each: whole / f32::from(length) });
+                    let width = bounds.get().size.width;
+                    if width > px(1.) {
+                        this.drag = Some(Drag::Pane { a: a.clone(), b: b.clone(), x0: f32::from(e.position.x), share, each: whole / f32::from(width) });
                     }
                 }),
             )
-            .child(div().bg(c(theme::LINE)).map(|d| if stacked { d.h(px(1.)).w_full() } else { d.w(px(1.)).h_full() }))
+            .child(div().bg(c(theme::LINE)).w(px(1.)).h_full())
             .into_any_element()
     }
 
@@ -319,8 +310,7 @@ impl WorkspaceView {
     /// At the tab bar's end, with a terminal on screen: one more in this tab.
     pub(super) fn split_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         self.active?;
-        let icon = if stacked(cx) { "icons/rows-2.svg" } else { "icons/columns-2.svg" };
-        let button = ui::icon_button("tab-split", icon, bindings::tip("Split terminal", "splitTerminal", cx));
+        let button = ui::icon_button("tab-split", "icons/columns-2.svg", bindings::tip("Split terminal", "splitTerminal", cx));
         Some(button.on_click(cx.listener(|this, _, _, cx| this.split(cx))).into_any_element())
     }
 
@@ -332,14 +322,9 @@ impl WorkspaceView {
             "shown": shown.as_ref().map(|s| s.ids().collect::<Vec<_>>()).unwrap_or_default(),
             "shares": shown.as_ref().map(|s| s.panes.iter().map(|p| p.share).collect::<Vec<_>>()).unwrap_or_default(),
             "all": self.ws.splits.iter().map(|s| s.ids().collect::<Vec<_>>()).collect::<Vec<_>>(),
-            "onScreen": self.on_screen(cx), "stacked": stacked(cx), "rows": rows,
+            "onScreen": self.on_screen(cx), "rows": rows,
         })
     }
-}
-
-/// The setting: panes one above the other, not side by side.
-fn stacked(cx: &App) -> bool {
-    cx.global::<Settings>().file.terminal_split == TerminalSplit::Stacked
 }
 
 /// A tab's menu when it holds several terminals. Each of those has its own in the list.

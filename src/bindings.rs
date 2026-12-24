@@ -335,12 +335,8 @@ pub fn commands() -> Vec<Command> {
     let place = |id: &str, label: &str, at: &str| cmd(id, label, Projects, &[], Box::new(SetProjectList { at: at.into() }));
     let editor_at = |id: &str, label: &str, at: &str| {
         let icon = if at == "beside" { "icons/columns-2.svg" } else { "icons/rows-2.svg" };
-        cmd(id, label, Editor, &[], Box::new(SetEditorPosition { at: at.into() })).listed(icon, &["layout", "position", "top", "bottom", "right"])
-    };
-    let split_as = |id: &str, label: &str, to: &str| {
-        let icon = if to == "beside" { "icons/columns-2.svg" } else { "icons/rows-2.svg" };
-        cmd(id, label, Terminal, &[], Box::new(SetTerminalSplit { to: to.into() }))
-            .listed(icon, &["layout", "pane", "vertical", "horizontal", "rows", "columns"])
+        cmd(id, label, Editor, &[], Box::new(SetEditorPosition { at: at.into() }))
+            .listed(icon, &["layout", "position", "top", "bottom", "right", "side by side", "horizontal", "vertical", "split"])
     };
     let detail = |id: &str, label: &str, detail: &str| cmd(id, label, Projects, &[], Box::new(ToggleListDetail { detail: detail.into() }));
     let mut list = vec![
@@ -369,15 +365,13 @@ pub fn commands() -> Vec<Command> {
         cmd("nextTerminal", "Next tab", Terminal, &["shift-cmd-]"], Box::new(NextTerminal)).listed("icons/terminal.svg", &["terminal", "switch"]),
         cmd("previousTerminal", "Previous tab", Terminal, &["shift-cmd-["], Box::new(PrevTerminal)).listed("icons/terminal.svg", &["terminal", "switch"]),
         cmd("splitTerminal", "Split terminal", Terminal, &["cmd-d in terminal"], Box::new(SplitTerminal))
-            .listed("icons/columns-2.svg", &["pane", "side by side", "vertical", "horizontal", "subtab"]),
+            .listed("icons/columns-2.svg", &["pane", "side by side", "subtab"]),
         cmd("nextPane", "Next terminal in tab", Terminal, &["alt-cmd-right in terminal", "alt-cmd-down in terminal"], Box::new(NextPane))
             .listed("icons/terminal.svg", &["pane", "split", "subtab", "switch"]),
         cmd("previousPane", "Previous terminal in tab", Terminal, &["alt-cmd-left in terminal", "alt-cmd-up in terminal"], Box::new(PrevPane))
             .listed("icons/terminal.svg", &["pane", "split", "subtab", "switch"]),
         cmd("ownTab", "Move terminal to its own tab", Terminal, &["shift-cmd-enter in terminal"], Box::new(OwnTab))
             .listed("icons/terminal.svg", &["pane", "split", "subtab", "separate", "maximize", "alone"]),
-        split_as("splitsBeside", "Show split terminals side by side", "beside"),
-        split_as("splitsStacked", "Show split terminals stacked", "stacked"),
         cmd("nextProject", "Next project", Projects, &[], Box::new(NextProject)).listed("icons/folder.svg", &["switch"]),
         cmd("previousProject", "Previous project", Projects, &[], Box::new(PrevProject)).listed("icons/folder.svg", &["switch"]),
         cmd("focusMode", "Focus Mode", Projects, &["alt-cmd-f"], Box::new(ToggleFocusMode))

@@ -66,13 +66,12 @@ enum Drag {
         total: f32,
         down: f32,
     },
-    /// The divider between the panes of the terminals `a` and `b`: where the pointer started (y when the panes are
-    /// `stacked`, else x), the share `a` had then, and how much share each pixel is.
+    /// The divider between the panes of the terminals `a` and `b`: where the pointer started, the share `a` had then,
+    /// and how much share each pixel is.
     Pane {
         a: String,
         b: String,
-        stacked: bool,
-        start: f32,
+        x0: f32,
         share: f32,
         each: f32,
     },
@@ -4226,10 +4225,7 @@ impl WorkspaceView {
             Drag::Panel { x0, w0 } => l.panel_width = (w0 + x - x0).clamp(180., 640.),
             Drag::Editor { x0, f0, total } => l.editor_fraction = (f0 - (x - x0) / total).clamp(0.15, 0.85),
             Drag::EditorHeight { y0, f0, total, down } => l.editor_height = (f0 + down * (f32::from(e.position.y) - y0) / total).clamp(0.15, 0.85),
-            Drag::Pane { a, b, stacked, start, share, each } => {
-                let at = f32::from(if stacked { e.position.y } else { e.position.x });
-                self.ws.splits.iter_mut().for_each(|split| split.set_share(&a, &b, share + (at - start) * each));
-            }
+            Drag::Pane { a, b, x0, share, each } => self.ws.splits.iter_mut().for_each(|split| split.set_share(&a, &b, share + (x - x0) * each)),
         }
         cx.notify();
     }

@@ -402,9 +402,9 @@ Scope rule: few features. A new feature has to serve one of the four above.
     terminal, where many people are used to it. The first design split panes right and down, nested to any mix, with every
     pane a tab in the tab bar and a command to maximize one. Tried by hand, three panes and three tabs of the same names
     didn't show what belonged together. Now a tab holds its terminals, listed on its right as VS Code does, and the tab bar
-    has one tab for them. All of a tab's terminals run one way, side by side or stacked: that is a setting
-    (`terminalSplit`), as the editor's place is, not a choice at each split, so there is one button and no nesting. There
-    is no maximize: dragging a terminal to the tab bar gives it a tab of its own.
+    has one tab for them. They are always side by side, so there is one button and no nesting; only the editor and the
+    terminal can be one above the other, by a setting. There is no maximize: dragging a terminal to the tab bar gives it
+    a tab of its own.
     A tab with several is a list of terminal ids with their shares (`src/splits.rs`). They are one list for the window
     (`Workspace::splits`), not kept with each project's files, where they were lost whenever terminals changed hands: made
     a group, or their section opened as a workspace. What shows is worked out from the terminals there are

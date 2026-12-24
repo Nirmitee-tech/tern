@@ -1,6 +1,5 @@
-//! Terminals that share a tab. Each has a pane next to the others', all in one row or one column, and a row in the list
-//! at the tab's right. A window keeps a list of these splits; a terminal is in one of them at most, and one in none has
-//! a tab of its own. Which way the panes run is a setting (`settings::TerminalSplit`), not a split's own.
+//! Terminals that share a tab. Each has a pane beside the others', and a row in the list at the tab's right. A window
+//! keeps a list of these splits; a terminal is in one of them at most, and one in none has a tab of its own.
 
 use serde::{Deserialize, Serialize};
 
