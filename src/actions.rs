@@ -23,9 +23,10 @@ actions!(
         ClearTerminal,
         NextTerminal,
         PrevTerminal,
-        SplitRight,
-        SplitDown,
-        ToggleMaximizePane,
+        SplitTerminal,
+        NextPane,
+        PrevPane,
+        OwnTab,
         NextProject,
         PrevProject,
         FontBigger,
@@ -102,11 +103,11 @@ pub struct SetEditorPosition {
     pub at: String,
 }
 
-/// Move to the pane next to the one you're in: "left", "right", "up" or "down".
+/// How the terminals in one tab are laid out: "beside" each other or "stacked".
 #[derive(Clone, PartialEq, Deserialize, schemars::JsonSchema, Action)]
 #[action(namespace = tern)]
-pub struct FocusPane {
-    pub dir: String,
+pub struct SetTerminalSplit {
+    pub to: String,
 }
 
 /// Where the projects go: "left" (a list on the left) or "top" (a bar under the title bar).

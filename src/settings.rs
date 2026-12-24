@@ -124,6 +124,30 @@ impl EditorPosition {
     }
 }
 
+/// How the terminals that share a tab are laid out.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TerminalSplit {
+    /// Side by side.
+    #[default]
+    Beside,
+    /// One above the other.
+    Stacked,
+}
+
+impl TerminalSplit {
+    pub fn key(self) -> &'static str {
+        match self {
+            TerminalSplit::Beside => "beside",
+            TerminalSplit::Stacked => "stacked",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<TerminalSplit> {
+        [TerminalSplit::Beside, TerminalSplit::Stacked].into_iter().find(|s| s.key() == key)
+    }
+}
+
 /// What opens a web link clicked in a terminal.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -194,6 +218,7 @@ pub struct SettingsFile {
     pub font_family: String,
     pub font_size: f32,
     pub terminal_list: TerminalList,
+    pub terminal_split: TerminalSplit,
     pub editor: TextEditor,
     pub colors: ColorOverrides,
     /// Keys and mouse buttons of commands changed from their defaults (src/bindings.rs).
@@ -214,6 +239,7 @@ impl Default for SettingsFile {
             font_family: "auto".into(),
             font_size: DEFAULT_FONT_SIZE,
             terminal_list: TerminalList::default(),
+            terminal_split: TerminalSplit::default(),
             editor: TextEditor::default(),
             colors: no_overrides(),
             bindings: Default::default(),
@@ -508,6 +534,17 @@ mod tests {
         let (f, problems) = parse(r#"{"editor": {"minimap": true}}"#).unwrap();
         assert!(f.editor.minimap && problems.is_empty(), "{problems:?}");
         assert!(serde_json::to_string(&f).unwrap().contains(r#""editor":{"minimap":true,"position":"beside"}"#));
+    }
+
+    #[test]
+    fn split_terminals_beside_or_stacked() {
+        assert_eq!(parse("{}").unwrap().0.terminal_split, TerminalSplit::Beside);
+        for split in [TerminalSplit::Beside, TerminalSplit::Stacked] {
+            let (f, problems) = parse(&format!(r#"{{"terminalSplit": "{}"}}"#, split.key())).unwrap();
+            assert_eq!((f.terminal_split, problems.len()), (split, 0));
+            assert_eq!(TerminalSplit::from_key(split.key()), Some(split));
+        }
+        assert_eq!(TerminalSplit::from_key("diagonal"), None);
     }
 
     #[test]

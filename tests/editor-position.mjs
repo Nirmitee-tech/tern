@@ -86,6 +86,9 @@ try {
   const screen = (s) => s.terminals.find((t) => t.id === 't1')?.screen ?? '';
   // The terminal's rows and columns, as the shell in it sees them.
   const terminalSize = async () => {
+    // A terminal takes its new size as the window draws, which macOS leaves out while another window covers it. Reading
+    // the state draws it.
+    await state();
     await send({ cmd: 'type', text: 'clear; stty size\r' });
     await sleep(400);
     const found = (s) => screen(s).match(/^(\d+) (\d+)$/m);

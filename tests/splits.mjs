@@ -1,6 +1,7 @@
-// End-to-end check of a project's terminals split into panes: right and down, nested, moving between them, a
-// click, a divider dragged, maximize, a tab with no pane shown alone, a second split, closing a pane, the layout
-// coming back after a restart, and a terminal moved to another project leaving the panes. Build first: cargo build --features test-support
+// End-to-end check of several terminals in one tab: ⌘D adds one, side by side, with the tab's terminals in a list on the
+// right; moving between them, dragging one to the tab bar and a tab into the list, a divider, the setting that stacks
+// them, naming the tab, closing one, and all of it back after a restart. What else decides which terminals show (Focus
+// Mode, workspaces) is in tests/splits-tabs.mjs. Build first: cargo build --features test-support
 // Usage: node tests/splits.mjs [path-to-binary]   Screenshots go to $TERN_SHOTS (default /tmp).
 import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -27,9 +28,13 @@ fs.writeFileSync(
   JSON.stringify({
     version: 1,
     openWindows: ['w'],
-    workspaces: [{ id: 'w', name: 'app', folder: repo, terminals: [{ id: 't1', cwd: repo }], activeTerminalId: 't1', openFiles: [], layout }],
+    workspaces: [{
+      id: 'w', name: 'app', folder: repo, terminals: [{ id: 't1', cwd: repo, title: 'Dev' }], activeTerminalId: 't1', openFiles: [], layout,
+      bounds: { x: 80, y: 80, width: 1400, height: 800 },
+    }],
   }),
 );
+fs.writeFileSync(path.join(userData, 'settings.json'), JSON.stringify({ checkForUpdates: false }));
 
 const failures = [];
 const check = (ok, what) => {
@@ -37,30 +42,34 @@ const check = (ok, what) => {
   if (!ok) failures.push(what);
 };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
 async function connect() {
   const sock = path.join(userData, 'tern.sock');
   for (let i = 0; i < 100; i++) {
-    if (fs.existsSync(sock)) {
-      try {
-        const c = await new Promise((resolve, reject) => {
-          const s = net.connect(sock, () => resolve(s));
-          s.once('error', reject);
-        });
-        let buf = '';
-        const waiters = [];
-        c.on('data', (d) => {
-          buf += d;
-          let i;
-          while ((i = buf.indexOf('\n')) >= 0) {
-            const line = buf.slice(0, i);
-            buf = buf.slice(i + 1);
-            waiters.shift()?.(JSON.parse(line));
-          }
-        });
-        const send = (obj) => new Promise((r) => { waiters.push(r); c.write(JSON.stringify(obj) + '\n'); });
-        return { send, close: () => c.end() };
-      } catch {}
+    const c = await new Promise((resolve) => {
+      const s = net.connect(sock, () => resolve(s));
+      s.once('error', () => resolve(null));
+    });
+    if (c) {
+      let buf = '';
+      const waiters = [];
+      c.on('data', (d) => {
+        buf += d;
+        let i;
+        while ((i = buf.indexOf('\n')) >= 0) {
+          const line = buf.slice(0, i);
+          buf = buf.slice(i + 1);
+          waiters.shift()?.(JSON.parse(line));
+        }
+      });
+      // Fails the test when the socket refuses something, so a typo here isn't taken for a pass.
+      const send = async (obj) => {
+        const r = await new Promise((done) => { waiters.push(done); c.write(JSON.stringify(obj) + '\n'); });
+        if (r.error) check(false, `${JSON.stringify(obj)}: ${r.error}`);
+        return r;
+      };
+      return { send, close: () => c.end() };
     }
     await sleep(100);
   }
@@ -78,26 +87,37 @@ try {
     while (Date.now() - t0 < ms) {
       s = await state();
       if (s && pred(s)) return s;
-      await sleep(150);
+      await sleep(100);
     }
     return s;
   };
-  const shot = (name) => send({ cmd: 'screenshot', path: path.join(shots, name) });
+  const shot = (name) => send({ cmd: 'screenshot', path: path.join(shots, `splits-${name}.png`) });
   const action = (name) => send({ cmd: 'action', name });
+  const key = (key, mods = '') => send({ cmd: 'key', key, mods });
+  const click = (r, more = {}) => send({ cmd: 'mouse', x: r.x + 30, y: r.y + r.h / 2, ...more });
+  // From one row to another, dropped before or after its middle.
+  const drag = (from, to, side, across) => {
+    const f = side === 'before' ? 0.25 : 0.75;
+    return send({ cmd: 'mouse', kind: 'drag', x: from.x + 30, y: from.y + from.h / 2, to_x: to.x + to.w * (across ? f : 0.5), to_y: to.y + to.h * (across ? 0.5 : f) });
+  };
   const active = (s) => s.terminals.find((t) => t.active);
   const byId = (s, id) => s.terminals.find((t) => t.id === id);
-  const walk = (n) => (n == null ? [] : n.pane ? [n.pane] : [...walk(n.split.first), ...walk(n.split.second)]);
-  const leaves = (s) => walk(s.splits.tree);
-  const splitsOf = (s) => JSON.stringify(s.splits.all.map(walk));
-  const beside = (s) => s.splits.onScreen.filter((id) => id !== active(s)?.id);
-  const pick = (s, id) => action(`select_terminal:${s.terminals.findIndex((t) => t.id === id)}`);
+  const row = (s, id) => s.splits.rows.find((r) => r.id === id);
+  const tab = (s, id) => s.tabRects.find((r) => r.id === id);
   const prompt = (t) => /[%$] *$/m.test(t?.screen ?? '');
+  // One more terminal, by `how`, and its id.
+  const added = async (how) => {
+    const before = (await state()).terminals.map((t) => t.id);
+    await how();
+    const s = await waitFor((s) => s.terminals.length > before.length && active(s) && !before.includes(active(s).id) && prompt(active(s)));
+    return active(s).id;
+  };
   // The rows and columns the shell in the active terminal sees.
   const size = async () => {
     // A terminal takes its new size as the window draws; reading the state draws it first.
     await state();
     await send({ cmd: 'type', text: 'clear; stty size\r' });
-    await sleep(400);
+    await sleep(300);
     const found = (s) => active(s)?.screen.match(/^(\d+) (\d+)$/m);
     const m = found(await waitFor(found));
     return m ? { rows: Number(m[1]), cols: Number(m[2]) } : null;
@@ -105,160 +125,182 @@ try {
 
   let s = await waitFor((s) => prompt(byId(s, 't1')));
   const whole = await size();
-  check(s.splits.tree === null && whole?.cols > 100, `one terminal fills the window, unsplit (${JSON.stringify(whole)})`);
+  check(same(s.tabBar, ['Dev']) && s.splits.rows.length === 0 && whole?.cols > 100, `a tab with one terminal has no list (${JSON.stringify(whole)})`);
 
-  // Split right: a new terminal in the same folder beside it, which takes the keyboard.
-  await action('split_right');
-  s = await waitFor((s) => s.terminals.length === 2 && leaves(s).length === 2 && prompt(active(s)));
-  const t2 = active(s)?.id;
-  check(JSON.stringify(leaves(s)) === JSON.stringify(['t1', t2]) && s.splits.tree.split.axis === 'right', `split right puts a new terminal beside the first (${JSON.stringify(s.splits.tree)})`);
-  check(active(s)?.cwd === repo, `in the same folder (${active(s)?.cwd})`);
-  const half = await size();
-  check(half && half.rows >= whole.rows - 1 && half.cols < whole.cols * 0.6, `side by side, each has half the columns and (but for the outline) every row (${JSON.stringify(half)} of ${JSON.stringify(whole)})`);
-
-  // Split that one down: one on the left beside two stacked.
-  await action('split_down');
-  s = await waitFor((s) => s.terminals.length === 3 && leaves(s).length === 3 && prompt(active(s)));
-  const t3 = active(s)?.id;
-  check(JSON.stringify(leaves(s)) === JSON.stringify(['t1', t2, t3]), `split down nests inside the right pane (${JSON.stringify(leaves(s))})`);
-  const quarter = await size();
-  check(quarter && quarter.cols === half.cols && quarter.rows < whole.rows * 0.6, `stacked, each has half the rows (${JSON.stringify(quarter)})`);
-  await shot('splits-1-three-panes.png');
-
-  // Every pane's terminal is on screen and drawn; typing goes to the one you're in.
-  await send({ cmd: 'type', text: 'echo in-the-bottom-pane\r' });
-  s = await waitFor((s) => byId(s, t3).screen.includes('in-the-bottom-pane'));
-  check(!byId(s, 't1').screen.includes('in-the-bottom-pane') && !byId(s, t2).screen.includes('in-the-bottom-pane'), 'typing goes to the pane you are in only');
-  check(s.terminals.every((t) => t.grid), 'all three panes are drawn');
-
-  // ⌥⌘ and an arrow move between panes.
-  await action('focus_pane:left');
+  // ⌘D: one more terminal in the same tab and folder, beside the first, and it takes the keyboard.
+  const t2 = await added(() => key('d', 'cmd'));
   s = await state();
-  check(active(s)?.id === 't1', `left of the bottom pane is the tall one (${active(s)?.id})`);
-  await action('focus_pane:right');
+  check(same(s.splits.shown, ['t1', t2]) && same(s.tabBar, ['Dev']), `⌘D adds a terminal to the tab, not a tab (${s.splits.shown}; tabs ${s.tabBar})`);
+  check(active(s).cwd === repo, `in the same folder (${active(s).cwd})`);
+  const t3 = await added(() => key('d', 'cmd'));
   s = await state();
-  check(active(s)?.id === t2, `right of the tall one is the top one (${active(s)?.id})`);
-  await action('focus_pane:down');
-  s = await state();
-  check(active(s)?.id === t3, `below the top one is the bottom one (${active(s)?.id})`);
+  check(same(s.splits.shown, ['t1', t2, t3]) && same(s.tabBar, ['Dev']), `and again, a third (${s.splits.shown}; tabs ${s.tabBar})`);
+  const third = await size();
+  const [g1, g2, g3] = ['t1', t2, t3].map((id) => byId(s, id).grid);
+  check(g1[1] === g2[1] && g2[1] === g3[1] && Math.abs(g2[0] - g1[0] - (g3[0] - g2[0])) < 2, `side by side, equally wide (at ${[g1[0], g2[0], g3[0]].map(Math.round)})`);
+  check(third.rows >= whole.rows - 1 && third.cols < whole.cols / 3, `each with every row (${JSON.stringify(third)} of ${JSON.stringify(whole)})`);
+  check(same(s.splits.rows.map((r) => r.id), ['t1', t2, t3]) && s.splits.rows.every((r) => r.x > g3[0] + 100), `the list on the right has the three (${s.splits.rows.map((r) => r.name)})`);
+  await shot('1-side-by-side');
 
-  // A click in a pane moves there.
-  const [x1, y1] = byId(s, 't1').grid;
-  await send({ cmd: 'mouse', x: x1 + 30, y: y1 + 40 });
-  s = await state();
-  check(active(s)?.id === 't1', `a click in a pane moves to it (${active(s)?.id})`);
+  // Every terminal is on screen and drawn; typing goes to the one you're in.
+  await send({ cmd: 'type', text: 'echo in-the-third\r' });
+  s = await waitFor((s) => byId(s, t3).screen.includes('in-the-third'));
+  check(['t1', t2].every((id) => !byId(s, id).screen.includes('in-the-third')) && s.splits.onScreen.length === 3, "typing goes to the one you're in only");
 
-  // Maximize shows the pane you're in alone, and again shows them all.
-  await action('maximize_pane');
+  // A click in the list, or in a pane, goes to that terminal; so do ⌥⌘ and an arrow, going round at the end.
+  await click(row(s, t2));
+  s = await state();
+  check(active(s).id === t2 && s.splits.shown.length === 3, `a click in the list goes to that terminal (${active(s).id})`);
+  await send({ cmd: 'mouse', x: g1[0] + 30, y: g1[1] + 40 });
+  s = await state();
+  check(active(s).id === 't1', `and so does one in its pane (${active(s).id})`);
+  await key('left', 'cmd-alt');
+  s = await state();
+  check(active(s).id === t3, `⌥⌘← from the first goes round to the last (${active(s).id})`);
+  await key('left', 'cmd-alt');
+  s = await state();
+  check(active(s).id === t2, `and on to the one before (${active(s).id})`);
+
+  // Another tab shows alone. ⇧⌘] and ⌥⌘1 go from tab to tab, and back to the terminal you were in.
+  const t4 = await added(() => key('t', 'cmd'));
   s = await state();
   const alone = await size();
-  check(s.splits.maximized && alone?.cols === whole.cols && alone?.rows === whole.rows, `maximize shows the pane alone at the window's size (${JSON.stringify(alone)})`);
-  await shot('splits-2-maximized.png');
-  await action('maximize_pane');
+  check(same(s.tabBar, ['Dev', 'app']) && s.splits.shown.length === 0 && same(alone, whole), `⌘T opens another tab, with its terminal alone (tabs ${s.tabBar}, ${JSON.stringify(alone)})`);
+  await key(']', 'cmd-shift');
   s = await state();
-  const back = await size();
-  check(!s.splits.maximized && leaves(s).length === 3 && Math.abs(back?.cols - half.cols) <= 2, `and maximize again brings the panes back (${JSON.stringify(back)})`);
+  check(active(s).id === t2 && s.splits.shown.length === 3, `⇧⌘] goes to the first tab, at the terminal you were in (${active(s).id})`);
+  await key(']', 'cmd-shift');
+  s = await state();
+  check(active(s).id === t4, `and again to the other tab, not through the first one's terminals (${active(s).id})`);
+  await key('1', 'cmd-alt');
+  s = await state();
+  check(active(s).id === t2, `⌥⌘1 is the first tab (${active(s).id})`);
 
-  // The divider between the left pane and the right column drags; the left pane widens.
+  // Dragged from the list to the tab bar, a terminal gets a tab of its own, and shows alone.
+  await drag(row(s, t3), tab(s, t4), 'after', true);
+  s = await waitFor((s) => s.tabBar.length === 3);
+  check(same(s.tabRects.map((r) => r.id), ['t1', t4, t3]) && active(s).id === t3 && s.splits.shown.length === 0, `dragged to the tab bar it is a tab, where it was dropped (${s.tabRects.map((r) => r.id)})`);
+  const out = await size();
+  check(same(out, whole), `with the whole window for itself (${JSON.stringify(out)})`);
+  // Dropped on the tab it is in, it goes next to that; and the first of a tab's terminals can go too.
+  await click(tab(s, 't1'));
   s = await state();
-  const [lx] = byId(s, 't1').grid;
-  const [rx, ry] = byId(s, t2).grid;
-  const pad = lx - 225; // the project list is 220 wide, then its divider
-  const divider = rx - pad - 3;
-  await send({ cmd: 'mouse', kind: 'drag', x: divider, y: ry + 60, to_x: divider + 160, to_y: ry + 60 });
-  await sleep(300);
+  await drag(row(s, 't1'), tab(s, 't1'), 'before', true);
+  s = await waitFor((s) => s.tabBar.length === 4);
+  check(same(s.tabRects.map((r) => r.id), ['t1', t2, t4, t3]) && active(s).id === 't1' && s.splits.all.length === 0, `also when dropped on its own tab (${s.tabRects.map((r) => r.id)})`);
+
+  // Tabs dragged together again: into the list of the shown one, where they are dropped.
+  await key('d', 'cmd');
+  s = await waitFor((s) => s.splits.shown.length === 2);
+  const t5 = active(s).id;
+  s = await state();
+  await drag(tab(s, t3), row(s, t5), 'before');
+  s = await waitFor((s) => s.splits.shown.length === 3);
+  check(same(s.splits.shown, ['t1', t3, t5]) && active(s).id === t3 && s.tabBar.length === 3, `a tab dragged into the list joins the tab there (${s.splits.shown})`);
+  await drag(row(s, 't1'), row(s, t5), 'after');
+  s = await waitFor((s) => s.splits.shown[2] === 't1');
+  check(same(s.splits.shown, [t3, t5, 't1']), `and a terminal dragged within the list changes places (${s.splits.shown})`);
+  // Past the last tab, where the bar is empty.
+  s = await state();
+  await send({ cmd: 'mouse', kind: 'drag', x: row(s, t5).x + 30, y: row(s, t5).y + 13, to_x: 1200, to_y: s.tabRects[0].y + 10 });
+  s = await waitFor((s) => s.splits.shown.length === 0);
+  check(s.tabRects.at(-1)?.id === t5 && active(s).id === t5, `dropped past the last tab, one goes last (${s.tabRects.map((r) => r.id)})`);
+  // ⇧⌘↩ does what the drag to the tab bar does, and the tab's menu what the drag into the list does.
+  await action(`select_terminal:${s.terminals.findIndex((t) => t.id === 't1')}`);
+  await action(`join_tab:${t5}`);
+  s = await waitFor((s) => s.splits.shown.length === 3);
+  check(same(s.splits.shown, [t3, 't1', t5]), `"Move into the shown tab" puts it last (${s.splits.shown})`);
+  await key('enter', 'cmd-shift');
+  s = await waitFor((s) => s.splits.shown.length === 0);
+  check(active(s).id === t5 && same(s.splits.all, [[t3, 't1']]), `⇧⌘↩ gives it its own tab again (${JSON.stringify(s.splits.all)})`);
+
+  // The divider between two shares their room out differently.
+  await action(`select_terminal:${s.terminals.findIndex((t) => t.id === t3)}`);
+  s = await state();
+  const half = await size();
+  const [ax, ay] = byId(s, t3).grid;
+  const divider = byId(s, 't1').grid[0] - (ax - 225) - 3; // the project list is 220 wide, then its divider
+  await send({ cmd: 'mouse', kind: 'drag', x: divider, y: ay + 60, to_x: divider + 160, to_y: ay + 60 });
   const wider = await size();
-  check(wider && wider.cols > half.cols + 8, `dragging the divider right widens the left pane (${JSON.stringify(wider)} was ${JSON.stringify(half)})`);
   s = await state();
-  check(s.splits.tree.split.ratio > 0.55, `and the split keeps its new ratio (${s.splits.tree.split.ratio})`);
+  check(wider.cols > half.cols + 12 && s.splits.shares[0] > s.splits.shares[1], `dragging the divider widens the one on its left (${half.cols} to ${wider.cols} columns)`);
 
-  // The tabs of the panes beside the one you're in are marked as on screen.
-  check(JSON.stringify(beside(s).sort()) === JSON.stringify([t2, t3].sort()), `the other panes' tabs are marked on screen (${beside(s)})`);
+  // The setting stacks them, in every tab.
+  await send({ cmd: 'settings', op: 'terminal_split', value: 'stacked' });
+  s = await waitFor((s) => s.splits.stacked);
+  const stacked = await size();
+  s = await state();
+  check(byId(s, t3).grid[0] === byId(s, 't1').grid[0] && byId(s, 't1').grid[1] > ay + 100 && stacked.rows < whole.rows * 0.75, `stacked, one is above the other (${JSON.stringify(stacked)})`);
+  check(s.splits.rows.length === 2 && s.splits.rows[0].x > 1200, 'with the list still on the right');
+  await shot('2-stacked');
+  const bad = await send({ cmd: 'settings', op: 'terminal_split', value: 'diagonal' });
+  check(bad.file?.terminalSplit === 'stacked', `an unknown way changes nothing (${bad.file?.terminalSplit})`);
 
-  // A tab with no pane shows alone, at full size, and the split is kept for when one of its tabs is picked.
-  await action('new_terminal');
-  s = await waitFor((s) => s.terminals.length === 4 && prompt(active(s)));
-  const t4 = active(s)?.id;
-  check(s.splits.tree === null && splitsOf(s) === JSON.stringify([['t1', t2, t3]]), `a new terminal shows alone and the split is kept (${JSON.stringify(s.splits)})`);
-  check(beside(s).length === 0, `and no tab is marked on screen beside it (${beside(s)})`);
-  const solo = await size();
-  check(solo?.cols === whole.cols && solo?.rows === whole.rows, `at the window's size (${JSON.stringify(solo)})`);
-  await pick(s, t2);
-  s = await state();
-  check(JSON.stringify(leaves(s)) === JSON.stringify(['t1', t2, t3]) && active(s)?.id === t2, `picking a tab of the split brings the split back, at that pane (${JSON.stringify(leaves(s))}, ${active(s)?.id})`);
-  await pick(s, t4);
-  s = await state();
-  check(s.splits.tree === null && active(s)?.id === t4, `picking the lone tab again shows it alone (${JSON.stringify(s.splits.tree)})`);
-  // Cycling through the tabs shows each where it is, and leaves the layout as it was.
-  for (let i = 0; i < 4; i++) await action('next_terminal');
-  s = await state();
-  check(active(s)?.id === t4 && splitsOf(s) === JSON.stringify([['t1', t2, t3]]), `cycling through every tab changes no pane (${splitsOf(s)})`);
-  await pick(s, 't1');
-  s = await state();
-  // From a tab's menu, another terminal goes beside the one you're in.
-  await action(`split_with:down:${t4}`);
-  s = await state();
-  check(JSON.stringify(leaves(s)) === JSON.stringify(['t1', t4, t2, t3]) && active(s)?.id === t4, `a tab's "Split down" puts that terminal under the one you're in (${JSON.stringify(leaves(s))})`);
-  await shot('splits-3-grid.png');
+  // A double-click names the tab, apart from its terminals.
+  await click(tab(s, t3));
+  await click(tab(s, t3), { count: 2 });
+  s = await waitFor((s) => s.renaming === 'split');
+  await send({ cmd: 'tab', index: 0, op: 'name', value: 'Servers' });
+  await key('enter');
+  s = await waitFor((s) => s.renaming === '');
+  check(s.tabBar.includes('Servers') && same(s.splits.rows.map((r) => r.name), ['app', 'Dev']), `a double-click names the tab, not a terminal in it (tabs ${s.tabBar}; list ${s.splits.rows.map((r) => r.name)})`);
 
-  // Closing a terminal closes its pane, and its neighbour takes the space and the keyboard.
-  await action('close_terminal');
-  s = await waitFor((s) => s.terminals.length === 3);
-  check(JSON.stringify(leaves(s)) === JSON.stringify(['t1', t2, t3]) && active(s)?.id === 't1', `closing a pane's terminal gives its space to its neighbour (${JSON.stringify(leaves(s))}, ${active(s)?.id})`);
-
-  // The layout is saved and comes back with its terminals.
+  // Saved, and back after a restart.
   await sleep(1200);
+  const shares = s.splits.shares;
   const saved = JSON.parse(fs.readFileSync(path.join(userData, 'state.json'), 'utf8')).workspaces[0];
-  check(saved.splits?.length === 1 && saved.splits[0].split?.axis === 'right', `the layout is saved with the window (${JSON.stringify(saved.splits)})`);
+  check(saved.splits?.length === 1 && saved.splits[0].name === 'Servers' && saved.splits[0].panes.length === 2, `saved with the window (${JSON.stringify(saved.splits)})`);
   await send({ cmd: 'quit' });
   close();
   await new Promise((r) => child.once('exit', r));
   child = launch();
   ({ send, close } = await connect());
-  s = await waitFor((s) => s.terminals.length === 3 && leaves(s).length === 3 && s.terminals.every((t) => t.grid));
-  check(JSON.stringify(leaves(s)) === JSON.stringify(['t1', t2, t3]), `after a restart the panes come back (${JSON.stringify(leaves(s))})`);
-  check(s.splits.tree?.split?.ratio > 0.55, `with the divider where it was left (${s.splits.tree?.split?.ratio})`);
-  await shot('splits-4-restored.png');
+  s = await waitFor((s) => s.splits.shown.length === 2 && s.splits.onScreen.every((id) => byId(s, id).grid && prompt(byId(s, id))));
+  check(same(s.splits.shown, [t3, 't1']) && s.splits.stacked && same(s.splits.shares.map((x) => x.toFixed(2)), shares.map((x) => x.toFixed(2))), `after a restart they are together as they were (${JSON.stringify(s.splits.shown)}, ${s.splits.shares})`);
+  check(s.tabBar.includes('Servers'), `under the tab's name (${s.tabBar})`);
+  // No name goes back to that of its first terminal.
+  await click(tab(s, t3));
+  await click(tab(s, t3), { count: 2 });
+  await waitFor((s) => s.renaming === 'split');
+  await send({ cmd: 'tab', index: 0, op: 'name', value: '' });
+  await key('enter');
+  s = await waitFor((s) => s.renaming === '');
+  check(!s.tabBar.includes('Servers'), `and with no name it goes by its first terminal's (${s.tabBar})`);
+  await shot('3-restored');
 
-  // Closing panes down to one leaves no split.
+  // Closing one goes to the next in its tab, and the last left is a tab as any other.
+  await send({ cmd: 'settings', op: 'terminal_split', value: 'beside' });
   await action(`select_terminal:${s.terminals.findIndex((t) => t.id === t3)}`);
-  await action('close_terminal');
-  await waitFor((s) => s.terminals.length === 2);
-  await action('close_terminal');
-  s = await waitFor((s) => s.terminals.length === 1);
-  check(s.splits.tree === null && !s.splits.maximized, `with one terminal left there is no split (${JSON.stringify(s.splits)})`);
+  await key('w', 'cmd');
+  s = await waitFor((s) => !byId(s, t3) && active(s));
+  check(active(s).id === 't1' && s.splits.shown.length === 0 && s.tabBar.includes('Dev') && !s.tabBar.includes('Servers'), `closing one of two leaves a tab with the other (${active(s).id}; tabs ${s.tabBar})`);
   const last = await size();
-  check(last?.cols === whole.cols && last?.rows === whole.rows, `and it fills the window again (${JSON.stringify(last)})`);
+  check(same(last, whole), `which has the whole window (${JSON.stringify(last)})`);
 
-  // A project keeps more than one split: one picked shows, the other waits.
+  // A terminal moved to another project leaves the tab.
+  const t6 = await added(() => key('d', 'cmd'));
+  await action('prev_pane');
   s = await state();
-  const a1 = active(s).id;
-  await action('split_right');
-  s = await waitFor((s) => s.terminals.length === 2 && leaves(s).length === 2);
-  const a2 = active(s).id;
-  await action('new_terminal');
-  s = await waitFor((s) => s.terminals.length === 3 && prompt(active(s)));
-  const b1 = active(s).id;
-  await action('split_down');
-  s = await waitFor((s) => s.terminals.length === 4 && leaves(s).length === 2);
-  const b2 = active(s).id;
-  check(splitsOf(s) === JSON.stringify([[a1, a2], [b1, b2]]) && JSON.stringify(leaves(s)) === JSON.stringify([b1, b2]), `a terminal shown alone splits into a second split (${splitsOf(s)})`);
-  await pick(s, a2);
-  s = await state();
-  check(JSON.stringify(leaves(s)) === JSON.stringify([a1, a2]), `and picking a tab of the first shows the first (${JSON.stringify(leaves(s))})`);
+  await send({ cmd: 'tab', index: s.terminals.findIndex((t) => t.id === t6), op: 'new_group' });
+  s = await waitFor((s) => s.splits.all.length === 0);
+  check(s.splits.all.length === 0 && active(s)?.id === 't1', `one moved to another project leaves the tab (${JSON.stringify(s.splits.all)}, ${active(s)?.id})`);
 
-  // A terminal moved to another project leaves this one's panes at once.
-  await action('focus_pane:left');
+  // Where the settings are, and the keys.
+  await send({ cmd: 'settings_page', op: 'open' });
+  await send({ cmd: 'settings_page', op: 'section', value: 'terminal' });
+  await shot('4-setting');
+  await send({ cmd: 'settings_page', op: 'section', value: 'bindings' });
+  await send({ cmd: 'settings_page', op: 'bindings_search', value: 'tab' });
+  await shot('5-shortcuts');
+  await send({ cmd: 'settings_page', op: 'bindings_search', value: '' });
   s = await state();
-  await send({ cmd: 'tab', index: s.terminals.findIndex((t) => t.id === a2), op: 'new_group' });
-  s = await waitFor((s) => s.splits.tree === null);
-  check(s.splits.tree === null && active(s)?.id === a1 && splitsOf(s) === JSON.stringify([[b1, b2]]), `moving a pane's terminal to another project takes it out of the panes (${JSON.stringify(s.splits)}, ${active(s)?.id})`);
-  const moved = await size();
-  check(moved?.cols === whole.cols && moved?.rows === whole.rows, `and the one left fills the window (${JSON.stringify(moved)})`);
+  const keys = (id) => s.bindings?.rows.find((r) => r.id === id)?.bindings;
+  check(same(keys('splitTerminal'), ['cmd-d in terminal']) && keys('nextPane')?.length === 2 && keys('previousPane')?.length === 2 && keys('ownTab')?.length === 1, `their shortcuts are in Input bindings (${['splitTerminal', 'nextPane', 'previousPane', 'ownTab'].map((id) => `${id}: ${keys(id)}`).join('; ')})`);
+  check(['splitsBeside', 'splitsStacked', 'editorBeside', 'editorAbove', 'editorBelow'].every((id) => same(keys(id), [])), 'and so are the layouts of split terminals and the editor, to give a key');
   close();
 } catch (e) {
   failures.push(String(e?.stack ?? e));
-  console.log(e);
+  console.error(e);
 } finally {
   child.kill();
   await cleanUp(work);

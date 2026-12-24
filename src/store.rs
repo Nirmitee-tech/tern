@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::splits::{self, Node};
+use crate::splits::{self, Split};
 
 /// Colours a terminal or group can be marked with (see theme::tab_color).
 pub const TAB_COLORS: [&str; 9] = ["red", "orange", "yellow", "green", "cyan", "blue", "violet", "pink", "gray"];
@@ -302,10 +302,9 @@ pub struct Workspace {
     /// Each project's open files and side panel, by `project_key`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub projects: BTreeMap<String, ProjectView>,
-    /// Its terminals split into panes, by terminal id: each split shows when one of its terminals is picked, and a
-    /// terminal in none shows alone.
+    /// The tabs that hold several terminals, by terminal id. A terminal in none has a tab of its own.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub splits: Vec<Node>,
+    pub splits: Vec<Split>,
     #[serde(default, skip_serializing_if = "Focus::is_default")]
     pub focus: Focus,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -77,7 +77,7 @@ checksums, and `--universal` to build one app for Apple silicon and Intel Macs, 
 | `src/bindings.rs`, `src/bindings_page.rs` | Every command with its keys and mouse buttons, and the part of the Settings page that changes them |
 | `src/workspace.rs` | A window: the projects (a list on the left or a bar on top) and their tabs, sections, dragging, panels, editor area, saving |
 | `src/workspace/focus.rs` | Focus Mode: tasks in place of the projects, the card that adds one, switching between them |
-| `src/splits.rs`, `src/workspace/panes.rs` | Terminals split into panes: the tree of splits, and which of them show, moving between them and drawing them |
+| `src/splits.rs`, `src/workspace/panes.rs` | Tabs that hold several terminals: which ones, their sizes and names, moving between them, and drawing them with the list on the right |
 | `src/arrange.rs` | The order of terminals: keeping sections and projects together, moving dragged ones |
 | `src/terminal/mod.rs` | Starting a shell in a pseudo-terminal (alacritty_terminal) |
 | `src/terminal/view.rs` | Drawing a terminal, selection, scrolling, ⌘-click, dropped files |
@@ -137,8 +137,8 @@ node tests/projects.mjs                      # the tabs layout: projects, tabs, 
 node tests/drag.mjs                          # dragging projects, sections and tabs, and terminals into groups, with real drags
 node tests/empty-project.mjs                 # a project with no terminal: it stays in the list, its screen, ⌘T, Close project, a restart
 node tests/focus.mjs                         # Focus Mode: adding tasks, only their terminals as tabs, switching, editing, a closed terminal, a restart, leaving
-node tests/splits.mjs                        # split panes: right, down, nested, a divider, maximize, a tab with no pane, a second split, a restart
-node tests/splits-tabs.mjs                   # split panes in Focus Mode, groups and workspaces; real keys, a dropped file and links in a pane
+node tests/splits.mjs                        # several terminals in one tab: the list, dragging in and out, a divider, side by side or stacked, naming, a restart
+node tests/splits-tabs.mjs                   # those tabs in Focus Mode, groups and workspaces; moved and closed whole; a dropped file and links in a pane
 node tests/editor-position.mjs               # the editor beside, above and below the terminal: its divider, a low window, the setting
 node tests/panes.mjs                         # each project's own files and panels over a restart, from an older state.json, and as groups change
 node tests/update.mjs                        # the updater against a release made on disk: when it checks, offer, checksum, install, restart

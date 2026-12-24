@@ -74,9 +74,7 @@ gpui_kit::assets::icon_assets!(
         Bug,
         Info,
         Columns2,
-        Rows2,
-        Maximize2,
-        Minimize2
+        Rows2
     ]
 );
 

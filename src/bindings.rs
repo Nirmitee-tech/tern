@@ -337,9 +337,10 @@ pub fn commands() -> Vec<Command> {
         let icon = if at == "beside" { "icons/columns-2.svg" } else { "icons/rows-2.svg" };
         cmd(id, label, Editor, &[], Box::new(SetEditorPosition { at: at.into() })).listed(icon, &["layout", "position", "top", "bottom", "right"])
     };
-    let pane = |id: &str, label: &str, dir: &str| {
-        let key = format!("alt-cmd-{dir} in terminal");
-        cmd(id, label, Terminal, &[key.as_str()], Box::new(FocusPane { dir: dir.into() })).listed("icons/terminal.svg", &["pane", "split", "move"])
+    let split_as = |id: &str, label: &str, to: &str| {
+        let icon = if to == "beside" { "icons/columns-2.svg" } else { "icons/rows-2.svg" };
+        cmd(id, label, Terminal, &[], Box::new(SetTerminalSplit { to: to.into() }))
+            .listed(icon, &["layout", "pane", "vertical", "horizontal", "rows", "columns"])
     };
     let detail = |id: &str, label: &str, detail: &str| cmd(id, label, Projects, &[], Box::new(ToggleListDetail { detail: detail.into() }));
     let mut list = vec![
@@ -365,18 +366,18 @@ pub fn commands() -> Vec<Command> {
             .listed("icons/screen-share.svg", &["phone", "tether", "share", "link", "qr"]),
         cmd("focusTerminal", "Focus terminal", Terminal, &["cmd-j"], Box::new(FocusTerminal)).listed("icons/terminal.svg", &[]),
         cmd("clearTerminal", "Clear terminal", Terminal, &["cmd-k in terminal"], Box::new(ClearTerminal)).listed("icons/terminal.svg", &["reset"]),
-        cmd("nextTerminal", "Next terminal", Terminal, &["shift-cmd-]"], Box::new(NextTerminal)).listed("icons/terminal.svg", &["tab", "switch"]),
-        cmd("previousTerminal", "Previous terminal", Terminal, &["shift-cmd-["], Box::new(PrevTerminal)).listed("icons/terminal.svg", &["tab", "switch"]),
-        cmd("splitRight", "Split right", Terminal, &["cmd-d in terminal"], Box::new(SplitRight))
-            .listed("icons/columns-2.svg", &["pane", "side by side", "vertical"]),
-        cmd("splitDown", "Split down", Terminal, &["shift-cmd-d in terminal"], Box::new(SplitDown))
-            .listed("icons/rows-2.svg", &["pane", "stack", "horizontal"]),
-        cmd("maximizePane", "Maximize pane", Terminal, &["shift-cmd-enter in terminal"], Box::new(ToggleMaximizePane))
-            .listed("icons/maximize-2.svg", &["pane", "zoom", "restore", "split"]),
-        pane("focusPaneLeft", "Go to the pane on the left", "left"),
-        pane("focusPaneRight", "Go to the pane on the right", "right"),
-        pane("focusPaneUp", "Go to the pane above", "up"),
-        pane("focusPaneDown", "Go to the pane below", "down"),
+        cmd("nextTerminal", "Next tab", Terminal, &["shift-cmd-]"], Box::new(NextTerminal)).listed("icons/terminal.svg", &["terminal", "switch"]),
+        cmd("previousTerminal", "Previous tab", Terminal, &["shift-cmd-["], Box::new(PrevTerminal)).listed("icons/terminal.svg", &["terminal", "switch"]),
+        cmd("splitTerminal", "Split terminal", Terminal, &["cmd-d in terminal"], Box::new(SplitTerminal))
+            .listed("icons/columns-2.svg", &["pane", "side by side", "vertical", "horizontal", "subtab"]),
+        cmd("nextPane", "Next terminal in tab", Terminal, &["alt-cmd-right in terminal", "alt-cmd-down in terminal"], Box::new(NextPane))
+            .listed("icons/terminal.svg", &["pane", "split", "subtab", "switch"]),
+        cmd("previousPane", "Previous terminal in tab", Terminal, &["alt-cmd-left in terminal", "alt-cmd-up in terminal"], Box::new(PrevPane))
+            .listed("icons/terminal.svg", &["pane", "split", "subtab", "switch"]),
+        cmd("ownTab", "Move terminal to its own tab", Terminal, &["shift-cmd-enter in terminal"], Box::new(OwnTab))
+            .listed("icons/terminal.svg", &["pane", "split", "subtab", "separate", "maximize", "alone"]),
+        split_as("splitsBeside", "Show split terminals side by side", "beside"),
+        split_as("splitsStacked", "Show split terminals stacked", "stacked"),
         cmd("nextProject", "Next project", Projects, &[], Box::new(NextProject)).listed("icons/folder.svg", &["switch"]),
         cmd("previousProject", "Previous project", Projects, &[], Box::new(PrevProject)).listed("icons/folder.svg", &["switch"]),
         cmd("focusMode", "Focus Mode", Projects, &["alt-cmd-f"], Box::new(ToggleFocusMode))
@@ -723,7 +724,7 @@ mod tests {
     fn every_default_is_valid_and_unique() {
         let commands = commands();
         // `commands` leaves out a default that doesn't parse, so the ones with a shortcut are counted.
-        assert_eq!(commands.iter().map(|c| c.defaults.len()).sum::<usize>(), 58);
+        assert_eq!(commands.iter().map(|c| c.defaults.len()).sum::<usize>(), 57);
         for (i, c) in commands.iter().enumerate() {
             assert!(commands[..i].iter().all(|o| o.id != c.id), "{} twice", c.id);
             for d in &c.defaults {

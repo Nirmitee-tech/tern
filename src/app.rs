@@ -8,7 +8,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::paths;
-use crate::settings::{self, EditorPosition, ProjectList, Settings, ThemeChoice};
+use crate::settings::{self, EditorPosition, ProjectList, Settings, TerminalSplit, ThemeChoice};
 use crate::store::{Put, Store, Workspace, now_ms};
 use crate::themes::ThemeId;
 use crate::welcome::WelcomeView;
@@ -310,6 +310,9 @@ pub fn set_menus(cx: &mut App) {
         editor_item("Above the terminal", EditorPosition::Above),
         editor_item("Below the terminal", EditorPosition::Below),
     ];
+    let split_item =
+        |name: &str, to: TerminalSplit| MenuItem::action(name.to_string(), SetTerminalSplit { to: to.key().into() }).checked(file.terminal_split == to);
+    let splits = vec![split_item("Side by side", TerminalSplit::Beside), split_item("Stacked", TerminalSplit::Stacked)];
     let view = vec![
         MenuItem::action("Command palette…", CommandPalette),
         MenuItem::action("Go to file or terminal…", QuickOpen),
@@ -321,11 +324,12 @@ pub fn set_menus(cx: &mut App) {
         MenuItem::separator(),
         MenuItem::action("Focus terminal", FocusTerminal),
         MenuItem::action("Clear terminal", ClearTerminal),
-        MenuItem::action("Next terminal", NextTerminal),
-        MenuItem::action("Previous terminal", PrevTerminal),
-        MenuItem::action("Split right", SplitRight),
-        MenuItem::action("Split down", SplitDown),
-        MenuItem::action("Maximize pane", ToggleMaximizePane),
+        MenuItem::action("Next tab", NextTerminal),
+        MenuItem::action("Previous tab", PrevTerminal),
+        MenuItem::action("Split terminal", SplitTerminal),
+        MenuItem::action("Next terminal in tab", NextPane),
+        MenuItem::action("Previous terminal in tab", PrevPane),
+        MenuItem::action("Move terminal to its own tab", OwnTab),
         MenuItem::action("Next project", NextProject),
         MenuItem::action("Previous project", PrevProject),
         MenuItem::separator(),
@@ -340,6 +344,7 @@ pub fn set_menus(cx: &mut App) {
         MenuItem::submenu(Menu::new("Theme").items(themes)),
         MenuItem::submenu(Menu::new("Show projects").items(places)),
         MenuItem::submenu(Menu::new("Show the editor").items(editor_places)),
+        MenuItem::submenu(Menu::new("Show split terminals").items(splits)),
         MenuItem::submenu(Menu::new("Each project shows").items(details)),
     ];
     cx.set_menus([
@@ -404,6 +409,7 @@ pub fn register_global_actions(cx: &mut App) {
     cx.on_action(|a: &ToggleListDetail, cx| toggle_list_detail(&a.detail, cx));
     cx.on_action(|a: &SetProjectList, cx| set_project_list(&a.at, cx));
     cx.on_action(|a: &SetEditorPosition, cx| set_editor_position(&a.at, cx));
+    cx.on_action(|a: &SetTerminalSplit, cx| set_terminal_split(&a.to, cx));
 }
 
 /// Check for a new version now, and show the Settings page's Updates section, which says how it went.
@@ -475,6 +481,13 @@ pub fn set_project_list(at: &str, cx: &mut App) {
 pub fn set_editor_position(at: &str, cx: &mut App) {
     if let Some(at) = EditorPosition::from_key(at) {
         settings::update(cx, |f| f.editor.position = at);
+    }
+}
+
+/// How the terminals in one tab are laid out. An unknown way changes nothing.
+pub fn set_terminal_split(to: &str, cx: &mut App) {
+    if let Some(to) = TerminalSplit::from_key(to) {
+        settings::update(cx, |f| f.terminal_split = to);
     }
 }
 
