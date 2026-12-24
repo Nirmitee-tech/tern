@@ -16,7 +16,7 @@ use crate::actions::CloseSettings;
 use crate::bindings;
 use crate::bindings_page::BindingsPage;
 use crate::paths;
-use crate::settings::{self, DEFAULT_FONT_SIZE, LinkBrowser, NewTerminalIn, ProjectList, Settings, ThemeChoice};
+use crate::settings::{self, DEFAULT_FONT_SIZE, EditorPosition, LinkBrowser, NewTerminalIn, ProjectList, Settings, ThemeChoice};
 use crate::theme::{self, c, ca};
 use crate::themes::ThemeId;
 use crate::ui;
@@ -77,7 +77,7 @@ impl Section {
         match self {
             Section::Appearance => "How Tern looks.",
             Section::Terminal => "The text in your terminals, and the links in it.",
-            Section::Editor => "How the files you open are shown.",
+            Section::Editor => "Where the files you open go, and how they are shown.",
             Section::Projects => "Where your projects go, and what each one shows.",
             Section::Bindings => "The keys and mouse buttons for everything Tern does. Select one to change it.",
             Section::File => "Every setting lives in one JSON file. This page writes to it as you change things.",
@@ -357,15 +357,31 @@ impl SettingsPage {
     }
 
     fn editor(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let minimap = cx.global::<Settings>().file.editor.minimap;
-        vec![group(
+        let (minimap, at) = (cx.global::<Settings>().file.editor.minimap, cx.global::<Settings>().file.editor.position);
+        let place = |id: &'static str, label: &'static str, p: EditorPosition| {
+            (id, label, at == p, Box::new(move |cx: &mut App| crate::app::set_editor_position(p.key(), cx)) as Box<dyn Fn(&mut App)>)
+        };
+        let layout = group(
+            "Layout",
+            vec![row(
+                "Editor and terminal",
+                "Side by side, or one above the other across the window.",
+                segmented(vec![
+                    place("editor-beside", "Side by side", EditorPosition::Beside),
+                    place("editor-above", "Editor above", EditorPosition::Above),
+                    place("editor-below", "Editor below", EditorPosition::Below),
+                ]),
+            )],
+        );
+        let text = group(
             "Beside the text",
             vec![row(
                 "Minimap",
                 "An outline of the whole file, with marks where the highlighted word or Find's matches are. Click or drag in it to scroll.",
                 Switch::new("minimap").checked(minimap).on_click(|on, _, cx| crate::app::set_minimap(*on, cx)),
             )],
-        )]
+        );
+        vec![layout, text]
     }
 
     fn projects(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {

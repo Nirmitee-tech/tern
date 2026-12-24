@@ -23,6 +23,10 @@ actions!(
         ClearTerminal,
         NextTerminal,
         PrevTerminal,
+        SplitTerminal,
+        NextPane,
+        PrevPane,
+        OwnTab,
         NextProject,
         PrevProject,
         FontBigger,
@@ -90,6 +94,13 @@ pub struct SetTheme {
 #[action(namespace = tern)]
 pub struct ToggleListDetail {
     pub detail: String,
+}
+
+/// Where the editor goes: "beside" the terminal, "above" or "below" it.
+#[derive(Clone, PartialEq, Deserialize, schemars::JsonSchema, Action)]
+#[action(namespace = tern)]
+pub struct SetEditorPosition {
+    pub at: String,
 }
 
 /// Where the projects go: "left" (a list on the left) or "top" (a bar under the title bar).

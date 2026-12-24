@@ -4,6 +4,7 @@
 //! Git and every terminal as a tab.
 
 mod focus;
+mod panes;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -32,25 +33,63 @@ use crate::palette::{Mode as PaletteMode, Palette, PaletteEvent, TerminalEntry};
 use crate::paths;
 use crate::remote::{self, RemoteEvent, RemotePanel};
 use crate::repos::Repos;
-use crate::settings::{self, NewTerminalIn, ProjectList, Settings};
+use crate::settings::{self, EditorPosition, NewTerminalIn, ProjectList, Settings};
 use crate::settings_page::{SettingsEvent, SettingsPage};
-use crate::store::{FocusTask, Group, Panel, ProjectView, Section, TAB_COLORS, TerminalState, WORKSPACE_KEY, Workspace, new_id, project_key, workspace_key};
+use crate::splits;
+use crate::store::{
+    FocusTask, Group, Panel, ProjectView, SUBTABS_WIDTH, Section, TAB_COLORS, TerminalState, WORKSPACE_KEY, Workspace, new_id, project_key, workspace_key,
+};
 use crate::terminal::status::Tally;
 use crate::terminal::view::{TerminalEvent, TerminalView};
 use crate::theme::{self, c};
 use crate::ui;
 use crate::watch::{self, RepoWatcher};
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Drag {
-    Rail { x0: f32, w0: f32 },
-    Panel { x0: f32, w0: f32 },
-    Editor { x0: f32, f0: f32, total: f32 },
+    Rail {
+        x0: f32,
+        w0: f32,
+    },
+    Panel {
+        x0: f32,
+        w0: f32,
+    },
+    Editor {
+        x0: f32,
+        f0: f32,
+        total: f32,
+    },
+    /// The divider between an editor above or below the terminal; `down` is +1 when dragging down
+    /// makes the editor taller (it is above), -1 when it is below.
+    EditorHeight {
+        y0: f32,
+        f0: f32,
+        total: f32,
+        down: f32,
+    },
+    /// The divider between the panes of the terminals `a` and `b`: where the pointer started, the share `a` had then,
+    /// and how much share each pixel is.
+    Pane {
+        a: String,
+        b: String,
+        x0: f32,
+        share: f32,
+        each: f32,
+    },
+    /// The left edge of the list of a tab's terminals; `most` is how wide it can get in this window.
+    Subtabs {
+        x0: f32,
+        w0: f32,
+        most: f32,
+    },
 }
 
 enum Rename {
     Workspace(Entity<InputState>),
     Terminal(String, Entity<InputState>),
+    /// A tab that holds several terminals, by one of theirs.
+    Split(String, Entity<InputState>),
     Group(String, Entity<InputState>),
     Section(String, Entity<InputState>),
     /// A task's title, by the task's id.
@@ -59,14 +98,26 @@ enum Rename {
     TaskNote(String, Entity<TextareaState>),
 }
 
-/// Something dragged in the project list or the tab bar.
+/// Something dragged in the project list, the tab bar or the list of a tab's terminals.
 #[derive(Clone, Debug, PartialEq)]
 enum Dragged {
     /// A project (by group id; None: the terminals in no group).
     Project(Option<String>),
     Section(String),
-    /// A tab (by terminal id).
+    /// A tab, with all its terminals (by the id of one).
     Term(String),
+    /// One terminal of a tab that holds several.
+    Pane(String),
+}
+
+/// What an item is dragged over, each with its rows.
+#[derive(Clone, Copy, PartialEq)]
+enum Bar {
+    /// The project list, or the projects along the top.
+    Projects,
+    Tabs,
+    /// The list of the shown tab's terminals.
+    Panes,
 }
 
 /// What a dragged item is over: a project or section in the project list, a tab, or the space
@@ -75,7 +126,10 @@ enum Dragged {
 enum Target {
     Project(Option<String>),
     Section(String),
+    /// A tab, by the first of its terminals on screen.
     Term(String),
+    /// A terminal in the list of a tab's.
+    Pane(String),
     Task(String),
     End,
 }
@@ -206,8 +260,14 @@ pub struct WorkspaceView {
     tab_rows: Vec<Target>,
     tab_scroll: ScrollHandle,
     tab_drop: DropAt,
+    /// And for the list of the shown tab's terminals (src/workspace/panes.rs).
+    pane_rows: Vec<Target>,
+    pane_scroll: ScrollHandle,
+    pane_drop: DropAt,
     started: bool,
     window_active: bool,
+    /// Where the panes were last drawn, to turn a divider's drag into shares.
+    split_bounds: Rc<std::cell::Cell<Bounds<Pixels>>>,
     handle: AnyWindowHandle,
     /// The Settings page, made when first opened; shown in place of the terminals while open.
     settings_page: Option<Entity<SettingsPage>>,
@@ -368,8 +428,12 @@ impl WorkspaceView {
             tab_rows: vec![],
             tab_scroll: ScrollHandle::new(),
             tab_drop: None,
+            pane_rows: vec![],
+            pane_scroll: ScrollHandle::new(),
+            pane_drop: None,
             started: false,
             window_active: true,
+            split_bounds: Rc::default(),
             handle: window.window_handle(),
             settings_page: None,
             settings_open: false,
@@ -440,11 +504,15 @@ impl WorkspaceView {
                 cx.notify();
             }
             TerminalEvent::CommandDone => {
-                if is_active {
+                if self.on_screen(cx).contains(&term.read(cx).state.id) {
                     self.refresh_panels(cx);
                 }
             }
             TerminalEvent::Status => cx.notify(),
+            TerminalEvent::TookKeyboard => {
+                let id = term.read(cx).state.id.clone();
+                self.later(cx, move |this, window, cx| this.enter_pane(&id, window, cx));
+            }
             TerminalEvent::Exited => {
                 if let Some(ix) = self.terminals.iter().position(|t| *t == term) {
                     self.remove_terminal(ix, cx);
@@ -472,10 +540,12 @@ impl WorkspaceView {
         }
     }
 
-    /// ⌘ was pressed or let go: the shown terminal marks the link under the pointer, or stops.
+    /// ⌘ was pressed or let go: the terminal under the pointer marks the link there, or stops.
     fn hover_links(&mut self, command: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(t) = self.active.and_then(|i| self.terminals.get(i)) {
-            t.update(cx, |t, cx| t.hover_links(command, window, cx));
+        for id in self.on_screen(cx) {
+            if let Some(ix) = self.term_ix(&id, cx) {
+                self.terminals[ix].update(cx, |t, cx| t.hover_links(command, window, cx));
+            }
         }
     }
 
@@ -721,6 +791,7 @@ impl WorkspaceView {
             self.match_panes(window, cx);
             self.show_pane(window, cx);
         }
+        self.sync_visible(cx);
         self.sync_panels(window, cx);
     }
 
@@ -802,6 +873,8 @@ impl WorkspaceView {
             }
         }
         self.last_owner = self.owners(cx).map(|(id, owner)| (id.clone(), owner)).collect();
+        // A tab holds terminals of one project or workspace: one moved to another leaves it.
+        splits::part(&mut self.ws.splits, |id| self.last_owner.get(id));
     }
 
     // ---------- terminals ----------
@@ -814,9 +887,6 @@ impl WorkspaceView {
             self.offer_task(ix, window, cx);
             return;
         }
-        if let Some(prev) = self.active.and_then(|i| self.terminals.get(i)).filter(|_| self.active != Some(ix)) {
-            prev.update(cx, |t, cx| t.set_visible(false, cx));
-        }
         self.active = Some(ix);
         let term = self.terminals[ix].clone();
         let (group, id) = {
@@ -826,8 +896,10 @@ impl WorkspaceView {
         if let Owner::Workspace(sid) = self.owner_of(&group) {
             self.recent_ws.insert(sid, id.clone());
         }
+        if let Some(split) = self.ws.splits.iter_mut().find(|s| s.contains(&id)) {
+            split.last = id.clone();
+        }
         self.recent_tab.insert(group, id);
-        term.update(cx, |t, cx| t.set_visible(true, cx));
         window.focus(&term.focus_handle(cx), cx);
         self.sync_shown(window, cx);
         self.sync_component_accent(cx);
@@ -848,9 +920,7 @@ impl WorkspaceView {
 
     /// Show a project (or workspace) that has no terminal.
     fn show_empty(&mut self, owner: Owner, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(prev) = self.active.take().and_then(|i| self.terminals.get(i)) {
-            prev.update(cx, |t, cx| t.set_visible(false, cx));
-        }
+        self.active = None;
         self.focus_active(window, cx);
         self.show_owner(owner, window, cx);
         self.sync_component_accent(cx);
@@ -1045,26 +1115,28 @@ impl WorkspaceView {
     /// Open a terminal in `dir`, on the folder the project on screen shows and optionally in a group,
     /// and show it. It goes after the group's last terminal, not after the active one, so the tabs
     /// people already have keep their order.
-    fn new_terminal_in(&mut self, dir: PathBuf, group: Option<String>, cx: &mut Context<Self>) {
+    fn new_terminal_in(&mut self, dir: PathBuf, group: Option<String>, cx: &mut Context<Self>) -> Entity<TerminalView> {
         let at = self.project_end(&group, cx);
         let project = match self.active {
             Some(_) => self.pane_roots(cx).map(|roots| roots.active),
             None => self.shown_project(cx).and_then(|p| self.group_folder(&p)),
         };
-        self.add_terminal(dir, project, group, at, cx);
+        self.add_terminal(dir, project, group, at, cx)
     }
 
     /// Open a terminal in `dir` at position `at` in the list and show it. Its project, which the
     /// file browser and Git panel show, is `project`, or `dir` when that is None.
-    fn add_terminal(&mut self, dir: PathBuf, project: Option<PathBuf>, group: Option<String>, at: usize, cx: &mut Context<Self>) {
+    fn add_terminal(&mut self, dir: PathBuf, project: Option<PathBuf>, group: Option<String>, at: usize, cx: &mut Context<Self>) -> Entity<TerminalView> {
         self.leave_settings(cx);
         let term = self.open_terminal(dir, project, group, at, cx);
         self.join_task(&term, cx);
+        let shown = term.clone();
         self.later(cx, move |this, window, cx| {
-            if let Some(ix) = this.terminals.iter().position(|t| *t == term) {
+            if let Some(ix) = this.terminals.iter().position(|t| *t == shown) {
                 this.activate(ix, window, cx);
             }
         });
+        term
     }
 
     /// The same without showing it.
@@ -1187,6 +1259,9 @@ impl WorkspaceView {
             group = self.keep_project(ix, cx);
         }
         let owner = self.owner_of(&group);
+        // A pane closes with its terminal, and you go to the next one in the tab.
+        let heir = self.shown_split(cx).and_then(|split| split.heir(&id).map(String::from));
+        splits::close(&mut self.ws.splits, &id);
         // Dropping the view ends its shell.
         self.terminals.remove(ix);
         for task in &mut self.ws.focus.tasks {
@@ -1204,10 +1279,10 @@ impl WorkspaceView {
         let was_active = self.active == Some(ix);
         self.active = match self.active {
             Some(a) if a > ix => Some(a - 1),
-            Some(a) if a == ix => match self.ws.focus.on {
+            Some(a) if a == ix => heir.and_then(|id| self.term_ix(&id, cx)).or_else(|| match self.ws.focus.on {
                 true => self.ws.focus.shown_task().and_then(|task| nearest(&|t| in_task(task, t))),
                 false => nearest(&|t| t.group == group).or_else(|| nearest(&|t| self.owner_of(&t.group) == owner)),
-            },
+            }),
             other => other,
         };
         // Both read what is active by then: closing a project's terminals runs this once for each.
@@ -1218,6 +1293,14 @@ impl WorkspaceView {
         }
         self.save(cx);
         cx.notify();
+    }
+
+    fn remove_terminals(&mut self, terminals: &[Entity<TerminalView>], cx: &mut Context<Self>) {
+        for t in terminals {
+            if let Some(ix) = self.terminals.iter().position(|x| x == t) {
+                self.remove_terminal(ix, cx);
+            }
+        }
     }
 
     /// Keep the project of a terminal that is closing, its last: it stays in the list where it is, on
@@ -1506,12 +1589,7 @@ impl WorkspaceView {
             return;
         }
         let name = self.project_name(&project, cx);
-        let running: Vec<String> = members.iter().filter_map(|t| t.read(cx).info.process.clone()).collect();
-        let detail = if running.is_empty() {
-            "Their shells will be ended.".to_string()
-        } else {
-            format!("{} still running and will be stopped.", running.join(", ") + if running.len() == 1 { " is" } else { " are" })
-        };
+        let detail = ended(&members, cx);
         let message = match (remove, members.len()) {
             (false, 1) => format!("Close the terminal in {name}?"),
             (false, n) => format!("Close the {n} terminals in {name}?"),
@@ -1524,11 +1602,7 @@ impl WorkspaceView {
                 let _ = this.update_in(cx, |this, window, cx| {
                     // The terminals in no group become one, which is what is removed.
                     let gid = if remove { project.or_else(|| this.keep_loose(cx)) } else { None };
-                    for t in members {
-                        if let Some(ix) = this.terminals.iter().position(|x| *x == t) {
-                            this.remove_terminal(ix, cx);
-                        }
-                    }
+                    this.remove_terminals(&members, cx);
                     if let Some(gid) = gid {
                         this.remove_project(&gid, window, cx);
                     }
@@ -1697,7 +1771,7 @@ impl WorkspaceView {
             Target::Project(project) => self.select_project(project.clone(), window, cx),
             Target::Section(sid) => self.select_workspace(sid, window, cx),
             Target::Task(id) => self.select_task(id, window, cx),
-            Target::Term(_) | Target::End => {}
+            Target::Term(_) | Target::Pane(_) | Target::End => {}
         }
     }
 
@@ -1716,8 +1790,8 @@ impl WorkspaceView {
         }
     }
 
-    /// The tabs on screen, which ⌥⌘1…⌥⌘9 and ⇧⌘[ / ⇧⌘] move through: the shown project's, or its
-    /// workspace's; in Focus Mode the shown task's.
+    /// The terminals on screen as tabs: the shown project's, or its workspace's; in Focus Mode the shown
+    /// task's. ⌥⌘1…⌥⌘9 and ⇧⌘[ / ⇧⌘] move through the tabs they make (`tabs`).
     fn shown_members(&self, cx: &App) -> Vec<usize> {
         if self.ws.focus.on {
             return self.ws.focus.shown_task().map(|t| self.task_members(t, cx)).unwrap_or_default();
@@ -1790,7 +1864,7 @@ impl WorkspaceView {
 
     fn select_nth(&mut self, n: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.leave_settings(cx);
-        if let Some(&ix) = self.shown_members(cx).get(n) {
+        if let Some(ix) = self.tabs(cx).get(n).and_then(|tab| self.tab_shows(tab, cx)) {
             self.activate(ix, window, cx);
         }
     }
@@ -2128,21 +2202,25 @@ impl WorkspaceView {
             // A section next to another, or next to a project in no section.
             (Dragged::Section(s), Target::Section(t)) => (s != t).then_some(half),
             (Dragged::Section(_), Target::Project(q)) => self.section_of(q).is_none().then_some(half),
-            // A tab next to another, or into another project.
+            // A tab next to another, into the shown tab, or into another project.
             (Dragged::Term(id), Target::Term(t)) => (id != t).then_some(half),
-            (Dragged::Term(id), Target::Project(q)) => (group_of(id) != *q).then_some(Side::Into),
+            (Dragged::Term(id), Target::Pane(t)) => (!self.tab_ids(id).contains(t)).then_some(half),
+            (Dragged::Term(id) | Dragged::Pane(id), Target::Project(q)) => (group_of(id) != *q).then_some(Side::Into),
+            // One of a tab's terminals out of it, also next to the tab itself, or to another place in it.
+            (Dragged::Pane(_), Target::Term(_)) => Some(half),
+            (Dragged::Pane(id), Target::Pane(t)) => (id != t).then_some(half),
             _ => None,
         }
     }
 
-    /// Where the dragged item would go in the project list (`rail`) or among the tabs, with the
-    /// pointer where `e` says. Past the list's last row is `Target::End`; on the gap between two
-    /// rows the last answer stays.
-    fn drop_at(&self, rail: bool, e: &DragMoveEvent<Dragged>, cx: &App) -> DropAt {
-        let (rows, scroll, kept, across) = if rail {
-            (&self.rail_rows, &self.rail_scroll, &self.rail_drop, self.projects_on_top(cx))
-        } else {
-            (&self.tab_rows, &self.tab_scroll, &self.tab_drop, true)
+    /// Where the dragged item would go among the rows of `bar`, with the pointer where `e` says. Past
+    /// the last project is `Target::End`, and past the last tab is after it; on the gap between two rows
+    /// the last answer stays.
+    fn drop_at(&self, bar: Bar, e: &DragMoveEvent<Dragged>, cx: &App) -> DropAt {
+        let (rows, scroll, kept, across) = match bar {
+            Bar::Projects => (&self.rail_rows, &self.rail_scroll, &self.rail_drop, self.projects_on_top(cx)),
+            Bar::Tabs => (&self.tab_rows, &self.tab_scroll, &self.tab_drop, true),
+            Bar::Panes => (&self.pane_rows, &self.pane_scroll, &self.pane_drop, false),
         };
         let (dragged, pos) = (e.drag(cx), e.event.position);
         if !e.bounds.contains(&pos) {
@@ -2160,16 +2238,21 @@ impl WorkspaceView {
             }
             last_end = last_end.max(start + size);
         }
-        if rail && along(pos) >= last_end {
-            return self.drop_side(dragged, &Target::End, 1., cx).map(|side| (Target::End, side));
+        if along(pos) >= last_end {
+            let last = if bar == Bar::Projects { Some(&Target::End) } else { rows.last() };
+            return last.and_then(|target| self.drop_side(dragged, target, 1., cx).map(|side| (target.clone(), side)));
         }
         kept.clone()
     }
 
-    /// The pointer moved while dragging: update the mark in the project list or the tab bar.
-    fn drag_over(&mut self, rail: bool, e: &DragMoveEvent<Dragged>, cx: &mut Context<Self>) {
-        let at = self.drop_at(rail, e, cx);
-        let shown = if rail { &mut self.rail_drop } else { &mut self.tab_drop };
+    /// The pointer moved while dragging: update the mark in `bar`.
+    fn drag_over(&mut self, bar: Bar, e: &DragMoveEvent<Dragged>, cx: &mut Context<Self>) {
+        let at = self.drop_at(bar, e, cx);
+        let shown = match bar {
+            Bar::Projects => &mut self.rail_drop,
+            Bar::Tabs => &mut self.tab_drop,
+            Bar::Panes => &mut self.pane_drop,
+        };
         if at != *shown {
             *shown = at;
             cx.notify();
@@ -2186,7 +2269,7 @@ impl WorkspaceView {
                 let sid = match &target {
                     Target::Project(q) => self.section_of(q),
                     Target::Section(s) => Some(s.clone()),
-                    Target::Term(_) | Target::Task(_) | Target::End => None,
+                    Target::Term(_) | Target::Pane(_) | Target::Task(_) | Target::End => None,
                 };
                 let p = if self.section_of(&p) == sid { p } else { self.file_project(p, sid, cx) };
                 self.move_projects(&[p], &target, side, cx);
@@ -2195,7 +2278,23 @@ impl WorkspaceView {
                 let moving: Vec<Option<String>> = self.projects(cx).into_iter().filter(|p| self.section_of(p).as_ref() == Some(&sid)).collect();
                 self.move_projects(&moving, &target, side, cx);
             }
-            Dragged::Term(id) => self.drop_tab(id, &target, side, cx),
+            Dragged::Term(id) => self.drop_tab(self.tab_ids(&id), &target, side, cx),
+            Dragged::Pane(id) => {
+                let rest = self.tab_ids(&id).into_iter().find(|other| *other != id);
+                match (&target, rest) {
+                    // Next to the tab it was in, it stays in its project.
+                    (Target::Term(t), Some(rest)) if self.tab_ids(&id).contains(t) => self.leave_tab(&id, &rest, side, cx),
+                    // To another place in its tab.
+                    (Target::Pane(_), _) => self.drop_tab(vec![id], &target, side, cx),
+                    _ => {
+                        splits::close(&mut self.ws.splits, &id);
+                        self.drop_tab(vec![id.clone()], &target, side, cx);
+                        if matches!(target, Target::Term(_)) {
+                            self.show_later(id, cx);
+                        }
+                    }
+                }
+            }
         }
         self.after_group_change(cx);
     }
@@ -2211,7 +2310,7 @@ impl WorkspaceView {
                 && match target {
                     Target::Project(q) => p == q,
                     Target::Section(s) => self.section_of(p).as_ref() == Some(s),
-                    Target::Term(_) | Target::Task(_) | Target::End => false,
+                    Target::Term(_) | Target::Pane(_) | Target::Task(_) | Target::End => false,
                 }
         });
         let to = match side {
@@ -2224,21 +2323,23 @@ impl WorkspaceView {
         }
     }
 
-    /// Drop a terminal's tab beside another tab, on a project, or past the end of the project list,
-    /// where it becomes a project of its own.
-    fn drop_tab(&mut self, id: String, target: &Target, side: Side, cx: &mut Context<Self>) {
-        let Some(ix) = self.term_ix(&id, cx) else { return };
-        let current = self.terminals[ix].read(cx).state.group.clone();
+    /// Drop a tab, with its terminals `ids`, beside another tab, into the shown one, on a project, or past
+    /// the end of the project list, where it becomes a project of its own.
+    fn drop_tab(&mut self, ids: Vec<String>, target: &Target, side: Side, cx: &mut Context<Self>) {
+        let moving: Vec<usize> = ids.iter().filter_map(|id| self.term_ix(id, cx)).collect();
+        let Some(&first) = moving.first() else { return };
+        let current = self.terminals[first].read(cx).state.group.clone();
         let group = match target {
             Target::Term(t) => self.term_ix(t, cx).and_then(|i| self.terminals[i].read(cx).state.group.clone()),
             Target::Project(q) => q.clone(),
+            Target::Pane(at) => return self.join_tab(ids, at, side, cx),
             // Tabs aren't dropped on sections or tasks (see `drop_side`).
             Target::Section(_) | Target::Task(_) => return,
             Target::End => {
-                if current.is_some() && self.project_members(&current, cx).len() == 1 {
+                if current.is_some() && self.project_members(&current, cx).iter().all(|i| moving.contains(i)) {
                     self.file_project(current.clone(), None, cx)
                 } else {
-                    let root = self.terminals[ix].read(cx).root();
+                    let root = self.terminals[first].read(cx).root();
                     Some(self.create_group(paths::file_name(&root), root))
                 }
             }
@@ -2246,18 +2347,20 @@ impl WorkspaceView {
         // Where it goes among the terminals, read before it changes project: a project with none keeps
         // its place in the list.
         let to = match (target, side) {
-            (Target::Term(t), Side::Before) => self.term_ix(t, cx).map(|i| (i, false)),
-            (Target::Term(t), _) => self.term_ix(t, cx).map(|i| (i, true)),
+            (Target::Term(t), _) => self.tab_start(t, cx).map(|i| (i, side != Side::Before)),
             (Target::Project(q), _) => self.joins_at(q, cx),
-            (Target::Section(_) | Target::Task(_) | Target::End, _) => None,
+            _ => None,
         };
-        if group != current {
-            self.terminals[ix].update(cx, |t, _| t.state.group = group.clone());
-            if self.active == Some(ix) {
-                self.recent_tab.insert(group.clone(), id);
+        for &ix in &moving {
+            let left = self.terminals[ix].read(cx).state.group.clone();
+            if left != group {
+                self.terminals[ix].update(cx, |t, _| t.state.group = group.clone());
+                if self.active == Some(ix) {
+                    self.recent_tab.insert(group.clone(), self.terminals[ix].read(cx).state.id.clone());
+                }
             }
         }
-        self.apply_order(arrange::move_to(self.terminals.len(), &[ix], to));
+        self.apply_order(arrange::move_to(self.terminals.len(), &moving, to));
         if *target == Target::End {
             self.move_projects(&[group], target, side, cx);
         }
@@ -2471,12 +2574,13 @@ impl WorkspaceView {
             "rail": self.test_rects(&self.rail_rows, &self.rail_scroll, cx),
             "tabRects": self.test_rects(&self.tab_rows, &self.tab_scroll, cx),
             "projectsOnTop": self.projects_on_top(cx),
-            "tabBar": self.shown_members(cx).iter().map(|&i| self.terminals[i].read(cx).tab_name()).collect::<Vec<_>>(),
+            "tabBar": self.tabs(cx).iter().map(|tab| self.tab_label(tab, cx)).collect::<Vec<_>>(),
             "workspaces": self.workspaces,
             "workspace": self.shown_workspace(cx).and_then(|sid| self.section_name(&sid)),
             "repos": self.pane.git.read(cx).test_state(cx),
             "renaming": match &self.rename {
                 Some(Rename::Terminal(..)) => "terminal",
+                Some(Rename::Split(..)) => "split",
                 Some(Rename::Group(..)) => "group",
                 Some(Rename::Section(..)) => "section",
                 Some(Rename::Workspace(..)) => "workspace",
@@ -2507,6 +2611,7 @@ impl WorkspaceView {
         let (marks, minimap) = ed.test_marks(cx);
         state["marks"] = marks.unwrap_or_default();
         state["minimap"] = minimap.unwrap_or_default();
+        state["splits"] = self.test_splits(cx);
         state
     }
 
@@ -2522,11 +2627,20 @@ impl WorkspaceView {
                     Target::Project(p) => ("project", self.project_name(p, cx)),
                     Target::Section(s) => ("section", self.ws.sections.iter().find(|x| &x.id == s).map(|x| x.name.clone()).unwrap_or_default()),
                     Target::Task(id) => ("task", self.ws.focus.task(id).map(|t| t.title.clone()).unwrap_or_default()),
-                    Target::Term(id) => ("term", self.term_ix(id, cx).map(|i| self.terminals[i].read(cx).tab_name()).unwrap_or_default()),
+                    Target::Term(id) => {
+                        let tabs = self.tabs(cx);
+                        let tab = self.term_ix(id, cx).and_then(|ix| tabs.iter().find(|tab| tab.contains(&ix)));
+                        ("term", tab.map(|tab| self.tab_label(tab, cx)).unwrap_or_default())
+                    }
+                    Target::Pane(id) => ("pane", self.term_ix(id, cx).map(|i| self.terminals[i].read(cx).tab_name()).unwrap_or_default()),
                     Target::End => ("end", String::new()),
                 };
                 let o = b.origin + off;
-                Some(serde_json::json!({"kind": kind, "name": name, "x": f32::from(o.x), "y": f32::from(o.y), "w": f32::from(b.size.width), "h": f32::from(b.size.height)}))
+                let id = match t {
+                    Target::Term(id) | Target::Pane(id) => id.as_str(),
+                    _ => "",
+                };
+                Some(serde_json::json!({"kind": kind, "name": name, "id": id, "x": f32::from(o.x), "y": f32::from(o.y), "w": f32::from(b.size.width), "h": f32::from(b.size.height)}))
             })
             .collect();
         serde_json::Value::Array(rects)
@@ -2555,6 +2669,13 @@ impl WorkspaceView {
                     "color" => self.set_tab_color(&id, value, cx),
                     "copy_path" => self.copy_path(&id, cx),
                     "rename" => self.rename_terminal_by_id(&id, cx),
+                    // What is typed in the name being edited: keys sent here don't reach text fields.
+                    "name" => match &self.rename {
+                        Some(Rename::Terminal(_, input) | Rename::Split(_, input)) => {
+                            input.clone().update(cx, |s, cx| s.set_value(value.unwrap_or_default(), window, cx));
+                        }
+                        _ => return serde_json::json!({"error": "no tab is being named"}),
+                    },
                     "group_project" => self.group_project(&id, cx),
                     "new_group" => self.move_to_new_group(&id, cx),
                     "move" => self.move_to_group(&id, value, cx),
@@ -2760,10 +2881,20 @@ impl WorkspaceView {
                         }
                     }
                     "focus_terminal" => self.focus_terminal(&FocusTerminal, window, cx),
+                    "split" => self.split(cx),
+                    "next_pane" => self.step_pane(1, window, cx),
+                    "prev_pane" => self.step_pane(-1, window, cx),
+                    "own_tab" => {
+                        if let Some(id) = self.active_id(cx) {
+                            self.own_tab(&id, cx);
+                        }
+                    }
                     "format_document" => self.format_document(window, cx),
                     "go_to_definition" => self.pane.editor.update(cx, |ed, cx| ed.go_to_definition(window, cx)),
                     "toggle_sidebar" => self.toggle_sidebar(window, cx),
                     "toggle_full_screen" => window.toggle_fullscreen(),
+                    // From a tab's menu: "join_tab:<terminal id>".
+                    _ if name.starts_with("join_tab:") => self.join_shown_tab(&name["join_tab:".len()..], cx),
                     _ => match (name.strip_prefix("select_terminal:"), name.strip_prefix("select_nth:")) {
                         (Some(n), _) if n.parse::<usize>().is_ok() => self.activate(n.parse().unwrap_or(0), window, cx),
                         (_, Some(n)) if n.parse::<usize>().is_ok() => self.select_nth(n.parse().unwrap_or(0), window, cx),
@@ -2843,13 +2974,15 @@ impl WorkspaceView {
 
     fn cycle(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
         self.leave_settings(cx);
-        let list = self.shown_members(cx);
-        if list.len() < 2 {
+        let tabs = self.tabs(cx);
+        if tabs.len() < 2 {
             return;
         }
-        let pos = self.active.and_then(|a| list.iter().position(|&i| i == a)).unwrap_or(0);
-        let ix = list[(pos as isize + step).rem_euclid(list.len() as isize) as usize];
-        self.activate(ix, window, cx);
+        let pos = self.active.and_then(|a| tabs.iter().position(|tab| tab.contains(&a))).unwrap_or(0);
+        let tab = &tabs[(pos as isize + step).rem_euclid(tabs.len() as isize) as usize];
+        if let Some(ix) = self.tab_shows(tab, cx) {
+            self.activate(ix, window, cx);
+        }
     }
 
     fn set_font_size(&mut self, size: f32, cx: &mut Context<Self>) {
@@ -2923,6 +3056,10 @@ impl WorkspaceView {
                 if let Some(task) = self.ws.focus.task_mut(&id) {
                     task.description = description;
                 }
+            }
+            Rename::Split(id, input) => {
+                let name = input.read(cx).value().trim().to_string();
+                self.name_split(&id, name, cx);
             }
             Rename::Terminal(id, input) => {
                 let name = input.read(cx).value().trim().to_string();
@@ -3307,7 +3444,7 @@ impl WorkspaceView {
                     .children(rows)
                     // Past the last row: a dragged project or section goes to the end of the list.
                     .when(end_mark, |d| d.child(div().h(px(2.)).mx(px(4.)).mt(px(2.)).rounded(px(1.)).bg(c(theme::AMBER))))
-                    .on_drag_move(cx.listener(|this, e: &DragMoveEvent<Dragged>, _, cx| this.drag_over(true, e, cx)))
+                    .on_drag_move(cx.listener(|this, e: &DragMoveEvent<Dragged>, _, cx| this.drag_over(Bar::Projects, e, cx)))
                     .on_drop(cx.listener(|this, dragged: &Dragged, _, cx| {
                         let at = this.rail_drop.take();
                         this.drop_dragged(dragged.clone(), at, cx);
@@ -3630,7 +3767,7 @@ impl WorkspaceView {
                     // Past the last project: a dragged project, section or tab goes to the end.
                     .when(end_mark, |d| d.child(div().flex_none().w(px(2.)).h(px(20.)).rounded(px(1.)).bg(c(theme::AMBER))))
                     .when(!focus, |d| {
-                        d.on_drag_move(cx.listener(|this, e: &DragMoveEvent<Dragged>, _, cx| this.drag_over(true, e, cx))).on_drop(cx.listener(
+                        d.on_drag_move(cx.listener(|this, e: &DragMoveEvent<Dragged>, _, cx| this.drag_over(Bar::Projects, e, cx))).on_drop(cx.listener(
                             |this, dragged: &Dragged, _, cx| {
                                 let at = this.rail_drop.take();
                                 this.drop_dragged(dragged.clone(), at, cx);
@@ -3791,10 +3928,9 @@ impl WorkspaceView {
             .into_any_element()
     }
 
-    /// The row above the terminal: the active project's (or workspace's) terminals as tabs, and a
-    /// button for another one.
+    /// The row above the terminal: the active project's (or workspace's) terminals as tabs, some of them
+    /// together in one, and a button for another tab.
     fn render_tab_bar(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let members = self.shown_members(cx);
         let workspace = self.shown_workspace(cx);
         // A task's new terminals are in its own project, so there is nothing to ask.
         let ask = workspace.is_some() && !self.ws.focus.on && cx.global::<Settings>().file.terminal_list.workspace_new_terminal == NewTerminalIn::Ask;
@@ -3829,8 +3965,9 @@ impl WorkspaceView {
                 .on_click(cx.listener(|this, _, window, cx| this.on_new_terminal(&NewTerminal, window, cx)))
                 .into_any_element()
         };
-        self.tab_rows = members.iter().map(|&ix| Target::Term(self.terminals[ix].read(cx).state.id.clone())).collect();
-        let tabs: Vec<AnyElement> = members.iter().enumerate().map(|(n, &ix)| self.tab_item(ix, n, cx)).collect();
+        let tabs = self.tabs(cx);
+        self.tab_rows = tabs.iter().filter_map(|tab| tab.first()).map(|&ix| Target::Term(self.terminals[ix].read(cx).state.id.clone())).collect();
+        let tabs: Vec<AnyElement> = tabs.iter().enumerate().filter_map(|(n, tab)| self.tab_item(tab, n, cx)).collect();
         div()
             .flex()
             .flex_none()
@@ -3843,6 +3980,12 @@ impl WorkspaceView {
             .border_color(c(theme::LINE))
             .relative()
             .on_drop(cx.listener(|this, p: &ExternalPaths, window, cx| this.open_dropped(p.paths(), window, cx)))
+            // The whole bar takes tabs, also where it is empty.
+            .on_drag_move(cx.listener(|this, e: &DragMoveEvent<Dragged>, _, cx| this.drag_over(Bar::Tabs, e, cx)))
+            .on_drop(cx.listener(|this, dragged: &Dragged, _, cx| {
+                let at = this.tab_drop.take();
+                this.drop_dragged(dragged.clone(), at, cx);
+            }))
             .child(
                 div()
                     .id("tab-strip")
@@ -3854,15 +3997,12 @@ impl WorkspaceView {
                     .px(px(3.))
                     .min_w_0()
                     .overflow_x_scroll()
-                    .children(tabs)
-                    .on_drag_move(cx.listener(|this, e: &DragMoveEvent<Dragged>, _, cx| this.drag_over(false, e, cx)))
-                    .on_drop(cx.listener(|this, dragged: &Dragged, _, cx| {
-                        let at = this.tab_drop.take();
-                        this.drop_dragged(dragged.clone(), at, cx);
-                    })),
+                    .children(tabs),
             )
             // With no task in Focus Mode there is nothing to add a tab to.
             .when(!self.ws.focus.on || self.ws.focus.shown.is_some(), |d| d.child(new_button))
+            .child(div().flex_1())
+            .children(self.split_button(cx))
             .children(ui::drop_light(cx))
             .child(bindings::layer(Scope::TerminalTabs, |_, _| {}))
             .into_any_element()
@@ -3907,64 +4047,52 @@ impl WorkspaceView {
             .into_any_element()
     }
 
-    /// One terminal's tab: `n` is its place in the project (⌘1…⌘9).
-    fn tab_item(&self, ix: usize, n: usize, cx: &mut Context<Self>) -> AnyElement {
-        let home = paths::home();
+    /// A tab in the tab bar, with its terminals; `n` is its place there (⌥⌘1…⌥⌘9).
+    fn tab_item(&self, tab: &[usize], n: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let &first = tab.first()?;
         let weak = cx.entity().downgrade();
+        let id = self.terminals[first].read(cx).state.id.clone();
+        let active = self.active.is_some_and(|a| tab.contains(&a));
+        let el = div().id(SharedString::from(format!("tab-{id}"))).h(px(28.)).min_w(px(96.)).max_w(px(220.)).pl(px(11.)).pr(px(5.));
+        let shared = tab.len() > 1;
+        let el = if shared { self.shared_tab(el, tab, active, n, cx) } else { self.terminal_tab(el, first, active, Some(n), cx) };
+        let label = self.tab_label(tab, cx);
+        let renaming = matches!(&self.rename, Some(Rename::Terminal(rid, _) | Rename::Split(rid, _)) if *rid == id);
+        let el = el
+            .when(active, |d| d.child(div().absolute().left(px(10.)).right(px(10.)).bottom_0().h(px(2.)).rounded(px(1.)).bg(c(theme::AMBER))))
+            .when(!renaming, |d| d.on_drag(Dragged::Term(id.clone()), move |_, at, _, cx| cx.new(|_| ui::DragLabel::new(label.clone(), at))));
+        let el = drop_mark(el, mark(&self.tab_drop, &Target::Term(id.clone())), true);
+        Some(
+            el.context_menu(
+                move |m, w, cx| if shared { panes::split_menu(weak.clone(), id.clone(), m, cx) } else { terminal_menu(weak.clone(), id.clone(), m, w, cx) },
+            )
+            .into_any_element(),
+        )
+    }
+
+    /// A terminal as a tab (`el`): its name, what its program does, and a button to close it. In the tab bar, or in the
+    /// list of a tab's terminals, with no place among the tabs (`n`).
+    fn terminal_tab(&self, el: Stateful<Div>, ix: usize, active: bool, n: Option<usize>, cx: &mut Context<Self>) -> Stateful<Div> {
         let list = cx.global::<Settings>().file.terminal_list.clone();
         let t = self.terminals[ix].read(cx);
         let id = t.state.id.clone();
-        let active = self.active == Some(ix);
-        let name: AnyElement = match &self.rename {
-            Some(Rename::Terminal(rid, input)) if *rid == t.state.id => div().w(px(140.)).child(Input::new(input).xsmall()).into_any_element(),
-            _ => div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(if active { c(theme::TEXT) } else { c(theme::MUTED) })
-                .child(t.tab_name())
-                .into_any_element(),
+        let name = match &self.rename {
+            Some(Rename::Terminal(rid, input)) if *rid == id => TabName::Input(input.clone()),
+            _ => TabName::Text(t.tab_name()),
         };
-        let process = t.info.process.clone().filter(|_| list.show_program);
+        // A narrow list of a tab's terminals keeps its room for their names.
+        let room = n.is_some() || self.ws.layout.subtabs_width >= 120.;
+        let process = t.info.process.clone().filter(|_| list.show_program && room);
         // In a workspace a tab carries its project's colour, and its tooltip the project's name.
-        let project = matches!(self.owner_of(&t.state.group), Owner::Workspace(_)).then(|| {
-            let group = t.state.group.as_ref().and_then(|g| self.ws.groups.iter().find(|x| &x.id == g));
-            (group.and_then(|g| g.color.clone()), group.map(|g| g.name.clone()).unwrap_or_default())
-        });
+        let project = self.tab_project(ix, cx);
         let tip = format!(
             "{}{}{}",
             project.as_ref().map(|(_, name)| format!("{name}: ")).unwrap_or_default(),
-            paths::tildify(&t.info.cwd, &home),
-            nth_key("tab", n, cx)
+            paths::tildify(&t.info.cwd, &paths::home()),
+            n.map(|n| nth_key("tab", n, cx)).unwrap_or_default()
         );
         let tip = t.status.label().map(|said| format!("{tip}  ·  {said}")).unwrap_or(tip);
-        // A coloured terminal's tab is tinted, as its row is in the list.
-        let tint = t.state.color.as_deref().and_then(theme::tab_color);
-        let k = list.color_strength;
-        let (bg_idle, bg_hover, bg_active) = match tint {
-            Some(tk) => (Some(theme::ca(tk, k)), theme::ca(tk, (k * 1.45).min(1.)), theme::ca(tk, (k * 2.).min(1.))),
-            None => (None, c(theme::HOVER), c(theme::RAISED)),
-        };
-        let menu_id = id.clone();
-        let renaming = matches!(&self.rename, Some(Rename::Terminal(rid, _)) if *rid == id);
-        let label = t.tab_name();
-        let tab = div()
-            .id(SharedString::from(format!("tab-{id}")))
-            .group("tab-item")
-            .relative()
-            .flex()
-            .items_center()
-            .gap(px(6.))
-            .h(px(28.))
-            .min_w(px(96.))
-            .max_w(px(220.))
-            .pl(px(11.))
-            .pr(px(5.))
-            .rounded(px(7.))
-            .when_some(bg_idle.filter(|_| !active), |d, bg| d.bg(bg))
-            .when(active, |d| d.bg(bg_active).child(div().absolute().left(px(10.)).right(px(10.)).bottom_0().h(px(2.)).rounded(px(1.)).bg(c(theme::AMBER))))
-            .when(!active, |d| d.hover(move |s| s.bg(bg_hover)))
+        tab_look(el, active, t.state.color.as_deref(), list.color_strength)
             .tooltip(ui::tooltip(tip))
             .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
                 if e.click_count() >= 2 {
@@ -3979,32 +4107,98 @@ impl WorkspaceView {
                     this.close_terminal(ix, window, cx);
                 }
             }))
-            .when(!renaming, |d| d.on_drag(Dragged::Term(id.clone()), move |_, at, _, cx| cx.new(|_| ui::DragLabel::new(label.clone(), at))))
             .children(project.map(|(color, _)| swatch(color.as_deref())))
-            .child(name)
+            .child(name.draw(active))
             .children(ui::status_dots(self.tally(&[ix], cx)))
-            .children(process.map(|p| div().flex_none().text_size(px(11.5)).text_color(c(theme::AMBER)).child(p)));
-        drop_mark(tab, mark(&self.tab_drop, &Target::Term(id.clone())), true)
-            .child(
-                div()
-                    .id(SharedString::from(format!("tab-close-{id}")))
-                    .size(px(18.))
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(5.))
-                    .when(!active, |d| d.invisible().group_hover("tab-item", |s| s.visible()))
-                    .hover(|s| s.bg(c(theme::LINE_STRONG)))
-                    .tooltip(ui::tooltip(bindings::tip("Close terminal", "closeTab", cx)))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.close_terminal(ix, window, cx);
-                    }))
-                    .child(ui::icon("icons/close.svg", 13.)),
-            )
-            .context_menu(move |m, w, cx| terminal_menu(weak.clone(), menu_id.clone(), m, w, cx))
-            .into_any_element()
+            .children(process.map(|p| div().flex_none().text_size(px(11.5)).text_color(c(theme::AMBER)).child(p)))
+            .child(tab_close(&id, active, bindings::tip("Close terminal", "closeTab", cx)).on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                this.close_terminal(ix, window, cx);
+            })))
+    }
+
+    /// A tab (`el`) that holds several terminals: its name, how many there are, and what their programs do.
+    fn shared_tab(&self, el: Stateful<Div>, tab: &[usize], active: bool, n: usize, cx: &mut Context<Self>) -> Stateful<Div> {
+        let strength = cx.global::<Settings>().file.terminal_list.color_strength;
+        let first = self.terminals[tab[0]].read(cx);
+        let id = first.state.id.clone();
+        let name = match &self.rename {
+            Some(Rename::Split(rid, input)) if *rid == id => TabName::Input(input.clone()),
+            _ => TabName::Text(self.tab_label(tab, cx)),
+        };
+        let names: Vec<String> = tab.iter().map(|&ix| self.terminals[ix].read(cx).tab_name()).collect();
+        let tip = format!("{}{}", names.join(", "), nth_key("tab", n, cx));
+        let shows = self.tab_shows(tab, cx);
+        let (rename, close, pressed) = (id.clone(), id.clone(), id.clone());
+        tab_look(el, active, first.state.color.as_deref(), strength)
+            .tooltip(ui::tooltip(tip))
+            .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
+                if e.click_count() >= 2 {
+                    this.start_rename_split(&rename, window, cx);
+                } else if let Some(ix) = shows {
+                    this.activate(ix, window, cx);
+                }
+            }))
+            .capture_any_mouse_down(cx.listener(move |this, e, window, cx| {
+                if bindings::closes_tab(e, Scope::TerminalTabs, cx) {
+                    cx.stop_propagation();
+                    this.close_tab_of(&pressed, window, cx);
+                }
+            }))
+            .children(self.tab_project(tab[0], cx).map(|(color, _)| swatch(color.as_deref())))
+            .child(name.draw(active))
+            .child(div().flex_none().text_size(px(11.5)).text_color(c(theme::FAINT)).child(tab.len().to_string()))
+            .children(ui::status_dots(self.tally(tab, cx)))
+            .child(tab_close(&id, active, format!("Close the tab and its {} terminals", tab.len())).on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                this.close_tab_of(&close, window, cx);
+            })))
+    }
+
+    /// In a workspace, whose tabs are of several projects: the colour and name of a terminal's.
+    fn tab_project(&self, ix: usize, cx: &App) -> Option<(Option<String>, String)> {
+        let group = &self.terminals[ix].read(cx).state.group;
+        matches!(self.owner_of(group), Owner::Workspace(_)).then(|| {
+            let group = group.as_ref().and_then(|g| self.ws.groups.iter().find(|x| &x.id == g));
+            (group.and_then(|g| g.color.clone()), group.map(|g| g.name.clone()).unwrap_or_default())
+        })
+    }
+
+    /// The terminal and, with files open, the editor: beside it on the right, or across the window
+    /// above or below it (the editor's `position` setting), with a divider to drag between them.
+    fn render_work_area(
+        &self,
+        terminal: AnyElement,
+        editor: Entity<EditorArea>,
+        has_editor: bool,
+        layout: &crate::store::Layout,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let at = cx.global::<Settings>().file.editor.position;
+        let stacked = at.stacked();
+        let terminal = div().flex_1().when(stacked, |d| d.min_h(px(120.)).w_full()).when(!stacked, |d| d.min_w(px(200.)).h_full()).child(terminal);
+        let area = div().flex().flex_1().min_w_0().min_h_0().h_full().when(stacked, |d| d.flex_col());
+        if !has_editor {
+            return area.child(terminal).into_any_element();
+        }
+        let editor = div()
+            .relative()
+            // In a low window it gives way to the terminal, whose last rows, with the prompt, would be cut off.
+            .when(stacked, |d| d.h(relative(layout.editor_height)).min_h(px(120.)).w_full())
+            .when(!stacked, |d| d.flex_none().w(relative(layout.editor_fraction)).min_w(px(240.)).h_full())
+            .on_drop(cx.listener(|this, p: &ExternalPaths, window, cx| this.open_dropped(p.paths(), window, cx)))
+            .child(editor)
+            .children(ui::drop_light(cx));
+        let divider = if stacked {
+            ui::splitter_h("split-editor").on_mouse_down(MouseButton::Left, cx.listener(|this, e, window, cx| this.start_drag("editor-height", e, window, cx)))
+        } else {
+            ui::splitter("split-editor").on_mouse_down(MouseButton::Left, cx.listener(|this, e, window, cx| this.start_drag("editor", e, window, cx)))
+        };
+        match at {
+            EditorPosition::Above => area.child(editor).child(divider).child(terminal),
+            EditorPosition::Beside | EditorPosition::Below => area.child(terminal).child(divider).child(editor),
+        }
+        .into_any_element()
     }
 
     fn start_drag(&mut self, kind: &'static str, e: &MouseDownEvent, window: &Window, cx: &App) {
@@ -4014,6 +4208,18 @@ impl WorkspaceView {
         self.drag = Some(match kind {
             "rail" => Drag::Rail { x0: x, w0: l.rail_width },
             "panel" => Drag::Panel { x0: x, w0: l.panel_width },
+            "subtabs" => {
+                // As wide as it is drawn: in a narrow window that is less than was saved.
+                let w0 = f32::from(self.pane_scroll.bounds().size.width);
+                let most = (w0 + f32::from(self.split_bounds.get().size.width)) * panes::LIST_MOST;
+                Drag::Subtabs { x0: x, w0, most: most.clamp(*SUBTABS_WIDTH.start(), *SUBTABS_WIDTH.end()) }
+            }
+            "editor-height" => {
+                let used = TITLE_BAR + if self.projects_on_top(cx) { 40. } else { 0. } + 5.;
+                let down = if cx.global::<Settings>().file.editor.position == EditorPosition::Above { 1. } else { -1. };
+                let total = (f32::from(window.viewport_size().height) - used).max(200.);
+                Drag::EditorHeight { y0: f32::from(e.position.y), f0: l.editor_height, total, down }
+            }
             _ => {
                 let used = rail + if l.panel.is_some() { l.panel_width + 5. } else { 0. } + 10.;
                 Drag::Editor { x0: x, f0: l.editor_fraction, total: (f32::from(window.viewport_size().width) - used).max(300.) }
@@ -4022,7 +4228,7 @@ impl WorkspaceView {
     }
 
     fn drag_move(&mut self, e: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(drag) = self.drag else { return };
+        let Some(drag) = self.drag.clone() else { return };
         if e.pressed_button != Some(MouseButton::Left) {
             self.drag = None;
             self.save(cx);
@@ -4034,6 +4240,9 @@ impl WorkspaceView {
             Drag::Rail { x0, w0 } => l.rail_width = (w0 + x - x0).clamp(150., 420.),
             Drag::Panel { x0, w0 } => l.panel_width = (w0 + x - x0).clamp(180., 640.),
             Drag::Editor { x0, f0, total } => l.editor_fraction = (f0 - (x - x0) / total).clamp(0.15, 0.85),
+            Drag::EditorHeight { y0, f0, total, down } => l.editor_height = (f0 + down * (f32::from(e.position.y) - y0) / total).clamp(0.15, 0.85),
+            Drag::Subtabs { x0, w0, most } => l.subtabs_width = (w0 + x0 - x).clamp(*SUBTABS_WIDTH.start(), most),
+            Drag::Pane { a, b, x0, share, each } => self.ws.splits.iter_mut().for_each(|split| split.set_share(&a, &b, share + (x - x0) * each)),
         }
         cx.notify();
     }
@@ -4044,15 +4253,17 @@ impl Render for WorkspaceView {
         // Before anything is drawn: this window's accent is its project's colour.
         theme::set_accent(self.accent(cx));
         if !cx.has_active_drag() {
-            // A drag let go outside the list or the tab bar leaves no mark behind.
+            // A drag let go outside the lists and the tab bar leaves no mark behind.
             self.rail_drop = None;
             self.tab_drop = None;
+            self.pane_drop = None;
         }
         let layout = self.ws.layout.clone();
         let panel = self.pane.panel;
-        let terminal: AnyElement = match self.active.and_then(|i| self.terminals.get(i)) {
-            Some(t) => t.clone().into_any_element(),
-            None => self.render_empty(cx),
+        let terminal: AnyElement = match (self.active.and_then(|i| self.terminals.get(i)), self.shown_split(cx)) {
+            (Some(_), Some(split)) => self.render_split(&split, cx),
+            (Some(t), None) => t.clone().into_any_element(),
+            (None, _) => self.render_empty(cx),
         };
         let terminal = div().size_full().flex().flex_col().child(self.render_tab_bar(cx)).child(div().flex_1().min_h_0().child(terminal)).into_any_element();
         let editor = self.pane.editor.clone();
@@ -4114,6 +4325,14 @@ impl Render for WorkspaceView {
             .on_action(cx.listener(|this, _: &ToggleGit, window, cx| this.toggle_panel(Panel::Git, window, cx)))
             .on_action(cx.listener(|this, _: &ToggleRemote, window, cx| this.toggle_remote(window, cx)))
             .on_action(cx.listener(|this, _: &NextTerminal, window, cx| this.cycle(1, window, cx)))
+            .on_action(cx.listener(|this, _: &SplitTerminal, _, cx| this.split(cx)))
+            .on_action(cx.listener(|this, _: &NextPane, window, cx| this.step_pane(1, window, cx)))
+            .on_action(cx.listener(|this, _: &PrevPane, window, cx| this.step_pane(-1, window, cx)))
+            .on_action(cx.listener(|this, _: &OwnTab, _, cx| {
+                if let Some(id) = this.active_id(cx) {
+                    this.own_tab(&id, cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &PrevTerminal, window, cx| this.cycle(-1, window, cx)))
             .on_action(cx.listener(|this, _: &NextProject, window, cx| this.cycle_project(1, window, cx)))
             .on_action(cx.listener(|this, _: &PrevProject, window, cx| this.cycle_project(-1, window, cx)))
@@ -4189,23 +4408,7 @@ impl Render for WorkspaceView {
                                     .on_mouse_down(MouseButton::Left, cx.listener(|this, e, window, cx| this.start_drag("panel", e, window, cx))),
                             )
                         })
-                        .child(div().flex().flex_1().min_w_0().h_full().child(div().flex_1().min_w(px(200.)).h_full().child(terminal)).when(has_editor, |d| {
-                            d.child(
-                                ui::splitter("split-editor")
-                                    .on_mouse_down(MouseButton::Left, cx.listener(|this, e, window, cx| this.start_drag("editor", e, window, cx))),
-                            )
-                            .child(
-                                div()
-                                    .w(relative(layout.editor_fraction))
-                                    .min_w(px(240.))
-                                    .h_full()
-                                    .flex_none()
-                                    .relative()
-                                    .on_drop(cx.listener(|this, p: &ExternalPaths, window, cx| this.open_dropped(p.paths(), window, cx)))
-                                    .child(editor)
-                                    .children(ui::drop_light(cx)),
-                            )
-                        })),
+                        .child(self.render_work_area(terminal, editor, has_editor, &layout, cx)),
                 )
             })
             .when(!choosing, |d| d.child(bindings::layer(Scope::Anywhere, |_, _| {})))
@@ -4221,6 +4424,16 @@ fn nth_key(kind: &str, n: usize, cx: &App) -> String {
     bindings::shortcut(&format!("{kind}{}", n + 1), cx).map(|keys| format!("  ({keys})")).unwrap_or_default()
 }
 
+/// What closing these terminals ends, for the question asked first.
+fn ended(terminals: &[Entity<TerminalView>], cx: &App) -> String {
+    let running: Vec<String> = terminals.iter().filter_map(|t| t.read(cx).info.process.clone()).collect();
+    match running.len() {
+        0 => "Their shells will be ended.".to_string(),
+        1 => format!("{} is still running and will be stopped.", running[0]),
+        _ => format!("{} are still running and will be stopped.", running.join(", ")),
+    }
+}
+
 // ---------- menus for terminals and groups ----------
 
 /// A menu click that runs `f` on the workspace.
@@ -4232,6 +4445,61 @@ fn on_ws(
     move |_, window, cx| {
         let _ = ws.update(cx, |v, cx| f(v, window, cx));
     }
+}
+
+/// A tab's name, or the field to change it.
+enum TabName {
+    Text(String),
+    Input(Entity<InputState>),
+}
+
+impl TabName {
+    fn draw(self, active: bool) -> Div {
+        match self {
+            TabName::Text(name) => div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(if active { c(theme::TEXT) } else { c(theme::MUTED) })
+                .child(name),
+            TabName::Input(input) => div().flex_1().min_w(px(100.)).child(Input::new(&input).xsmall()),
+        }
+    }
+}
+
+/// How a tab looks, with the terminal's colour, which tints it as it does a row in the list.
+fn tab_look(el: Stateful<Div>, active: bool, color: Option<&str>, k: f32) -> Stateful<Div> {
+    let (idle, hover, shown) = match color.and_then(theme::tab_color) {
+        Some(tk) => (Some(theme::ca(tk, k)), theme::ca(tk, (k * 1.45).min(1.)), theme::ca(tk, (k * 2.).min(1.))),
+        None => (None, c(theme::HOVER), c(theme::RAISED)),
+    };
+    el.group("tab-item")
+        .relative()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(6.))
+        .rounded(px(7.))
+        .when_some(idle.filter(|_| !active), |d, bg| d.bg(bg))
+        .when(active, |d| d.bg(shown))
+        .when(!active, |d| d.hover(move |s| s.bg(hover)))
+}
+
+/// The button that closes a tab, shown on the active one and on the one under the pointer.
+fn tab_close(id: &str, active: bool, tip: impl Into<SharedString>) -> Stateful<Div> {
+    div()
+        .id(SharedString::from(format!("tab-close-{id}")))
+        .size(px(18.))
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .rounded(px(5.))
+        .when(!active, |d| d.invisible().group_hover("tab-item", |s| s.visible()))
+        .hover(|s| s.bg(c(theme::LINE_STRONG)))
+        .tooltip(ui::tooltip(tip))
+        .child(ui::icon("icons/close.svg", 13.))
 }
 
 /// Where `at` puts a dragged item if `target` is what it is over.
@@ -4289,7 +4557,13 @@ fn color_items(mut menu: PopupMenu, current: Option<String>, pick: PickColor) ->
 /// A tab's menu: rename, copy its path, colour it, and move it to another project.
 fn terminal_menu(ws: WeakEntity<WorkspaceView>, id: String, menu: PopupMenu, window: &mut Window, cx: &mut Context<PopupMenu>) -> PopupMenu {
     let Some(view) = ws.upgrade() else { return menu };
-    let (color, group, groups, project_grouped) = {
+    /// The terminal's tab: one it shares, its own on screen, or its own behind another.
+    enum Place {
+        Shared,
+        Shown,
+        Other,
+    }
+    let (color, group, groups, project_grouped, place) = {
         let v = view.read(cx);
         let Some(ix) = v.term_ix(&id, cx) else { return menu };
         let t = v.terminals[ix].read(cx);
@@ -4297,7 +4571,15 @@ fn terminal_menu(ws: WeakEntity<WorkspaceView>, id: String, menu: PopupMenu, win
         let same: Vec<Option<String>> = v.terminals.iter().map(|x| x.read(cx)).filter(|x| x.root() == root).map(|x| x.state.group.clone()).collect();
         let grouped = same.iter().all(|g| g.is_some() && *g == same[0]);
         let groups: Vec<(String, String, Option<String>)> = v.ws.groups.iter().map(|g| (g.id.clone(), g.name.clone(), g.color.clone())).collect();
-        (t.state.color.clone(), t.state.group.clone(), groups, grouped)
+        let shares = v.split_of(&id).is_some();
+        let place = if shares {
+            Place::Shared
+        } else if v.active == Some(ix) {
+            Place::Shown
+        } else {
+            Place::Other
+        };
+        (t.state.color.clone(), t.state.group.clone(), groups, grouped, place)
     };
     let i = id.clone();
     let mut menu = menu.item(PopupMenuItem::new("Rename…").on_click(on_ws(&ws, move |v, _, cx| v.rename_terminal_by_id(&i, cx))));
@@ -4305,6 +4587,14 @@ fn terminal_menu(ws: WeakEntity<WorkspaceView>, id: String, menu: PopupMenu, win
     menu = menu.item(PopupMenuItem::new("Copy path").on_click(on_ws(&ws, move |v, _, cx| v.copy_path(&i, cx))));
     let i = id.clone();
     menu = menu.item(PopupMenuItem::new("Show in Finder").on_click(on_ws(&ws, move |v, _, cx| v.reveal_terminal(&i, cx)))).separator();
+    let i = id.clone();
+    menu = match place {
+        // One of the terminals in a tab.
+        Place::Shared => menu.item(PopupMenuItem::new("Move to its own tab").on_click(on_ws(&ws, move |v, _, cx| v.own_tab(&i, cx)))),
+        Place::Shown => menu.item(PopupMenuItem::new("Split terminal").on_click(on_ws(&ws, move |v, _, cx| v.split(cx)))),
+        Place::Other => menu.item(PopupMenuItem::new("Move into the shown tab").on_click(on_ws(&ws, move |v, _, cx| v.join_shown_tab(&i, cx)))),
+    }
+    .separator();
 
     let (w, i) = (ws.clone(), id.clone());
     let pick: PickColor = Rc::new(move |color, _, cx| {

@@ -397,6 +397,24 @@ Scope rule: few features. A new feature has to serve one of the four above.
     for failing. A file for another version isn't shown: the section then says there are no notes and links to the
     releases. Report an issue only opens GitHub's template chooser, in the default browser whatever `openLinksIn`
     says, since that is for links in terminals; the versions a report needs are there to copy, and nothing is sent.
+43. **Several terminals in one tab, and the editor above or below the terminal** (2026-12-24, issues #70 and #86, from
+    pull requests #85 and #87). Asked for: seeing two of a project's terminals at once, and the editor above or below the
+    terminal, where many people are used to it. The first design split panes right and down, nested to any mix, with every
+    pane a tab in the tab bar and a command to maximize one. Tried by hand, three panes and three tabs of the same names
+    didn't show what belonged together. Now a tab holds its terminals, listed on its right as VS Code does, and the tab bar
+    has one tab for them. They are always side by side, so there is one button and no nesting; only the editor and the
+    terminal can be one above the other, by a setting. There is no maximize: dragging a terminal to the tab bar gives it
+    a tab of its own.
+    A tab with several is a list of terminal ids with their shares (`src/splits.rs`). They are one list for the window
+    (`Workspace::splits`), not kept with each project's files, where they were lost whenever terminals changed hands: made
+    a group, or their section opened as a workspace. What shows is worked out from the terminals there are
+    (`src/workspace/panes.rs`), so a task in Focus Mode shows only its own, with the others back when it ends, and a
+    divider is known by the terminals beside it. All of a tab's terminals are visible, so they draw and their news counts
+    as seen. A pane's outline has its room in every pane, so moving between them resizes no terminal. Their keys work only
+    in a terminal, so the editor can have them for something else.
+    The editor's place is `editor.position`, one setting for every window: it is a habit, not a property of a project.
+    Its height is saved with the window's layout (`editorHeight`) apart from its width. Two editor panes are left out:
+    the editor holds one text state per open file, so one file in two panes needs a shared document first.
 
 ## Decisions and why
 

@@ -28,6 +28,7 @@ mod repos;
 mod search;
 mod settings;
 mod settings_page;
+mod splits;
 mod store;
 mod terminal;
 mod tether;
@@ -71,7 +72,9 @@ gpui_kit::assets::icon_assets!(
         CornerDownRight,
         Focus,
         Bug,
-        Info
+        Info,
+        Columns2,
+        Rows2
     ]
 );
 

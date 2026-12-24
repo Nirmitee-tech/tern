@@ -94,6 +94,36 @@ pub enum NewTerminalIn {
     Ask,
 }
 
+/// Where the editor goes when files are open: beside the terminal, or across the window above or
+/// below it, as many editors have it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EditorPosition {
+    #[default]
+    Beside,
+    Above,
+    Below,
+}
+
+impl EditorPosition {
+    pub fn key(self) -> &'static str {
+        match self {
+            EditorPosition::Beside => "beside",
+            EditorPosition::Above => "above",
+            EditorPosition::Below => "below",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<EditorPosition> {
+        [EditorPosition::Beside, EditorPosition::Above, EditorPosition::Below].into_iter().find(|p| p.key() == key)
+    }
+
+    /// The editor and the terminal are stacked, one above the other.
+    pub fn stacked(self) -> bool {
+        self != EditorPosition::Beside
+    }
+}
+
 /// What opens a web link clicked in a terminal.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -142,6 +172,7 @@ impl Default for TerminalList {
 pub struct TextEditor {
     /// An outline of the whole file beside its text (src/minimap.rs).
     pub minimap: bool,
+    pub position: EditorPosition,
 }
 
 /// Colours to use instead of a theme's, by the theme's name and then by token name (theme::NAMES):
@@ -476,7 +507,19 @@ mod tests {
         assert!(!parse("{}").unwrap().0.editor.minimap);
         let (f, problems) = parse(r#"{"editor": {"minimap": true}}"#).unwrap();
         assert!(f.editor.minimap && problems.is_empty(), "{problems:?}");
-        assert!(serde_json::to_string(&f).unwrap().contains(r#""editor":{"minimap":true}"#));
+        assert!(serde_json::to_string(&f).unwrap().contains(r#""editor":{"minimap":true,"position":"beside"}"#));
+    }
+
+    #[test]
+    fn the_editor_beside_above_or_below() {
+        assert_eq!(parse("{}").unwrap().0.editor.position, EditorPosition::Beside);
+        for p in [EditorPosition::Beside, EditorPosition::Above, EditorPosition::Below] {
+            let (f, problems) = parse(&format!(r#"{{"editor": {{"position": "{}"}}}}"#, p.key())).unwrap();
+            assert_eq!((f.editor.position, problems.len()), (p, 0));
+            assert_eq!(EditorPosition::from_key(p.key()), Some(p));
+        }
+        assert!(EditorPosition::Below.stacked() && !EditorPosition::Beside.stacked());
+        assert_eq!(EditorPosition::from_key("left"), None);
     }
 
     #[test]

@@ -333,6 +333,11 @@ pub fn commands() -> Vec<Command> {
     };
     let theme = |id: &str, label: &str, theme: &str| cmd(id, label, General, &[], Box::new(SetTheme { theme: theme.into() }));
     let place = |id: &str, label: &str, at: &str| cmd(id, label, Projects, &[], Box::new(SetProjectList { at: at.into() }));
+    let editor_at = |id: &str, label: &str, at: &str| {
+        let icon = if at == "beside" { "icons/columns-2.svg" } else { "icons/rows-2.svg" };
+        cmd(id, label, Editor, &[], Box::new(SetEditorPosition { at: at.into() }))
+            .listed(icon, &["layout", "position", "top", "bottom", "right", "side by side", "horizontal", "vertical", "split"])
+    };
     let detail = |id: &str, label: &str, detail: &str| cmd(id, label, Projects, &[], Box::new(ToggleListDetail { detail: detail.into() }));
     let mut list = vec![
         cmd("formatDocument", "Format document", Editor, &[], Box::new(FormatDocument))
@@ -357,8 +362,16 @@ pub fn commands() -> Vec<Command> {
             .listed("icons/screen-share.svg", &["phone", "tether", "share", "link", "qr"]),
         cmd("focusTerminal", "Focus terminal", Terminal, &["cmd-j"], Box::new(FocusTerminal)).listed("icons/terminal.svg", &[]),
         cmd("clearTerminal", "Clear terminal", Terminal, &["cmd-k in terminal"], Box::new(ClearTerminal)).listed("icons/terminal.svg", &["reset"]),
-        cmd("nextTerminal", "Next terminal", Terminal, &["shift-cmd-]"], Box::new(NextTerminal)).listed("icons/terminal.svg", &["tab", "switch"]),
-        cmd("previousTerminal", "Previous terminal", Terminal, &["shift-cmd-["], Box::new(PrevTerminal)).listed("icons/terminal.svg", &["tab", "switch"]),
+        cmd("nextTerminal", "Next tab", Terminal, &["shift-cmd-]"], Box::new(NextTerminal)).listed("icons/terminal.svg", &["terminal", "switch"]),
+        cmd("previousTerminal", "Previous tab", Terminal, &["shift-cmd-["], Box::new(PrevTerminal)).listed("icons/terminal.svg", &["terminal", "switch"]),
+        cmd("splitTerminal", "Split terminal", Terminal, &["cmd-d in terminal"], Box::new(SplitTerminal))
+            .listed("icons/columns-2.svg", &["pane", "side by side", "subtab"]),
+        cmd("nextPane", "Next terminal in tab", Terminal, &["alt-cmd-right in terminal", "alt-cmd-down in terminal"], Box::new(NextPane))
+            .listed("icons/terminal.svg", &["pane", "split", "subtab", "switch"]),
+        cmd("previousPane", "Previous terminal in tab", Terminal, &["alt-cmd-left in terminal", "alt-cmd-up in terminal"], Box::new(PrevPane))
+            .listed("icons/terminal.svg", &["pane", "split", "subtab", "switch"]),
+        cmd("ownTab", "Move terminal to its own tab", Terminal, &["shift-cmd-enter in terminal"], Box::new(OwnTab))
+            .listed("icons/terminal.svg", &["pane", "split", "subtab", "separate", "maximize", "alone"]),
         cmd("nextProject", "Next project", Projects, &[], Box::new(NextProject)).listed("icons/folder.svg", &["switch"]),
         cmd("previousProject", "Previous project", Projects, &[], Box::new(PrevProject)).listed("icons/folder.svg", &["switch"]),
         cmd("focusMode", "Focus Mode", Projects, &["alt-cmd-f"], Box::new(ToggleFocusMode))
@@ -389,6 +402,9 @@ pub fn commands() -> Vec<Command> {
         theme("systemTheme", "Match the system's theme", "system"),
         place("projectsOnTheLeft", "Show projects on the left", "left"),
         place("projectsOnTop", "Show projects on top", "top"),
+        editor_at("editorBeside", "Show the editor beside the terminal", "beside"),
+        editor_at("editorAbove", "Show the editor above the terminal", "above"),
+        editor_at("editorBelow", "Show the editor below the terminal", "below"),
         detail("showFolder", "Each project shows its folder", "folder"),
         detail("showBranch", "Each project shows its branch", "branch"),
         detail("showProgram", "Each project shows its running program", "program"),
@@ -702,7 +718,7 @@ mod tests {
     fn every_default_is_valid_and_unique() {
         let commands = commands();
         // `commands` leaves out a default that doesn't parse, so the ones with a shortcut are counted.
-        assert_eq!(commands.iter().map(|c| c.defaults.len()).sum::<usize>(), 51);
+        assert_eq!(commands.iter().map(|c| c.defaults.len()).sum::<usize>(), 57);
         for (i, c) in commands.iter().enumerate() {
             assert!(commands[..i].iter().all(|o| o.id != c.id), "{} twice", c.id);
             for d in &c.defaults {

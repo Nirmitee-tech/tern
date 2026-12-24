@@ -49,6 +49,8 @@ pub enum TerminalEvent {
     CommandDone,
     /// What the program says it is doing changed (`TerminalView::status`): only dots to draw.
     Status,
+    /// It took the keyboard with no click: files were dropped on it.
+    TookKeyboard,
     Exited,
     OpenFile {
         path: PathBuf,
@@ -796,6 +798,7 @@ impl TerminalView {
         session.term.lock().scroll_display(Scroll::Bottom);
         self.write(keys::paste_bytes(&paths::drop_text(dropped), bracketed));
         window.focus(&self.focus, cx);
+        cx.emit(TerminalEvent::TookKeyboard);
         cx.notify();
     }
 
