@@ -247,8 +247,8 @@ impl WorkspaceView {
     /// A new terminal in the card's project, ticked. It isn't shown before the task is.
     pub(super) fn new_form_terminal(&mut self, cx: &mut Context<Self>) {
         let Some(project) = self.task_form.as_ref().and_then(|f| f.project.clone()) else { return };
-        let (dir, folder, at) = self.next_terminal(&project, cx);
-        let term = self.open_terminal(dir, folder, project, at, cx);
+        let (dir, place, at) = self.next_terminal(&project, cx);
+        let term = self.open_terminal(dir, place, project, at, cx);
         self.opened_for_form(&term, cx);
     }
 

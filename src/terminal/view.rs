@@ -306,6 +306,15 @@ impl TerminalView {
         self.project_root.clone().filter(|_| self.project_dir == self.state.project)
     }
 
+    /// The repository the project folder is in, known from another terminal of the project: the panels
+    /// stay on it rather than show the folder alone until this terminal has looked it up.
+    pub fn expect_repository(&mut self, root: PathBuf) {
+        // Not while the project folder is missing and another is used instead.
+        if self.project_dir == self.state.project {
+            self.project_root = Some(root);
+        }
+    }
+
     pub fn display_name(&self) -> String {
         self.state.title.clone().unwrap_or_else(|| paths::file_name(&self.root()))
     }

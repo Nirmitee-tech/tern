@@ -420,9 +420,9 @@ impl SettingsPage {
                         let ask = l.workspace_new_terminal == NewTerminalIn::Ask;
                         row(
                             "New terminal opens in",
-                            format!("Where + starts a terminal while a workspace is shown. {} always opens one in the shown tab's folder.", keys("newTerminal", cx)),
+                            format!("Where + starts a terminal while a workspace is shown. {} always opens one in the shown tab's project.", keys("newTerminal", cx)),
                             segmented(vec![
-                                ("new-in-tab", "The shown tab's folder", !ask, Box::new(|cx: &mut App| crate::app::set_workspace_new_terminal("tab", cx))),
+                                ("new-in-tab", "The shown tab's project", !ask, Box::new(|cx: &mut App| crate::app::set_workspace_new_terminal("tab", cx))),
                                 ("new-in-ask", "Ask each time", ask, Box::new(|cx: &mut App| crate::app::set_workspace_new_terminal("ask", cx))),
                             ]),
                         )

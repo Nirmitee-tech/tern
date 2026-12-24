@@ -264,6 +264,26 @@ try {
     await t.quit();
   }
 
+  // The terminals in no group have no project to ask for its folder: a new one opens in the folder the one on
+  // screen was opened on, wherever cd has taken it.
+  {
+    const docs = path.join(A, 'docs');
+    fs.mkdirSync(docs, { recursive: true });
+    const ud = setup('loose', { folder: docs, activeTerminalId: 'd', terminals: [{ id: 'd', cwd: docs, project: docs }], groups: [] });
+    const t = await launch(ud);
+    await t.waitFor((s) => s.terminals[0]?.branch);
+    await t.send({ cmd: 'action', name: 'toggle_files' });
+    await t.send({ cmd: 'type', text: `cd ${B}\n` });
+    let s = await t.waitFor((s) => s.terminals[0].cwd === B && s.files.includes('a.md'));
+    check(s.terminals[0].cwd === B, `a terminal in no group moves with cd (${s.terminals[0].cwd})`);
+    for (const n of [2, 3]) {
+      await t.send({ cmd: 'action', name: 'new_terminal' });
+      s = await t.waitFor((s) => s.terminals.length === n && s.terminals.at(-1).active);
+      check(s.terminals.at(-1).cwd === docs && s.files.includes('a.md'), `⌘T beside it opens in the folder it was opened on (${s.terminals.at(-1).cwd} ${JSON.stringify(s.files)})`);
+    }
+    await t.quit();
+  }
+
   // A project added on a folder inside a repository keeps both: the repository in its panels, the folder for its
   // terminals. Adding that folder again opens a terminal in it, and opening it from outside shows it.
   {
@@ -275,15 +295,21 @@ try {
     await t.send({ cmd: 'project', op: 'new', path: web });
     await t.waitFor((s) => s.terminals.length === 2 && s.projects[1]?.active && s.terminals[1].branch);
     await t.send({ cmd: 'action', name: 'toggle_files' });
-    await t.send({ cmd: 'action', name: 'new_terminal' });
-    await t.waitFor((s) => s.terminals.length === 3);
-    for (const n of [2, 1]) {
+    await t.waitFor((s) => s.files.includes('packages'));
+    let s;
+    // Twice: the second starts from a terminal ⌘T opened (#109).
+    for (const n of [3, 4]) {
+      await t.send({ cmd: 'action', name: 'new_terminal' });
+      s = await t.waitFor((s) => s.terminals.length === n && s.terminals.at(-1).active);
+      check(s.terminals.at(-1).cwd === web && s.files.includes('packages'), `⌘T opens in that folder, the panels staying on the repository (${s.terminals.at(-1).cwd} ${JSON.stringify(s.files)})`);
+    }
+    for (const n of [3, 2, 1]) {
       await t.send({ cmd: 'action', name: 'close_terminal' });
       await t.waitFor((s) => s.terminals.length === n);
     }
     await t.quit();
     t = await launch(ud);
-    let s = await t.waitFor((s) => s.projects[1]?.active && s.files.includes('a.md'));
+    s = await t.waitFor((s) => s.projects[1]?.active && s.files.includes('a.md'));
     check(proj(s) === 'B:1 web:0*' && s.files.includes('a.md') && s.files.includes('packages'), `its files are the repository's (${proj(s)} ${JSON.stringify(s.files)})`);
     await t.send({ cmd: 'key', key: 't', mods: 'cmd' });
     s = await t.waitFor((s) => s.terminals.length === 2);

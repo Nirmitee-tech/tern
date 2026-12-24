@@ -87,7 +87,7 @@ pub enum ProjectList {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum NewTerminalIn {
-    /// In the shown tab's project and folder, as ⌘T does.
+    /// In the shown tab's project, as ⌘T does.
     #[default]
     Tab,
     /// A menu of the workspace's projects to pick from.

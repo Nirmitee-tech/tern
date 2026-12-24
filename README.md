@@ -68,7 +68,7 @@ their history. How both comparisons were measured, and how to run them yourself,
 - **Projects, and their terminals as tabs.** The list on the left shows your projects, each with its folder, git
   branch and running programs; the shown project's terminals are tabs above the terminal. A terminal's folder
   follows `cd`; its project, and the branch shown, stay the ones it was opened in. ⌘N adds a folder as a project,
-  ⌘T adds a tab to the project you're in, in the same folder, ⌘1 … ⌘9 pick a project and ⌥⌘1 … ⌥⌘9 its tabs.
+  ⌘T adds a tab to the project you're in, in the project's folder, ⌘1 … ⌘9 pick a project and ⌥⌘1 … ⌥⌘9 its tabs.
   Right-click a project (or its **⋯**) to rename or colour it, copy its folder's path, add a terminal to it, file it
   under a section, or close its terminals. A project stays in the list when its last terminal closes, with its files
   and panel as they were and **New terminal** where the terminal was; **Close project** in the same menu takes it out.
@@ -418,7 +418,7 @@ current value, so the file always shows what you can set.
 | `systemThemes` | The themes `"system"` uses: `dark` while macOS is dark, `light` while it is light |
 | `fontFamily` | A font installed on your Mac, or `"auto"` (JetBrains Mono, else SF Mono, else Menlo) |
 | `fontSize` | The terminal's text size, 6–40. ⌘= and ⌘- change it until you quit; ⌘0 returns to this |
-| `terminalList` | `projects`: `"left"` (a list on the left) or `"top"` (a bar under the title bar). Also which lines each project shows under its name, and how strongly a terminal's colour tints its tab (0–1). `workspaces`: a section opens as one workspace. `workspaceNewTerminal`: where a workspace's **+** opens a terminal, `"tab"` (the shown tab's folder) or `"ask"` (a menu of its projects) |
+| `terminalList` | `projects`: `"left"` (a list on the left) or `"top"` (a bar under the title bar). Also which lines each project shows under its name, and how strongly a terminal's colour tints its tab (0–1). `workspaces`: a section opens as one workspace. `workspaceNewTerminal`: where a workspace's **+** opens a terminal, `"tab"` (the shown tab's project) or `"ask"` (a menu of its projects) |
 | `editor` | `minimap`: `true` for an outline of the open file beside its text. `position`: where open files go, `"beside"` the terminal, or across the window `"above"` or `"below"` it |
 | `colors` | Colours to change in a theme, under the theme's name as in `theme`, as `"name": "#rrggbb"` |
 | `bindings` | Keys and mouse buttons changed in **Settings → Input bindings**, by action; an action that isn't here has its defaults, and `[]` gives it none. A key is `cmd-p`, `shift-cmd-g` or `f7`, a button `click`, `right-click`, `middle-click`, `mouse4` or `mouse5`, with the same `ctrl-`, `alt-`, `shift-` and `cmd-` before it. After it, `in terminal`, `in editor`, or for a button also `in terminalTabs`, `in editorTabs` or `in projectList`, keeps it to that part of the window |
