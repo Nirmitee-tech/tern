@@ -134,13 +134,19 @@ fn handle(req: &Value, testing: bool, cx: &mut App) -> Value {
         }
         "prompt" => answer_prompt(req["answer"].as_str().unwrap_or(""), cx),
         "settings" => {
-            // Settings as the menus change them: "theme" (dark/light/system), "detail"
+            // Settings as the menus change them: "theme" (a theme's name or system),
+            // "system_theme" (the theme "system" uses, by its name), "detail"
             // (folder/branch/program, toggled), "projects" (left/top), "editor_position" (beside/above/below),
             // "minimap" and "workspaces" (on/off), "new_terminal_in" (tab/ask), "check" (read settings.json now),
             // "open" (in the editor).
             let value = req["value"].as_str().unwrap_or("");
             match req["op"].as_str().unwrap_or("") {
                 "theme" => app::set_theme(value, cx),
+                "system_theme" => {
+                    if let Some(id) = crate::themes::ThemeId::from_key(value) {
+                        app::set_system_theme(id, cx);
+                    }
+                }
                 "detail" => app::toggle_list_detail(value, cx),
                 "projects" => app::set_project_list(value, cx),
                 "minimap" => app::set_minimap(value == "on", cx),

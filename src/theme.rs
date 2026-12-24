@@ -1,4 +1,5 @@
-//! Tern's colours. Dark is a slate room with one amber light; light is paper with the same amber.
+//! Tern's colours. Dark is a slate room with one amber light; light is paper with the same amber. The other themes
+//! are in `themes.rs`.
 //!
 //! Every colour is a named token. The active theme's values sit in one table of atomics, so a
 //! colour lookup is a single load and switching theme (or applying the colours a user set in
@@ -6,8 +7,11 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering::Relaxed};
 
+use gpui_kit::component::highlighter::SyntaxColors;
 use gpui_kit::component::theme::{Theme, ThemeMode};
 use gpui_kit::{App, Hsla, Rgba, px, rgb};
+
+use crate::themes::Syntax;
 
 macro_rules! tokens {
     ($($token:ident $key:literal $dark:literal $light:literal,)*) => {
@@ -275,8 +279,56 @@ pub fn next_group_color(used: &[Option<String>]) -> String {
     order.iter().find(|c| !used.iter().any(|u| u.as_deref() == Some(**c))).unwrap_or(&"blue").to_string()
 }
 
-/// Give the component library (buttons, menus, inputs, the code editor) the active colours.
-pub fn apply(cx: &mut App) {
+/// The code editor's colours for `syntax`. The component library's styles can only be made by reading them.
+fn syntax_colors(syntax: &Syntax) -> Option<SyntaxColors> {
+    let style = |t: Token| serde_json::json!({ "color": format!("#{:06x}", hex(t)) });
+    let Syntax { comment, keyword, string, number, function, types, property, operator, tag, attribute } = *syntax;
+    let mut styles: serde_json::Map<String, serde_json::Value> = [
+        ("attribute", attribute),
+        ("boolean", number),
+        ("comment", comment),
+        ("comment.doc", comment),
+        ("constant", number),
+        ("constructor", types),
+        ("embedded", TEXT),
+        ("enum", types),
+        ("function", function),
+        ("keyword", keyword),
+        ("label", keyword),
+        ("link_text", BLUE),
+        ("link_uri", CYAN),
+        ("number", number),
+        ("operator", operator),
+        ("preproc", keyword),
+        ("property", property),
+        ("punctuation", TEXT_SOFT),
+        ("string", string),
+        ("string.escape", number),
+        ("string.regex", number),
+        ("string.special", string),
+        ("string.special.symbol", string),
+        ("tag", tag),
+        ("text.code.span", string),
+        ("text.literal", string),
+        ("type", types),
+        ("variable", TEXT),
+        ("variable.special", number),
+        ("variant", types),
+    ]
+    .map(|(name, token)| (name.to_string(), style(token)))
+    .into_iter()
+    .collect();
+    let mut title = style(function);
+    title["font_weight"] = 600.into();
+    styles.insert("title".into(), title);
+    styles.insert("emphasis".into(), serde_json::json!({ "font_style": "italic" }));
+    styles.insert("emphasis.strong".into(), serde_json::json!({ "font_weight": 700 }));
+    serde_json::from_value(styles.into()).ok()
+}
+
+/// Give the component library (buttons, menus, inputs, the code editor) the active colours, and the code editor
+/// `syntax` (None for the library's own).
+pub fn apply(syntax: Option<&Syntax>, cx: &mut App) {
     Theme::change(if is_dark() { ThemeMode::Dark } else { ThemeMode::Light }, None, cx);
     Theme::update(cx, |t| {
         let k = &mut t.colors;
@@ -334,6 +386,9 @@ pub fn apply(cx: &mut App) {
         ht.style.editor_active_line = Some(c(ACTIVE_LINE));
         ht.style.editor_line_number = Some(c(LINE_NUMBER));
         ht.style.editor_active_line_number = Some(c(LINE_NUMBER_ACTIVE));
+        if let Some(colors) = syntax.and_then(syntax_colors) {
+            ht.style.syntax = colors;
+        }
         t.highlight_theme = std::sync::Arc::new(ht);
         // A steady caret: measured, a blinking one kept about 100 MB of graphics memory while the
         // editor had focus (and cost CPU in the Electron version too).
@@ -376,24 +431,26 @@ mod tests {
 
     #[test]
     fn what_is_under_the_selection_shows_through_and_it_looks_the_same() {
-        for palette in [DARK, LIGHT] {
+        for t in crate::themes::ThemeId::ALL {
+            let (palette, name) = (t.palette(), t.name());
             let selection = see_through(palette[BG as usize], palette[SELECTION as usize]);
             let was = over(palette[BG as usize], hexa(palette[SELECTION as usize], 0.8));
             let is = over(palette[BG as usize], selection);
-            assert!(was.iter().zip(is).all(|(a, b)| (a - b).abs() < 1.5), "{was:?} {is:?}");
+            assert!(was.iter().zip(is).all(|(a, b)| (a - b).abs() < 1.5), "{name}: {was:?} {is:?}");
         }
         assert_eq!(mix(0x000000, 0x90f010, 2.), 0xffff20, "past the second colour, no channel runs into the next");
     }
 
     #[test]
     fn a_match_keeps_its_hue_under_the_editors_grey() {
-        for palette in [DARK, LIGHT] {
+        for t in crate::themes::ThemeId::ALL {
+            let (palette, name) = (t.palette(), t.name());
             let selection = see_through(palette[BG as usize], palette[SELECTION as usize]);
             let wanted = palette[MATCH as usize];
             let [r, g, b] = over(under_grey(selection, wanted), Hsla { s: 0.1, ..selection }).map(|v| v / 255.);
             let (seen, own) = (Hsla::from(Rgba { r, g, b, a: 1. }), hexa(wanted, 1.));
-            assert!((seen.h - own.h).abs() * 360. < 10., "{seen:?} {own:?}");
-            assert!((seen.l - own.l).abs() < 0.15, "{seen:?} {own:?}");
+            assert!((seen.h - own.h).abs() * 360. < 10., "{name}: {seen:?} {own:?}");
+            assert!((seen.l - own.l).abs() < 0.15, "{name}: {seen:?} {own:?}");
         }
     }
 
@@ -407,6 +464,17 @@ mod tests {
         assert_eq!(hex(BLUE), DARK[BLUE as usize], "the colour itself is unchanged");
         set_accent(None);
         assert_eq!([hex(AMBER), hex(AMBER_HOVER), hex(AMBER_ACTIVE)], [DARK[AMBER as usize], DARK[AMBER_HOVER as usize], DARK[AMBER_ACTIVE as usize]]);
+    }
+
+    #[test]
+    fn every_themes_syntax_is_read_by_the_editor() {
+        for t in crate::themes::ThemeId::ALL {
+            let Some(syntax) = t.syntax() else { continue };
+            let colors = syntax_colors(syntax).unwrap_or_else(|| panic!("{} has no syntax colours", t.name()));
+            for name in ["keyword", "string.escape", "type", "title", "enum", "comment.doc"] {
+                assert!(colors.style(name).and_then(|s| s.color).is_some(), "{}: {name}", t.name());
+            }
+        }
     }
 
     #[test]

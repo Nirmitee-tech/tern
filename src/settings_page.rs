@@ -18,8 +18,12 @@ use crate::bindings_page::BindingsPage;
 use crate::paths;
 use crate::settings::{self, DEFAULT_FONT_SIZE, EditorPosition, LinkBrowser, NewTerminalIn, ProjectList, Settings, ThemeChoice};
 use crate::theme::{self, c, ca};
+use crate::themes::ThemeId;
 use crate::ui;
 use crate::update::{self, Status, Updates};
+
+/// Theme cards beside each other: the longest name still fits.
+const THEMES_IN_A_ROW: usize = 3;
 
 pub enum SettingsEvent {
     Close,
@@ -215,17 +219,18 @@ impl SettingsPage {
     }
 
     fn appearance(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let theme = cx.global::<Settings>().file.theme;
-        let card = |id: &'static str, label: &'static str, choice: ThemeChoice, key: &'static str| {
+        let file = &cx.global::<Settings>().file;
+        let (theme, system) = (file.theme, file.system_themes);
+        let card = |label: &'static str, choice: ThemeChoice| {
             let on = theme == choice;
             let preview = match choice {
-                ThemeChoice::Dark => preview(&theme::DARK, &theme::DARK),
-                ThemeChoice::Light => preview(&theme::LIGHT, &theme::LIGHT),
-                ThemeChoice::System => preview(&theme::LIGHT, &theme::DARK),
+                ThemeChoice::Fixed(id) => preview(id.palette(), id.palette()),
+                ThemeChoice::System => preview(system.light.palette(), system.dark.palette()),
             };
             div()
-                .id(id)
+                .id(SharedString::from(format!("theme-{}", choice.key())))
                 .flex_1()
+                .min_w_0()
                 .flex()
                 .flex_col()
                 .gap(px(8.))
@@ -235,7 +240,7 @@ impl SettingsPage {
                 .border_color(if on { c(theme::AMBER) } else { c(theme::LINE) })
                 .when(on, |d| d.bg(ca(theme::AMBER, 0.06)))
                 .when(!on, |d| d.hover(|st| st.border_color(c(theme::BORDER_HOVER))))
-                .on_click(move |_, _, cx| crate::app::set_theme(key, cx))
+                .on_click(move |_, _, cx| crate::app::set_theme(choice.key(), cx))
                 .child(preview)
                 .child(
                     div()
@@ -245,29 +250,34 @@ impl SettingsPage {
                         .text_size(px(12.5))
                         .text_color(if on { c(theme::TEXT) } else { c(theme::TEXT_SOFT) })
                         .child(radio(on))
-                        .child(label),
+                        .child(div().min_w_0().truncate().child(label)),
                 )
+                .into_any_element()
         };
+        let mut cards = vec![card("Match system", ThemeChoice::System)];
+        cards.extend(ThemeId::ALL.iter().map(|t| card(t.name(), ThemeChoice::Fixed(*t))));
+        // Empty places keep the last row's cards as wide as the others.
+        while !cards.len().is_multiple_of(THEMES_IN_A_ROW) {
+            cards.push(div().flex_1().min_w_0().p(px(8.)).border_1().border_color(transparent_black()).into_any_element());
+        }
+        let mut grid = div().flex().flex_col().gap(px(12.)).p(px(14.));
+        let mut cards = cards.into_iter().peekable();
+        while cards.peek().is_some() {
+            grid = grid.child(div().flex().gap(px(12.)).children(cards.by_ref().take(THEMES_IN_A_ROW)));
+        }
+        let mut themes = vec![grid.into_any_element()];
+        if theme == ThemeChoice::System {
+            themes.push(row("When macOS is light", "The theme used in light mode.", system_theme_menu("system-light", system.light)));
+            themes.push(row("When macOS is dark", "The theme used in dark mode.", system_theme_menu("system-dark", system.dark)));
+        }
         let open = settings::path();
         vec![
-            group(
-                "Theme",
-                vec![
-                    div()
-                        .flex()
-                        .gap(px(12.))
-                        .p(px(14.))
-                        .child(card("theme-dark", "Dark", ThemeChoice::Dark, "dark"))
-                        .child(card("theme-light", "Light", ThemeChoice::Light, "light"))
-                        .child(card("theme-system", "Match system", ThemeChoice::System, "system"))
-                        .into_any_element(),
-                ],
-            ),
+            group("Theme", themes),
             group(
                 "Colours",
                 vec![row(
                     "Your own colours",
-                    "Change any colour of either theme in settings.json, under \"colors\", such as \"accent\": \"#e9a84c\".",
+                    "Change any colour of a theme in settings.json, under \"colors\" and the theme's name, such as \"accent\": \"#e9a84c\".",
                     ui::small_button("edit-colors", "Edit in settings.json")
                         .on_click(cx.listener(move |_, _, _, cx| cx.emit(SettingsEvent::OpenFile(open.clone())))),
                 )],
@@ -666,6 +676,16 @@ impl Render for SettingsPage {
             )
             .children(card)
     }
+}
+
+/// A menu of the themes as dark (or light) as `current`, for "Match system".
+fn system_theme_menu(id: &'static str, current: ThemeId) -> impl IntoElement {
+    Button::new(id).label(current.name()).outline().with_size(ControlSize::Small).dropdown_menu(move |mut menu, _, _| {
+        for &t in ThemeId::ALL.iter().filter(|t| t.is_dark() == current.is_dark()) {
+            menu = menu.item(PopupMenuItem::new(t.name()).checked(t == current).on_click(move |_, _, cx| crate::app::set_system_theme(t, cx)));
+        }
+        menu
+    })
 }
 
 // ---------- building blocks ----------

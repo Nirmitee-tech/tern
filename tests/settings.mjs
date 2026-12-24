@@ -117,6 +117,34 @@ try {
   await send({ cmd: 'type', text: 'ls\r' });
   await shot(send, 'settings-4-light.png');
 
+  // Every other theme, by its name: each applies at once, is saved, and turns the window dark or light with it.
+  const themes = {
+    midnight: [true, '#000000'], 'high-contrast-dark': [true, '#000000'], 'high-contrast-light': [false, '#ffffff'],
+    'one-dark': [true, '#282c34'], dracula: [true, '#282a36'], monokai: [true, '#272822'], nord: [true, '#2e3440'],
+    'gruvbox-dark': [true, '#282828'], 'solarized-dark': [true, '#002b36'], 'github-light': [false, '#ffffff'],
+    'solarized-light': [false, '#fdf6e3'],
+  };
+  // The terminal's 16 colours on screen, beside code in the editor.
+  await send({ cmd: 'type', text: `clear; for i in 0 1 2 3 4 5 6 7; do printf "\\e[3\${i}mcolour $i  \\e[9\${i}mbright $i\\e[0m\\n"; done\r` });
+  for (const [name, [dark, background]] of Object.entries(themes)) {
+    r = await send({ cmd: 'settings', op: 'theme', value: name });
+    check(r.dark === dark && r.background === background && readFile().theme === name, `${name} applies and is saved (${r.background})`);
+    await shot(send, `settings-theme-${name}.png`);
+  }
+  r = await send({ cmd: 'settings', op: 'theme', value: 'sepia' });
+  check(readFile().theme === 'solarized-light', 'a theme there is none of changes nothing');
+  // Match system uses the dark and the light theme chosen for it.
+  await send({ cmd: 'settings', op: 'system_theme', value: 'nord' });
+  await send({ cmd: 'settings', op: 'system_theme', value: 'github-light' });
+  r = await send({ cmd: 'settings', op: 'theme', value: 'system' });
+  check(JSON.stringify(readFile().systemThemes) === '{"dark":"nord","light":"github-light"}', 'the themes for Match system are saved');
+  check(r.background === (r.dark ? '#2e3440' : '#ffffff'), `and the one for macOS's appearance is used (${r.background})`);
+  await send({ cmd: 'settings', op: 'open' });
+  await waitFor(send, (st) => st.workspaces[0].settingsPage === 'appearance', 3000);
+  await shot(send, 'settings-theme-page-system.png');
+  await send({ cmd: 'key', key: 'escape' });
+  await waitFor(send, (st) => st.workspaces[0].settingsPage === null, 3000);
+
   // A hand edit (here, as another program would) is picked up without restarting.
   fs.writeFileSync(settingsFile, JSON.stringify({ theme: 'dark', colors: { dark: { accent: '#ff5fa2' } } }, null, 2));
   s = await waitFor(send, (st) => st.settings.dark && st.settings.accent === '#ff5fa2', 5000);
