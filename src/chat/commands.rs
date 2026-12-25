@@ -1,4 +1,4 @@
-//! What the chat's menus offer: Claude Code's commands and models. They differ by its version, the account, the plugins
+//! What the chat's menus offer: for Claude Code its commands and models. They differ by its version, the account, the plugins
 //! and the folder, so the program that runs in the terminal is asked, as a process of its own in which nothing is said.
 
 use std::cmp::Reverse;
@@ -8,6 +8,8 @@ use std::time::Duration;
 
 use serde_json::Value;
 
+use super::codex;
+use super::find::Agent;
 use crate::format::run_with_timeout;
 use crate::procinfo;
 
@@ -33,7 +35,7 @@ pub struct Command {
     /// What may follow it, as Claude Code writes that: "[on|off]", "<instructions>".
     pub hint: String,
     pub about: String,
-    aliases: Vec<String>,
+    pub aliases: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -97,8 +99,11 @@ const KNOWN: [(&str, &str); 38] = [
 const MODELS: [(&str, &str); 4] = [("default", "Default"), ("opus", "Opus"), ("sonnet", "Sonnet"), ("haiku", "Haiku")];
 
 impl Offer {
-    /// What there is to offer before Claude Code has answered, and when it doesn't.
-    pub fn usual() -> Self {
+    /// What there is to offer before the agent has answered, and when it doesn't.
+    pub fn usual(agent: Agent) -> Self {
+        if agent == Agent::Codex {
+            return codex::commands::usual();
+        }
         let models = MODELS.map(|(value, name)| Model { value: value.into(), name: name.into(), about: String::new(), is: String::new() });
         Offer { commands: with_known(vec![]), models: models.into() }
     }
@@ -139,7 +144,7 @@ impl Offer {
         };
         let named = |model: &Model| !model.value.is_empty() && !model.value.contains(char::is_whitespace) && !model.name.is_empty();
         let models: Vec<Model> = answer["models"].as_array().into_iter().flatten().map(model).filter(named).collect();
-        Some(Offer { commands: with_known(commands), models: if models.is_empty() { Offer::usual().models } else { models } })
+        Some(Offer { commands: with_known(commands), models: if models.is_empty() { Offer::usual(Agent::Claude).models } else { models } })
     }
 }
 
@@ -261,7 +266,7 @@ mod tests {
         assert_eq!(models, [("default", "Default (recommended)", ""), ("haiku", "Haiku", "Haiku 5.5")]);
         assert_eq!(Offer::answered("{\"type\":\"control_response\",\"response\":{\"subtype\":\"error\"}}\n"), None);
         assert_eq!(Offer::answered(""), None);
-        let usual = Offer::usual();
+        let usual = Offer::usual(Agent::Claude);
         assert_eq!((usual.commands.len(), usual.models.len()), (KNOWN.len(), MODELS.len()));
     }
 

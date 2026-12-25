@@ -62,6 +62,38 @@ pub fn process_name(pid: u32) -> Option<String> {
     std::fs::read_to_string(format!("/proc/{pid}/comm")).ok().map(|s| s.trim().to_string())
 }
 
+/// The files a process has open. None of another user's.
+#[cfg(target_os = "macos")]
+pub fn open_files(pid: u32) -> Vec<PathBuf> {
+    /// `vnode_fdinfowithpath` of sys/proc_info.h, which the libc crate leaves out.
+    #[repr(C)]
+    struct Opened {
+        /// Its flags, status, place, type and guard.
+        about: [u32; 6],
+        file: libc::vnode_info_path,
+    }
+    const WITH_PATH: i32 = 2;
+    // More than a program has open at a terminal; what doesn't fit is left out.
+    let mut open = vec![libc::proc_fdinfo { proc_fd: 0, proc_fdtype: 0 }; 1024];
+    let size = std::mem::size_of_val(&open[..]) as i32;
+    let n = unsafe { libc::proc_pidinfo(pid as i32, libc::PROC_PIDLISTFDS, 0, open.as_mut_ptr() as *mut libc::c_void, size) };
+    open.truncate(n.max(0) as usize / std::mem::size_of::<libc::proc_fdinfo>());
+    let path = |fd: &libc::proc_fdinfo| {
+        let mut opened: Opened = unsafe { std::mem::zeroed() };
+        let size = std::mem::size_of::<Opened>() as i32;
+        let n = unsafe { libc::proc_pidfdinfo(pid as i32, fd.proc_fd, WITH_PATH, &mut opened as *mut _ as *mut libc::c_void, size) };
+        let raw = (n == size).then(|| unsafe { std::ffi::CStr::from_ptr(opened.file.vip_path.as_ptr() as *const libc::c_char) })?;
+        Some(PathBuf::from(raw.to_str().ok()?)).filter(|path| path.is_absolute())
+    };
+    open.iter().filter(|fd| fd.proc_fdtype == libc::PROX_FDTYPE_VNODE as u32).filter_map(path).collect()
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn open_files(pid: u32) -> Vec<PathBuf> {
+    let open = std::fs::read_dir(format!("/proc/{pid}/fd")).into_iter().flatten().flatten();
+    open.filter_map(|fd| std::fs::read_link(fd.path()).ok()).filter(|path| path.is_absolute()).collect()
+}
+
 /// How a process was started.
 #[derive(Debug, Default, PartialEq)]
 pub struct Start {
@@ -141,6 +173,18 @@ mod tests {
         let me = std::process::id();
         assert_eq!(super::cwd(me), std::env::current_dir().ok());
         assert!(super::process_name(me).is_some());
+    }
+
+    #[test]
+    fn reads_the_files_a_process_has_open() {
+        let path = std::env::temp_dir().canonicalize().unwrap().join(format!("tern-open-{}", std::process::id()));
+        let open = || super::open_files(std::process::id()).contains(&path);
+        let file = std::fs::File::create(&path).unwrap();
+        assert!(open());
+        drop(file);
+        assert!(!open());
+        std::fs::remove_file(&path).unwrap();
+        assert!(super::open_files(u32::MAX).is_empty());
     }
 
     #[test]

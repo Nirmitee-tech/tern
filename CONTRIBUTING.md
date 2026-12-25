@@ -85,9 +85,10 @@ checksums, and `--universal` to build one app for Apple silicon and Intel Macs, 
 | `src/terminal/links.rs` | Finding the web address, hyperlink or path under the pointer, over wrapped rows |
 | `src/terminal/complete.rs` | Path suggestions at the prompt: reading the typed command line, matching a folder's entries |
 | `src/terminal/status.rs` | What the program in a terminal says it is doing (OSC 7501), for the dots on tabs and projects |
-| `src/chat/find.rs`, `src/chat/transcript.rs` | The chat for Claude Code: which conversation the one in a terminal is in, and reading the file it saves it to |
+| `src/chat/find.rs`, `src/chat/transcript.rs` | The chat: which agent runs in a terminal, and for Claude Code which conversation it is in and reading the file it saves it to |
+| `src/chat/codex.rs`, `src/chat/codex/` | The same for Codex: finding the conversation by the lock it holds or by what is on the screen, reading its file, also when Codex has packed it, and what its menus offer |
 | `src/chat/touched.rs` | Which files a command changed, when Claude Code doesn't say: from git and when they were last touched |
-| `src/chat/prompt.rs` | What is written in Claude Code's own prompt, read from the screen: a message is typed and sent only there |
+| `src/chat/prompt.rs` | What is written in the agent's own prompt, read from the screen: a message is typed and sent only there |
 | `src/chat/commands.rs`, `src/chat/past.rs` | What its menus offer: Claude Code's commands and models, asked from Claude Code itself, and the folder's earlier conversations |
 | `src/chat/view/picker.rs` | Those menus: the list above the field when it begins with `/`, and the model button |
 | `src/chat/mod.rs`, `src/chat/rows.rs`, `src/chat/view.rs` | Reading it in a process of its own (`tern --read-chat`), what is said and done as rows with the files changed, and drawing them with the field to write in |
@@ -165,6 +166,7 @@ node tests/sidebar.mjs                       # the list collapsed to project squ
 node tests/welcome.mjs                       # the welcome window: a recent workspace opens in its place; ⌘W and ⇧⌘W close windows
 node tests/agents.mjs                        # the dots for agents working, waiting and finished: hidden projects, kill -9, closing, quitting
 node tests/chat.mjs                          # Claude Code as a chat, with a stand-in: what it reads, what it types and when it must not, questions, copying, /clear, a long conversation (uses your clipboard)
+node tests/chat-codex.mjs                    # Codex as a chat, with a stand-in: which conversation it is in, what it types and when it must not, its menus
 node tests/bench-projects.mjs                # five projects at once: memory and CPU against tests/bench-budget.json (release build)
 ```
 
@@ -181,7 +183,7 @@ Rosetta can't start Apple's `/usr/bin/git` (its command line tools are arm64 onl
 The control socket accepts test commands only when Tern was started with `TERN_TEST=1`: `state` (what's on screen),
 `type`, `key` (with `mods` such as `"cmd-shift"`, and `up` to let it go too, which is when Space presses a button), `mouse` (click, move, scroll, drag, file drop), `open_urls` (as
 macOS hands over what is dropped on the Dock icon), `action`, `tab`,
-`project`, `focus` (Focus Mode's tasks and the card that adds one), `chat` (Claude Code's chat: writing, sending, its files), `explorer`, `git`, `branch`,
+`project`, `focus` (Focus Mode's tasks and the card that adds one), `chat` (an agent's chat: writing, sending, its files), `explorer`, `git`, `branch`,
 `settings`, `settings_page`, `editor_bounds` (where some of the open file's text is, to point at it), `update`, `screenshot` and `quit`. They're implemented in `src/control.rs` and `test_command` in `src/workspace.rs`. A new
 feature should come with a test in this style, and new logic with unit tests. End a test with `cleanUp`
 (`tests/fixtures/cleanup.mjs`), which waits for shells still writing in its temporary folder.

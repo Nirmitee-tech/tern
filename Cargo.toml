@@ -58,6 +58,8 @@ tree-sitter = "0.26"
 lsp-types = "0.97"
 # The code a phone scans to open this Mac (src/remote.rs). It has no dependencies of its own.
 qrcodegen = "1.8"
+# The conversations Codex has packed (src/chat/codex.rs). Written in Rust, with no dependencies of its own here.
+ruzstd = { version = "0.9.1", default-features = false, features = ["std"] }
 image = { version = "0.25", default-features = false, features = ["png"], optional = true }
 
 [profile.release]

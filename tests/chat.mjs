@@ -116,9 +116,9 @@ try {
   const a = await agent();
   await a.says('\x1b[2J\x1b[HWelcome\r\n');
   await sleep(900);
-  check((await term()).agent === false, 'a program that has no conversation gets no switch');
+  check((await term()).agent === null, 'a program that has no conversation gets no switch');
   a.session('c1');
-  await is(async () => (await term()).agent, true, 'Claude Code is noticed without printing anything more');
+  await is(async () => (await term()).agent, 'Claude', 'Claude Code is noticed without printing anything more');
   const size = a.size();
   await shot('chat-0-terminal.png');
   await key('i', 'cmd');
@@ -342,6 +342,10 @@ try {
   await until(async () => !(await chat()).looking);
   s = await chat();
   check(typed === '' && /own prompt/.test(s.problem) && s.written === 'Go on', `a message is not added to what is written in the terminal (${s.problem})`);
+  // An empty prompt for the shell is one with something in it: the message would run as a command.
+  await a.says('', { prompt: '!' });
+  typed = await a.types(() => op('send'));
+  check(typed === '' && /own prompt/.test((await chat()).problem), `nor to a prompt that is set for the shell (${JSON.stringify(typed)})`);
   await a.says('\x1b[2J\x1b[HSomething else', { prompt: false });
   typed = await a.types(() => op('send'));
   check(typed === '' && /isn't on its screen/.test((await chat()).problem), 'nor typed when the prompt is not there');
@@ -368,6 +372,10 @@ try {
   await a.says('', { prompt: 'Once more, please' });
   typed = await a.gets(() => say('Never mind'), '\x15\x15\x15Never mind\r');
   check(typed === '\x15\x15\x15Never mind\r', 'and so does the next one when Claude gave it back');
+  await a.gets(() => say('!ls'), '!ls\r');
+  await a.says('', { prompt: '!ls' });
+  typed = await a.gets(() => say('Not in the shell'), '\x15\x15\x15\x7fNot in the shell\r');
+  check(typed === '\x15\x15\x15\x7fNot in the shell\r', `after a command to the shell it is no longer set for that (${JSON.stringify(typed)})`);
   await a.says('.');
   await is(async () => (await chat()).sent.length, 0, 'what never shows up in the conversation is not shown as sent for good');
 
@@ -542,7 +550,7 @@ try {
   await is(chat, null, 'and the terminal is back');
   await send({ cmd: 'key', key: 'e', char: 'e' });
   await is(async () => /e$/.test((await term()).screen.trim()), true, 'with the keyboard');
-  check((await term()).agent === false, 'and no switch');
+  check((await term()).agent === null, 'and no switch');
 
   // One with a folder of its own, set where Tern doesn't see it.
   const other = path.join(work, 'other');
@@ -550,7 +558,7 @@ try {
   await send({ cmd: 'key', key: 'backspace' });
   const b = await agent(`CLAUDE_CONFIG_DIR=${other} `, other);
   b.session('d1');
-  await is(async () => (await term()).agent, true, 'Claude Code with another folder for its files is found');
+  await is(async () => (await term()).agent, 'Claude', 'Claude Code with another folder for its files is found');
   await key('i', 'cmd');
   await is(async () => (await chat())?.conversation, 'd1', 'and its conversation');
   check((await chat()).written === `touch ${marker}`, 'what was written when the last one ended is still there');
@@ -574,11 +582,11 @@ try {
   e.session('e1');
   await e.says('.');
   await sleep(900);
-  check((await term()).agent === false, 'Claude Code that starts in a hidden terminal is not looked for');
+  check((await term()).agent === null, 'Claude Code that starts in a hidden terminal is not looked for');
   // Longer than a program that is watched from its start is asked for a folder of its own.
   await sleep(8300 - (Date.now() - began));
   await send({ cmd: 'action', name: 'select_terminal:0' });
-  await is(async () => (await term()).agent, true, 'it is found when its terminal is shown');
+  await is(async () => (await term()).agent, 'Claude', 'it is found when its terminal is shown');
   await key('i', 'cmd');
   await is(async () => (await chat())?.conversation, 'e1', 'and has its chat');
   const beating = async () => (await chat()).beating;

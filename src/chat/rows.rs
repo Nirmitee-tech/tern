@@ -22,7 +22,7 @@ pub enum Row {
         text: String,
         blocks: Option<Vec<Block>>,
     },
-    /// What Claude did between two things it said.
+    /// What the agent did between two things it said.
     Steps {
         steps: Vec<Done>,
         open: bool,
@@ -51,7 +51,7 @@ pub enum Went {
     Wrong,
 }
 
-/// A file Claude changed, with all its edits together.
+/// A file the agent changed, with all its edits together.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Changed {
     pub path: PathBuf,
@@ -82,7 +82,16 @@ pub fn add(rows: &mut Vec<Row>, items: Vec<Item>) -> (usize, usize) {
             }
             Item::Reply { text, blocks } => rows.push(Row::Reply { text, blocks }),
             Item::Note(text) => rows.push(Row::Note(text)),
-            Item::Started(_) | Item::Model(_) => {}
+            Item::Back(turns) => {
+                // A command to the shell isn't one of them.
+                let turn = |row: &Row| matches!(row, Row::Prompt { text, .. } if !text.starts_with("! "));
+                let mut prompts = rows.iter().enumerate().rev().filter(|(_, row)| turn(row)).map(|(ix, _)| ix);
+                if let Some(ix) = turns.checked_sub(1).and_then(|n| prompts.nth(n)) {
+                    rows.truncate(ix);
+                    from = from.min(ix);
+                }
+            }
+            Item::Started(_) | Item::Over(_) | Item::Model(_) => {}
             Item::Step(step) => {
                 let done = Done { step, went: Went::On, edits: vec![] };
                 match rows.iter_mut().enumerate().rfind(|(_, row)| !matches!(row, Row::Files { .. })) {
@@ -98,7 +107,10 @@ pub fn add(rows: &mut Vec<Row>, items: Vec<Item>) -> (usize, usize) {
                 let found = steps.into_iter().find_map(|(ix, steps)| Some((ix, steps.iter_mut().find(|done| done.step.id == id)?)));
                 if let Some((ix, done)) = found {
                     done.went = if failed { Went::Wrong } else { Went::Well };
-                    done.edits = edits;
+                    // Codex told of them before, in a line of their own.
+                    if !edits.is_empty() {
+                        done.edits = edits;
+                    }
                     from = from.min(ix);
                 }
             }
@@ -134,7 +146,7 @@ fn list_files(rows: &mut Vec<Row>, from: usize) {
     close(rows, turn, open);
 }
 
-/// The files Claude changed, in the order it first did.
+/// The files the agent changed, in the order it first did.
 pub fn changed(rows: &[Row]) -> Vec<Changed> {
     let mut files: Vec<Changed> = vec![];
     let steps = rows.iter().filter_map(|row| if let Row::Steps { steps, .. } = row { Some(steps) } else { None }).flatten();
@@ -178,20 +190,20 @@ pub fn begin(begun: &mut Vec<Step>, items: &[Item]) {
     for item in items {
         match item {
             Item::Started(step) => begun.push(step.clone()),
-            Item::Step(Step { id, .. }) | Item::Outcome { id, .. } => begun.retain(|step| step.id != *id),
+            Item::Step(Step { id, .. }) | Item::Outcome { id, .. } | Item::Over(id) => begun.retain(|step| step.id != *id),
             _ => {}
         }
     }
 }
 
-/// The row with the step Claude is at, when it is in the middle of one: nothing was said since.
+/// The row with the step the agent is at, when it is in the middle of one: nothing was said since.
 pub fn live(rows: &[Row]) -> Option<(usize, &Done)> {
     let (ix, row) = rows.iter().enumerate().rfind(|(_, row)| !matches!(row, Row::Files { .. }))?;
     let Row::Steps { steps, .. } = row else { return None };
     Some((ix, steps.iter().rfind(|done| done.went == Went::On)?))
 }
 
-/// That step in words: what Claude says a command is for says it best.
+/// That step in words: what the agent says a command is for says it best.
 pub fn doing(step: &Step, folder: &Path) -> String {
     let what = step.file.as_ref().map_or_else(|| step.what.clone(), |file| short(file, folder));
     let described = step.detail.as_ref().is_some_and(|command| command.lines().next().map(str::trim) != Some(what.as_str()));
@@ -208,7 +220,7 @@ pub fn took(seconds: u64) -> String {
     }
 }
 
-/// A path as it is shown: from the folder Claude works in, when it is in there.
+/// A path as it is shown: from the folder the agent works in, when it is in there.
 pub fn short(path: &Path, folder: &Path) -> String {
     match path.strip_prefix(folder) {
         Ok(rest) if !rest.as_os_str().is_empty() => rest.display().to_string(),
@@ -330,6 +342,18 @@ mod tests {
     }
 
     #[test]
+    fn taken_back_by_turns() {
+        let mut rows = vec![];
+        add(&mut rows, vec![prompt("a", "0"), reply("x"), prompt("b", "1"), step("1", None), went("1", vec![edit("/p/a", 1, None)]), prompt("c", "2")]);
+        assert_eq!(kinds(&rows), "p:a r:x p:b s1 f1 p:c ");
+        assert_eq!(add(&mut rows, vec![Item::Back(2)]).0, 2);
+        assert_eq!(kinds(&rows), "p:a r:x ");
+        // Before what is shown, and to where it is.
+        assert_eq!(add(&mut rows, vec![Item::Back(5), Item::Back(0), reply("y")]).0, 2);
+        assert_eq!(kinds(&rows), "p:a r:x r:y ");
+    }
+
+    #[test]
     fn steps_that_have_begun() {
         let start = |id: &str| Item::Started(Step { id: id.into(), ..Default::default() });
         let mut begun = vec![];
@@ -340,6 +364,7 @@ mod tests {
         assert_eq!(ids(&[start("1"), start("2")]), "1 2");
         assert_eq!(ids(&[step("1", None), went("1", vec![]), start("3")]), "2 3");
         assert_eq!(ids(&[start("4"), went("4", vec![]), step("2", None), went("3", vec![])]), "");
+        assert_eq!(ids(&[start("5"), start("6"), Item::Over("5".into())]), "6");
     }
 
     #[test]

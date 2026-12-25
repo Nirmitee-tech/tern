@@ -142,7 +142,7 @@ pub fn paste_bytes(text: &str, bracketed: bool) -> Vec<u8> {
     }
 }
 
-/// A message for Claude Code as its user would type it, without the Return that sends it. Not a paste: Claude Code
+/// A message for an agent as its user would type it, without the Return that sends it. Not a paste: Claude Code
 /// marks a long paste as text from somewhere else, and the model then takes it for that rather than for a request.
 pub fn typed_bytes(text: &str) -> Vec<u8> {
     let mut typed = String::with_capacity(text.len());
@@ -167,11 +167,27 @@ pub fn typed_bytes(text: &str) -> Vec<u8> {
         }
     }
     keep(&mut typed);
-    // While the name of a file is written after an @, Return picks from a list. A space ends it.
-    if typed.rsplit([' ', '\r']).next().is_some_and(|word| word.starts_with('@')) {
+    if picks_from_list(&typed) {
         typed.push(' ');
     }
     typed.into_bytes()
+}
+
+/// A message for Codex, without the Return that sends it. It takes much typed at once for a paste, and the Return after
+/// that for a part of it; one that says it is a paste ends where it says. To the model it is the user's own words either way.
+pub fn pasted_message(text: &str) -> Vec<u8> {
+    let lines = text.trim_end().replace("\r\n", "\n").replace('\r', "\n");
+    let mut message: String = lines.chars().filter(|ch| matches!(ch, '\n' | '\t') || !ch.is_control()).collect();
+    if picks_from_list(&message) {
+        message.push(' ');
+    }
+    paste_bytes(&message, true)
+}
+
+/// While the name of a file is written after an @, or in Codex that of a skill after a $, Return picks from a list. A
+/// space ends it.
+fn picks_from_list(message: &str) -> bool {
+    !message.ends_with(char::is_whitespace) && message.split_whitespace().next_back().is_some_and(|word| word.starts_with(['@', '$']))
 }
 
 #[cfg(test)]
@@ -243,7 +259,11 @@ mod tests {
         assert_eq!(typed_bytes("a\r\nb\rc"), b"a\x1b\rb\x1b\rc".to_vec());
         assert_eq!(typed_bytes("a\tb\x1b[201~\x03"), b"a    b[201~".to_vec(), "nothing in it is a key");
         assert_eq!(typed_bytes("look at @src/main.rs"), b"look at @src/main.rs ".to_vec());
+        assert_eq!(typed_bytes("use $imagegen"), b"use $imagegen ".to_vec());
         assert_eq!(typed_bytes("@a.rs is wrong"), b"@a.rs is wrong".to_vec());
+        assert_eq!(typed_bytes("look at\n@a.rs"), b"look at\x1b\r@a.rs ".to_vec());
+        assert_eq!(pasted_message("a\r\n\n\tb \\\nc\x1b[201~\x03"), b"\x1b[200~a\n\n\tb \\\nc[201~\x1b[201~".to_vec());
+        assert_eq!(pasted_message("use $imagegen"), b"\x1b[200~use $imagegen \x1b[201~".to_vec());
         assert_eq!(typed_bytes("run a \\\n b C:\\tmp\\"), b"run a \\ \x1b\r b C:\\tmp\\ ".to_vec());
     }
 }

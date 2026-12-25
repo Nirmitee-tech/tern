@@ -2939,7 +2939,7 @@ impl WorkspaceView {
                     "color": t.state.color, "group": t.state.group,
                     "process": t.info.process, "status": format!("{:?}", t.status), "active": self.active == Some(i), "screen": t.screen_text(), "selection": t.selection_text(), "grid": t.grid_layout(), "link": t.link_text(), "lookingForLink": t.is_looking(),
                     "suggestions": suggestions, "suggested": suggested,
-                    "agent": t.has_agent(), "chat": t.chat().map(|chat| chat.read(cx).test_state(cx)),
+                    "agent": t.agent().map(|agent| agent.name()), "chat": t.chat().map(|chat| chat.read(cx).test_state(cx)),
                 })
             })
             .collect();

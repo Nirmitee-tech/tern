@@ -1,11 +1,11 @@
-//! The menus above the chat's field: Claude's commands once a message starts with a slash, and what some of them take: a
-//! model, a conversation to go back to, an effort. What is picked there is typed into Claude as its own command.
+//! The menus above the chat's field: the agent's commands once a message starts with a slash, and what some of them take: a
+//! model, a conversation to go back to, an effort. What is picked there is typed for the agent as its own command.
 
 use std::rc::Rc;
 
 use super::*;
 use crate::chat::commands::{self, Offer, Wanted};
-use crate::chat::past::{self, Past};
+use crate::chat::past::Past;
 use crate::store::{now_ms, time_ago};
 
 /// How high an entry is, and how many show without scrolling.
@@ -14,7 +14,7 @@ const SHOWN: usize = 9;
 
 pub struct Picker {
     offer: Offer,
-    /// Claude Code was asked what it offers. The task is there until it answers.
+    /// The agent was asked what it offers. The task is there until it answers.
     asked: bool,
     asking: Option<Task<()>>,
     /// The conversations to go back to. None until they were looked for, which is each time /resume is written.
@@ -29,10 +29,10 @@ pub struct Picker {
     scroll: UniformListScrollHandle,
 }
 
-impl Default for Picker {
-    fn default() -> Self {
+impl Picker {
+    pub fn new(agent: Agent) -> Self {
         let scroll = UniformListScrollHandle::new();
-        Picker { offer: Offer::usual(), asked: false, asking: None, past: None, looking: None, models: false, shut: false, at: 0, scroll }
+        Picker { offer: Offer::usual(agent), asked: false, asking: None, past: None, looking: None, models: false, shut: false, at: 0, scroll }
     }
 }
 
@@ -49,7 +49,7 @@ struct Entry {
 enum Does {
     /// Goes on in the field, with this written.
     Write(String),
-    /// Has Claude do this.
+    /// Has the agent do this.
     Send(String),
 }
 
@@ -95,7 +95,16 @@ impl ChatView {
             now: self.model.as_ref() == Some(&model.is) && model.value != "default",
             does: Does::Send(format!("/model {}", model.value)),
         };
-        self.picker.offer.models.iter().filter(fits).map(entry).collect()
+        // The rest of what Codex's own menu has; Claude Code has a command for it. Not once a model is being named, or
+        // Return would leave that out while the models aren't known yet.
+        let all = (self.agent == Agent::Codex && typed.is_empty()).then(|| Entry {
+            label: "Choose how much it thinks in the terminal".into(),
+            hint: String::new(),
+            about: String::new(),
+            now: false,
+            does: Does::Send("/model".into()),
+        });
+        self.picker.offer.models.iter().filter(fits).map(entry).chain(all).collect()
     }
 
     fn conversations(&self, typed: &str) -> Vec<Entry> {
@@ -108,17 +117,19 @@ impl ChatView {
             now: false,
             does: Does::Send(format!("/resume {}", past.id)),
         };
-        let all = Entry {
+        // An id written out may be of one that isn't listed, and is sent as it is.
+        let id = typed.len() == 36 && typed.chars().all(|c| c.is_ascii_hexdigit() || c == '-');
+        let all = (!id).then(|| Entry {
             label: "Show all in the terminal".into(),
             hint: String::new(),
             about: "Also those of other folders".into(),
             now: false,
             does: Does::Send("/resume".into()),
-        };
-        past.map(entry).chain([all]).collect()
+        });
+        past.map(entry).chain(all).collect()
     }
 
-    /// What can follow any other command, when Claude Code says which words can.
+    /// What can follow any other command, when the agent says which words can.
     fn choices(&self, name: &str, typed: &str) -> Vec<Entry> {
         let Some(command) = self.picker.offer.command(name) else { return vec![] };
         let entry = |label: String, about: &str, does| Entry { label, hint: String::new(), about: about.into(), now: false, does };
@@ -138,7 +149,7 @@ impl ChatView {
         ["model", "resume", "continue"].contains(&name) || self.picker.offer.command(name).is_some_and(|command| !commands::choices(&command.hint).is_empty())
     }
 
-    /// What Claude Code says may follow the command being written, while there is no menu for that.
+    /// What the agent says may follow the command being written, while there is no menu for that.
     pub(super) fn command_hint(&self, cx: &App) -> Option<String> {
         let text = self.written(cx);
         let Some(Wanted::After(name, _)) = commands::wanted(&text) else { return None };
@@ -172,15 +183,12 @@ impl ChatView {
         self.wrote(cx);
     }
 
-    /// Ask Claude Code what it offers, once for as long as the chat is open: a plugin may come or go in between.
+    /// Ask the agent what it offers, once for as long as the chat is open: a plugin may come or go in between.
     fn ask(&mut self, cx: &mut Context<Self>) {
         let Some(terminal) = self.terminal.upgrade().filter(|_| !std::mem::replace(&mut self.picker.asked, true)) else { return };
         let pids = terminal.read(cx).agent_pids();
         self.picker.asking = Some(cx.spawn(async move |this, cx| {
-            let asked = cx.background_spawn(async move {
-                let claude = find::running(&find::home(&pids, true)?, &pids)?;
-                commands::ask(claude.pid, &claude.folder)
-            });
+            let asked = cx.background_spawn(async move { find::running(&pids)?.offer() });
             let offer = asked.await;
             let _ = this.update(cx, |this, cx| {
                 this.picker.asking = None;
@@ -199,12 +207,9 @@ impl ChatView {
 
     fn look_back(&mut self, cx: &mut Context<Self>) {
         let Some(terminal) = self.terminal.upgrade().filter(|_| self.picker.past.is_none() && self.picker.looking.is_none()) else { return };
-        let pids = terminal.read(cx).agent_pids();
+        let (pids, now) = (terminal.read(cx).agent_pids(), self.id.clone().unwrap_or_default());
         self.picker.looking = Some(cx.spawn(async move |this, cx| {
-            let found = cx.background_spawn(async move {
-                let claude = find::running(&find::home(&pids, true)?, &pids)?;
-                Some(past::saved(&claude.saved, &claude.id))
-            });
+            let found = cx.background_spawn(async move { Some(find::running(&pids)?.past(&now)) });
             let found = found.await.unwrap_or_default();
             let _ = this.update(cx, |this, cx| {
                 (this.picker.past, this.picker.looking) = (Some(found), None);
@@ -241,12 +246,12 @@ impl ChatView {
             Does::Write(_) if matches!(commands::wanted(&text), Some(Wanted::Command(name)) if whole(name)) => return false,
             Does::Write(text) => self.write(text, window, cx),
             Does::Send(_) if self.pictures > 0 => {
-                self.problem = Some("Send the pictures first. They are in Claude's prompt already.".into());
+                self.problem = Some(format!("Send the pictures first. They are in {}'s prompt already.", self.agent.name()).into());
                 cx.notify();
             }
             Does::Send(text) => {
                 self.close_models(cx);
-                // Without a choice Claude may show a menu of its own, on the terminal.
+                // Without a choice the agent may show a menu of its own, on the terminal.
                 let menu = !text.contains(' ');
                 if self.say(text, menu, cx) && self.written(cx).starts_with('/') {
                     self.write(String::new(), window, cx);
@@ -264,7 +269,7 @@ impl ChatView {
             MenuKey::Up => self.picker.at = self.picker.at.checked_sub(1).unwrap_or(last),
             MenuKey::Down => self.picker.at = if self.picker.at < last { self.picker.at + 1 } else { 0 },
             MenuKey::Close => (self.picker.shut, self.picker.models) = (!self.picker.models, false),
-            // Only writes what Return would have Claude do.
+            // Only writes what Return would have the agent do.
             MenuKey::Complete => match entries.into_iter().nth(self.picker.at).map(|entry| entry.does) {
                 Some(Does::Write(text) | Does::Send(text)) => self.write(text, window, cx),
                 None => {}
@@ -277,15 +282,19 @@ impl ChatView {
 
     /// What there is to know about the menu that is open.
     fn menu_note(&self, cx: &App) -> &'static str {
+        let models = match self.agent {
+            Agent::Claude => "Also the default for new conversations, as with /model in the terminal",
+            Agent::Codex => "For this conversation",
+        };
         match commands::wanted(&self.written(cx)) {
-            _ if self.picker.models => "Also the default for new conversations, as with /model in the terminal",
-            Some(Wanted::After("model", _)) => "Also the default for new conversations, as with /model in the terminal",
+            _ if self.picker.models => models,
+            Some(Wanted::After("model", _)) => models,
             Some(Wanted::After("resume" | "continue", _)) => match &self.picker.past {
                 None => "Looking for the conversations of this folder…",
                 Some(past) if past.is_empty() => "This folder has no other conversation",
                 Some(_) => "Goes on with that conversation in this terminal",
             },
-            Some(Wanted::Command(_)) if self.picker.asking.is_some() => "Asking Claude Code for the rest of its commands…",
+            Some(Wanted::Command(_)) if self.picker.asking.is_some() => "Asking for the rest of its commands…",
             _ => "↑ and ↓ move, Return or Tab picks, Escape closes",
         }
     }
