@@ -25,8 +25,9 @@ use super::mouse::{self, Wheel};
 use super::status::Status;
 use super::{GridSize, Session};
 use crate::bindings::{self, Scope};
+use crate::chat::find::{self, Agent};
 use crate::chat::view::{ChatView, Draft};
-use crate::chat::{find, prompt, transcript};
+use crate::chat::{prompt, transcript};
 use crate::explorer::DraggedPath;
 use crate::settings::Settings;
 use crate::store::TerminalState;
@@ -49,7 +50,17 @@ const AGENT_STARTS: Duration = Duration::from_secs(8);
 /// Between a message typed for an agent and the Return that sends it: together they would be taken for a paste.
 const BEFORE_RETURN: Duration = Duration::from_millis(150);
 /// Why a message isn't sent while an agent asks something.
-pub const ASKING: &str = "Claude is asking something. Answer that first.";
+pub fn asking(agent: Agent) -> String {
+    format!("{} is asking something. Answer that first.", agent.name())
+}
+
+/// What there is to find an agent's conversation by.
+pub struct Seen {
+    pub pids: Vec<u32>,
+    /// What its terminal shows, down to its prompt.
+    pub screen: String,
+}
+
 /// How many times as long an agent has to show in its prompt what was typed. A busy one draws late.
 const TAKES: usize = 20;
 
@@ -143,7 +154,7 @@ pub struct TerminalView {
     /// When its program began to work, without what it asked in between.
     working_since: Option<Instant>,
     /// The program in front is an agent that can be shown as a chat, and when that program began.
-    agent: bool,
+    agent: Option<Agent>,
     began: Instant,
     /// Shown in place of the terminal.
     chat: Option<Entity<ChatView>>,
@@ -216,7 +227,7 @@ impl TerminalView {
             height: Rc::default(),
             visible: false,
             working_since: None,
-            agent: false,
+            agent: None,
             began: Instant::now(),
             chat: None,
             draft: Draft::default(),
@@ -510,7 +521,7 @@ impl TerminalView {
         // Only the terminal on screen shows whether it can be a chat.
         if self.visible {
             // One with a folder of its own takes a closer look, which only a program that just began is worth.
-            self.look_for_agent(self.agent || self.began.elapsed() < AGENT_STARTS, cx);
+            self.look_for_agent(self.agent.is_some() || self.began.elapsed() < AGENT_STARTS, cx);
         }
         let Some(session) = &self.session else { return false };
         let quiet = self.last_output.elapsed() >= Duration::from_millis(300);
@@ -528,7 +539,7 @@ impl TerminalView {
         }
         if process.is_some() {
             // A program is running: the shell's folder cannot change meanwhile. It may yet be an agent.
-            return self.visible && !self.agent && self.began.elapsed() < AGENT_STARTS;
+            return self.visible && self.agent.is_none() && self.began.elapsed() < AGENT_STARTS;
         }
         // The shell is at its prompt and output has paused. Reading its folder is a system call,
         // so do it every time; git is asked only when the folder changed or a command finished.
@@ -586,11 +597,12 @@ impl TerminalView {
     // ---------- its agent, and the chat ----------
 
     fn look_for_agent(&mut self, closely: bool, cx: &mut Context<Self>) {
-        let agent = self.session.as_ref().is_some_and(|s| find::home(&s.foreground_pids(), closely).is_some());
+        let agent = self.session.as_ref().and_then(|s| find::agent(&s.foreground_pids(), closely));
         if agent != self.agent {
             self.agent = agent;
             cx.emit(TerminalEvent::Status);
-            if !agent && let Some(chat) = self.chat.take() {
+            // Also when another took its place at once: that is another conversation.
+            if let Some(chat) = self.chat.take() {
                 // What is written stays for the next one. The pictures went with this one.
                 self.draft = Draft { pictures: 0, ..chat.read(cx).draft(cx) };
                 self.said = None;
@@ -600,8 +612,8 @@ impl TerminalView {
         }
     }
 
-    /// Whether the program in front can be shown as a chat.
-    pub fn has_agent(&self) -> bool {
+    /// The program in front, when it can be shown as a chat.
+    pub fn agent(&self) -> Option<Agent> {
         self.agent
     }
 
@@ -633,9 +645,9 @@ impl TerminalView {
             self.draft = chat.read(cx).draft(cx);
         } else {
             self.look_for_agent(true, cx);
-            if self.agent {
+            if let Some(agent) = self.agent {
                 let (terminal, draft) = (cx.weak_entity(), std::mem::take(&mut self.draft));
-                self.chat = Some(cx.new(|cx| ChatView::new(terminal, draft, window, cx)));
+                self.chat = Some(cx.new(|cx| ChatView::new(agent, terminal, draft, window, cx)));
                 self.tell_chat(cx);
             }
         }
@@ -651,9 +663,22 @@ impl TerminalView {
         }
     }
 
+    pub fn seen(&self) -> Seen {
+        let screen = self.agent_screen().map(|(mut lines, prompt)| {
+            lines.truncate(prompt.map_or(lines.len(), |prompt| prompt.top));
+            lines.iter().map(|line| line.all.trim_end()).collect::<Vec<_>>().join("\n")
+        });
+        Seen { pids: self.agent_pids(), screen: screen.unwrap_or_default() }
+    }
+
     /// What is written in the agent's own prompt. None when the prompt isn't on its screen.
     pub fn agent_prompt(&self) -> Option<String> {
-        let term = self.session.as_ref()?.term.lock();
+        self.agent_screen()?.1.map(|prompt| prompt.text)
+    }
+
+    /// What the agent has drawn, wherever the terminal is scrolled to, and where its prompt is in that.
+    fn agent_screen(&self) -> Option<(Vec<prompt::Line>, Option<prompt::Prompt>)> {
+        let (agent, term) = (self.agent?, self.session.as_ref()?.term.lock());
         let grid = term.grid();
         let read = |row: i32| {
             let mut line = prompt::Line::default();
@@ -667,7 +692,10 @@ impl TerminalView {
             }
             line
         };
-        prompt::written(&(0..term.screen_lines() as i32).map(read).collect::<Vec<_>>())
+        let lines: Vec<_> = (0..term.screen_lines() as i32).map(read).collect();
+        let cursor = term.mode().contains(TermMode::SHOW_CURSOR).then(|| grid.cursor.point.line.0.max(0) as usize);
+        let prompt = prompt::find(agent, &lines, cursor);
+        Some((lines, prompt))
     }
 
     /// Whether the agent takes a message although it told the terminal that it waits for the user: it does after an
@@ -678,41 +706,51 @@ impl TerminalView {
 
     /// Whether what is typed now would reach the agent's prompt. In the shell it would be a command, and what the agent
     /// asks would take its Return for an answer. Reads small files.
-    fn can_say(&self) -> Result<(), &'static str> {
-        let pids = self.agent_pids();
-        match find::home(&pids, true).and_then(|home| find::running(&home, &pids)) {
-            None => Err("Claude has ended, so this wasn't sent."),
-            Some(agent) if agent.waiting || self.status == Status::Waiting && !self.prompt_is_open(&agent) => Err(ASKING),
+    fn can_say(&self) -> Result<(), String> {
+        match find::running(&self.agent_pids()) {
+            None => Err(format!("{} has ended, so this wasn't sent.", self.agent_name())),
+            Some(running) if running.waiting || self.status == Status::Waiting && !self.prompt_is_open(&running) => Err(asking(running.agent)),
             Some(_) => Ok(()),
         }
     }
 
+    fn agent_name(&self) -> &'static str {
+        self.agent.map_or("The agent", Agent::name)
+    }
+
     /// Type a message to the agent and send it, or say why not. How it went, the chat is told a moment later
     /// (`ChatView::said`).
-    pub fn say(&mut self, text: &str, cx: &mut Context<Self>) -> Result<(), &'static str> {
+    pub fn say(&mut self, text: &str, cx: &mut Context<Self>) -> Result<(), String> {
         if self.saying.is_some() {
-            return Err("The last message is still being sent.");
+            return Err("The last message is still being sent.".into());
         }
         self.can_say()?;
-        let there = self.agent_prompt().ok_or("Claude's prompt isn't on its screen. Go on in the terminal.")?;
-        // Pictures pasted for this message are there already. One the chat sent, which Claude gave back when it was
+        let there = self.agent_prompt().ok_or_else(|| format!("{}'s prompt isn't on its screen. Go on in the terminal.", self.agent_name()))?;
+        // Pictures pasted for this message are there already. One the chat sent, which the agent gave back when it was
         // stopped, is in the way.
         let given_back = !there.is_empty() && self.said.as_ref().is_some_and(|said| prompt::same(said, &there));
         if !given_back && !transcript::without_marks(&there).trim().is_empty() {
-            return Err("Something is written in Claude's own prompt. Send or delete it there first.");
+            return Err(format!("Something is written in {}'s own prompt. Send or delete it there first.", self.agent_name()));
         }
+        let mut takes_pastes = false;
         if let Some(s) = &self.session {
-            s.term.lock().scroll_display(Scroll::Bottom);
+            let mut term = s.term.lock();
+            term.scroll_display(Scroll::Bottom);
+            takes_pastes = term.mode().contains(TermMode::BRACKETED_PASTE);
         }
         self.said = Some(text.to_string());
-        let typed = keys::typed_bytes(text);
+        // A command is one when it is typed.
+        let pasted = self.agent == Some(Agent::Codex) && takes_pastes && !text.starts_with(['/', '!']);
+        let typed = if pasted { keys::pasted_message(text) } else { keys::typed_bytes(text) };
         self.saying = Some(cx.spawn(async move |this, cx| {
             let mut there = there;
             let mut outcome = Ok(());
             if given_back {
                 // Each deletes a line, or the break before it.
                 let lines = 2 * there.lines().count() + 1;
-                let _ = this.update(cx, |this, _| this.write(b"\x15".repeat(lines)));
+                // The mark of a command to the shell takes one more key.
+                let keys = [b"\x15".repeat(lines), if there.starts_with('!') { b"\x7f".to_vec() } else { vec![] }].concat();
+                let _ = this.update(cx, |this, _| this.write(keys));
                 outcome = Self::prompt_is(&this, |now| now.is_empty(), cx).await;
                 there.clear();
             }
@@ -736,16 +774,17 @@ impl TerminalView {
 
     /// Wait for the agent to have drawn its prompt as it should be after what was typed. That it isn't means something
     /// else took it.
-    async fn prompt_is(this: &WeakEntity<Self>, wanted: impl Fn(&str) -> bool, cx: &mut AsyncApp) -> Result<(), &'static str> {
-        const NOT_TAKEN: &str = "Claude didn't take this message. Look at its terminal, then send it again.";
+    async fn prompt_is(this: &WeakEntity<Self>, wanted: impl Fn(&str) -> bool, cx: &mut AsyncApp) -> Result<(), String> {
+        let name = this.read_with(cx, |this, _| this.agent_name()).unwrap_or("The agent");
+        let not_taken = || format!("{name} didn't take this message. Look at its terminal, then send it again.");
         for _ in 0..TAKES {
             cx.background_executor().timer(BEFORE_RETURN).await;
-            let now = this.update(cx, |this, _| this.can_say().map(|()| this.agent_prompt())).map_err(|_| NOT_TAKEN)??;
+            let now = this.update(cx, |this, _| this.can_say().map(|()| this.agent_prompt())).map_err(|_| not_taken())??;
             if now.is_some_and(|now| wanted(&now)) {
                 return Ok(());
             }
         }
-        Err(NOT_TAKEN)
+        Err(not_taken())
     }
 
     pub fn is_saying(&self) -> bool {
@@ -758,7 +797,7 @@ impl TerminalView {
     }
 
     /// Have the agent take the picture on the clipboard, for the next message.
-    pub fn paste_picture(&mut self) -> Result<(), &'static str> {
+    pub fn paste_picture(&mut self) -> Result<(), String> {
         self.can_say()?;
         self.write(keys::IMAGE_PASTE.to_vec());
         Ok(())
@@ -766,7 +805,7 @@ impl TerminalView {
 
     /// Stop what the agent is doing, as Escape does in its terminal.
     pub fn stop_agent(&mut self) {
-        if self.agent {
+        if self.agent.is_some() {
             self.write(b"\x1b".to_vec());
         }
     }

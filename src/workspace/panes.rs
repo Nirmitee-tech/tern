@@ -322,9 +322,7 @@ impl WorkspaceView {
     pub(super) fn chat_switch(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let terminal = self.terminals.get(self.active?)?.read(cx);
         let on = terminal.chat().is_some();
-        if !terminal.has_agent() {
-            return None;
-        }
+        let agent = terminal.agent()?;
         let side = |id: &'static str, icon: &'static str, label: &'static str, chosen: bool| {
             div()
                 .id(id)
@@ -350,7 +348,7 @@ impl WorkspaceView {
             .border_1()
             .border_color(c(theme::LINE_STRONG))
             .hover(|s| s.border_color(c(theme::BORDER_HOVER)))
-            .tooltip(ui::tooltip(bindings::tip(if on { "Show the terminal" } else { "Show Claude Code as a chat" }, "toggleChat", cx)))
+            .tooltip(ui::tooltip(bindings::tip(if on { "Show the terminal".into() } else { format!("Show {} as a chat", agent.program()) }, "toggleChat", cx)))
             .child(side("chat-switch-terminal", "icons/terminal.svg", "Terminal", !on))
             .child(side("chat-switch-chat", "icons/message-square.svg", "Chat", on));
         Some(switch.on_click(cx.listener(|this, _, window, cx| this.toggle_chat(window, cx))).into_any_element())
@@ -363,8 +361,8 @@ impl WorkspaceView {
         if terminal.read(cx).chat().is_some() {
             // It would lie over the field to write in.
             self.notice = None;
-        } else if !terminal.read(cx).has_agent() {
-            self.show_notice("A chat needs Claude Code running in this terminal. Start it with: claude", true, cx);
+        } else if terminal.read(cx).agent().is_none() {
+            self.show_notice("A chat needs Claude Code or Codex running in this terminal. Start it with: claude or codex", true, cx);
         }
         window.focus(&terminal.focus_handle(cx), cx);
         cx.notify();

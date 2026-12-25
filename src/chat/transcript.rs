@@ -1,7 +1,6 @@
 //! The conversation Claude Code saves as it works: a file with one JSON value on each line, only ever added to. The
 //! format isn't an official one, so a line that isn't understood is left out, never an error.
 
-use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
@@ -12,9 +11,9 @@ use super::commands::model_name;
 use crate::markdown::Block;
 
 /// How much of the end of a file is read at first: these files grow past 100 MB.
-const TAIL: u64 = 4 * 1024 * 1024;
+pub const TAIL: u64 = 4 * 1024 * 1024;
 /// The most of a command, or another step's detail, that is kept, in characters.
-const DETAIL: usize = 2_000;
+pub const DETAIL: usize = 2_000;
 /// The longest answer of a command that is shown.
 const ANSWER: usize = 200;
 
@@ -41,12 +40,16 @@ pub enum Item {
         failed: bool,
         edits: Vec<Edit>,
     },
+    /// The step with this id, which had begun, is over. What came of it is said by others.
+    Over(String),
+    /// The conversation was taken back to before its last so many prompts.
+    Back(usize),
     Note(String),
     /// The model that answers from here on, by the name people know.
     Model(String),
 }
 
-/// Something Claude did, such as running a command.
+/// Something the agent did, such as running a command.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Step {
     pub id: String,
@@ -55,7 +58,7 @@ pub struct Step {
     /// The same while it goes on: "Running", "Reading", "Editing".
     pub now: String,
     pub what: String,
-    /// The whole command, when `what` is only what Claude says it is for.
+    /// The whole command, when `what` is only what the agent says it is for.
     pub detail: Option<String>,
     pub file: Option<PathBuf>,
 }
@@ -81,10 +84,12 @@ pub enum Kind {
 
 /// What a line doesn't say itself of the files that were changed.
 pub trait Elsewhere {
-    /// By an agent that Claude started, by the agent's id: it is saved in a file of its own.
+    /// By an agent that this one started, by its id: it is saved in a file of its own.
     fn by_agent(&self, agent: &str) -> Vec<Edit>;
     /// By a command, by its step's id, that ended at this time in this folder.
     fn by_command(&self, step: &str, ended: u64, folder: &Path) -> Vec<Edit>;
+    /// By this command, that ran between two moments in this folder.
+    fn between(&self, command: &str, from: u64, to: u64, folder: &Path) -> Vec<Edit>;
 }
 
 /// What a line of the file adds to the chat: most add nothing.
@@ -390,12 +395,12 @@ pub struct Lines {
     pub lines: Vec<(u64, String)>,
 }
 
-/// The lines after `from`, or those in the last part of the file. The last line may be half written: it is left for
-/// the next time, when it is whole.
-pub fn read(file: &mut File, from: Option<u64>) -> std::io::Result<Lines> {
-    let len = file.metadata()?.len();
+/// The lines after `from`, or those in the last part of the file, of this size. The last line may be half written: it is
+/// left for the next time, when it is whole.
+pub fn read(file: &mut (impl Read + Seek), from: Option<u64>, last: u64) -> std::io::Result<Lines> {
+    let len = file.seek(SeekFrom::End(0))?;
     let from = from.filter(|from| *from <= len);
-    let at = from.unwrap_or(len.saturating_sub(TAIL));
+    let at = from.unwrap_or(len.saturating_sub(last));
     file.seek(SeekFrom::Start(at))?;
     let mut bytes = vec![];
     file.take(len - at).read_to_end(&mut bytes)?;
@@ -416,6 +421,7 @@ pub fn read(file: &mut File, from: Option<u64>) -> std::io::Result<Lines> {
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::fs::File;
     use std::io::Write;
 
     fn of(v: Value) -> Vec<Item> {
@@ -430,6 +436,9 @@ mod tests {
         }
         fn by_command(&self, step: &str, ended: u64, folder: &Path) -> Vec<Edit> {
             if step == "c1" { vec![edit(&format!("{}/{ended}", folder.display()), 0, None, Kind::Changed)] } else { vec![] }
+        }
+        fn between(&self, _: &str, _: u64, _: u64, _: &Path) -> Vec<Edit> {
+            vec![]
         }
     }
 
@@ -649,18 +658,18 @@ mod tests {
         let texts = |lines: &Lines| lines.lines.iter().map(|(_, l)| l.trim_end().to_string()).collect::<Vec<_>>();
         std::fs::write(&path, "one\ntwo\nthr").unwrap();
         let mut file = File::open(&path).unwrap();
-        let first = read(&mut file, None).unwrap();
+        let first = read(&mut file, None, TAIL).unwrap();
         assert_eq!((first.start, texts(&first)), (0, vec!["one".to_string(), "two".into()]), "the last line is only half written");
         let at = first.lines.last().map(|(end, _)| *end);
         std::fs::OpenOptions::new().append(true).open(&path).unwrap().write_all(b"ee\n").unwrap();
-        assert_eq!(texts(&read(&mut file, at).unwrap()), ["three"], "and comes whole the next time");
-        assert_eq!(read(&mut file, Some(14)).unwrap().lines.len(), 0);
+        assert_eq!(texts(&read(&mut file, at, TAIL).unwrap()), ["three"], "and comes whole the next time");
+        assert_eq!(read(&mut file, Some(14), TAIL).unwrap().lines.len(), 0);
         // A long file is begun in the middle, at the next line. One that got shorter is begun again.
         std::fs::write(&path, format!("{}\nlast\n", "x".repeat(TAIL as usize + 10))).unwrap();
-        let tail = read(&mut file, None).unwrap();
+        let tail = read(&mut file, None, TAIL).unwrap();
         assert_eq!((tail.start, texts(&tail)), (TAIL + 11, vec!["last".to_string()]));
         std::fs::write(&path, "new\n").unwrap();
-        assert_eq!(texts(&read(&mut file, Some(500)).unwrap()), ["new"]);
+        assert_eq!(texts(&read(&mut file, Some(500), TAIL).unwrap()), ["new"]);
         std::fs::remove_file(&path).unwrap();
     }
 }

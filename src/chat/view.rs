@@ -1,5 +1,5 @@
-//! Draws a terminal's Claude Code as a chat, in the terminal's place: what the user said on the right, what Claude says
-//! and does on the left, and a field to write in. It holds nothing Claude needs, and what is written in the field is kept
+//! Draws a terminal's agent as a chat, in the terminal's place: what the user said on the right, what the agent says
+//! and does on the left, and a field to write in. It holds nothing the agent needs, and what is written in the field is kept
 //! by the terminal when the chat is closed (`Draft`).
 
 mod picker;
@@ -19,18 +19,25 @@ use picker::{MenuKey, Picker};
 
 use super::rows::{self, Changed, Done, Row, Went};
 use super::transcript::{Item, Kind, Step};
-use super::{Batch, find, prompt::same, read_apart};
+use super::{
+    Batch,
+    codex::Looked,
+    find::{self, Agent},
+    has_grown,
+    prompt::same,
+    read_apart,
+};
 use crate::explorer::DraggedPath;
 use crate::markdown::{self, Target};
 use crate::settings::Settings;
 use crate::terminal::status::Status;
-use crate::terminal::view::{ASKING, TerminalEvent, TerminalView};
+use crate::terminal::view::{TerminalEvent, TerminalView, asking};
 use crate::theme::{self, c, ca};
 use crate::{paths, ui};
 
-/// While Claude prints, how often its conversation is looked at. When it is quiet, nothing looks.
+/// While the agent prints, how often its conversation is looked at. When it is quiet, nothing looks.
 const EVERY: Duration = Duration::from_millis(300);
-/// While Claude works, how often the dots that say so move on.
+/// While it works, how often the dots that say so move on.
 const BEAT: Duration = Duration::from_millis(500);
 /// The widest the conversation gets, and the least space beside it.
 const COLUMN: f32 = 780.;
@@ -43,8 +50,7 @@ const LONG: (usize, usize) = (14, 1_400);
 /// The most of the chat the terminal's piece takes, and the height of the line above it.
 const PIECE: f32 = 0.45;
 const HEAD: f32 = 32.;
-const HINT: &str = "Message Claude, or / for its commands";
-/// The most messages shown that Claude hasn't taken up yet.
+/// The most messages shown that the agent hasn't taken up yet.
 const SENT: usize = 3;
 /// The most changed files a turn lists until all are asked for, and then: every one listed is drawn.
 const FILES: usize = 6;
@@ -58,6 +64,7 @@ pub struct Draft {
 }
 
 pub struct ChatView {
+    agent: Agent,
     terminal: WeakEntity<TerminalView>,
     input: Entity<TextareaState>,
     /// Has the keyboard after a click in the conversation, to copy from it.
@@ -77,7 +84,7 @@ pub struct ChatView {
     show_files: bool,
     /// The conversation shown, and how far its file is read.
     id: Option<String>,
-    at: Option<u64>,
+    read: Option<(PathBuf, u64)>,
     cut: bool,
     /// It has been looked for at least once.
     looked: bool,
@@ -85,17 +92,17 @@ pub struct ChatView {
     asks: bool,
     /// Its prompt is open, though it may have told the terminal that it waits for the user.
     open: bool,
-    /// Pictures pasted for the next message. Claude Code has them already, in its own prompt.
+    /// Pictures pasted for the next message. The agent has them already, in its own prompt.
     pictures: usize,
-    /// Sent, and not in the conversation yet: Claude takes a message up once it is done with the one before.
+    /// Sent, and not in the conversation yet: the agent takes a message up once it is done with the one before.
     sent: Vec<String>,
     /// The terminal's piece was asked for.
     peek: bool,
-    /// It was by a command, which may show a menu there. Once Claude goes on it is of no more use.
+    /// It was by a command, which may show a menu there. Once the agent goes on it is of no more use.
     peek_once: bool,
     /// It was on screen when the chat was last drawn.
     peeked: bool,
-    /// The message being typed for Claude is a command.
+    /// The message being typed for the agent is a command.
     command: bool,
     /// To do once the chat is drawn, which has the window: give the keyboard to the terminal's piece, and put back a
     /// message that couldn't be sent.
@@ -105,7 +112,7 @@ pub struct ChatView {
     /// Something may have been added since the last look.
     due: bool,
     looking: Option<Task<()>>,
-    /// Moves the dots that say Claude is working, while they are on screen.
+    /// Moves the dots that say the agent is working, while they are on screen.
     beating: Option<Task<()>>,
     beat: usize,
     _input: Subscription,
@@ -118,8 +125,9 @@ impl Focusable for ChatView {
 }
 
 impl ChatView {
-    pub fn new(terminal: WeakEntity<TerminalView>, draft: Draft, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 10).submit_on_enter(true).placeholder(HINT));
+    pub fn new(agent: Agent, terminal: WeakEntity<TerminalView>, draft: Draft, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let hint = format!("Message {}, or / for its commands", agent.name());
+        let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 10).submit_on_enter(true).placeholder(hint));
         input.update(cx, |input, cx| input.set_value(draft.text, window, cx));
         let _input = cx.subscribe_in(&input, window, |this, _, e: &InputEvent, window, cx| match e {
             InputEvent::PressEnter { shift: false, .. } => this.send(window, cx),
@@ -130,6 +138,7 @@ impl ChatView {
             _ => {}
         });
         ChatView {
+            agent,
             terminal,
             input,
             page: cx.focus_handle(),
@@ -137,13 +146,13 @@ impl ChatView {
             rows: vec![],
             begun: vec![],
             model: None,
-            picker: Picker::default(),
+            picker: Picker::new(agent),
             near: HashMap::new(),
             drawn: vec![],
             files: vec![],
             show_files: false,
             id: None,
-            at: None,
+            read: None,
             cut: false,
             looked: false,
             asks: false,
@@ -176,7 +185,7 @@ impl ChatView {
 
     // ---------- following the conversation ----------
 
-    /// Look for what is new, now and until the terminal has been quiet for a moment: Claude may save a reply just after
+    /// Look for what is new, now and until the terminal has been quiet for a moment: the agent may save a reply just after
     /// it has drawn it.
     pub fn look(&mut self, cx: &mut Context<Self>) {
         self.due = true;
@@ -184,25 +193,29 @@ impl ChatView {
             return;
         }
         self.looking = Some(cx.spawn(async move |this, cx| {
-            let (mut quiet, mut busy) = (0, false);
+            let (mut quiet, mut busy, mut looked) = (0, false, Looked::default());
             while quiet < 3 {
-                let Ok(Some(pids)) = this.update(cx, |this, cx| {
+                let Ok(Some((seen, working, id, read))) = this.update(cx, |this, cx| {
                     quiet = if std::mem::take(&mut this.due) { 0 } else { quiet + 1 };
-                    Some((this.terminal.upgrade()?.read(cx).agent_pids(), this.id.clone(), this.at))
+                    let terminal = this.terminal.upgrade()?;
+                    let terminal = terminal.read(cx);
+                    Some((terminal.seen(), terminal.status == Status::Working, this.id.clone(), this.read.clone()))
                 }) else {
                     break;
                 };
-                let (pids, id, at) = pids;
-                let found = cx.background_spawn(async move {
-                    let running = find::running(&find::home(&pids, true)?, &pids)?;
-                    // Another conversation is read from its own start.
-                    let at = at.filter(|_| id.as_ref() == Some(&running.id));
-                    let grown = |file: &PathBuf| std::fs::metadata(file).is_ok_and(|m| Some(m.len()) != at);
-                    let batch = running.file.as_ref().filter(|file| grown(file)).and_then(|file| read_apart(file, at));
-                    Some((running, batch))
+                let background = cx.background_spawn(async move {
+                    let running = find::running(&seen.pids).map(|running| running.conversation(&seen.screen, id.as_deref(), &mut looked));
+                    let found = running.map(|running| {
+                        // Another file is read from its own start.
+                        let at = read.filter(|(file, _)| running.file.as_ref() == Some(file)).map(|(_, at)| at);
+                        let batch = running.file.as_ref().filter(|file| has_grown(file, at)).and_then(|file| read_apart(running.agent, file, at));
+                        (running, batch)
+                    });
+                    (found, looked)
                 });
-                let found = found.await;
-                busy = found.as_ref().is_some_and(|(running, _)| running.busy || running.waiting);
+                let found;
+                (found, looked) = background.await;
+                busy = working || found.as_ref().is_some_and(|(running, _)| running.busy || running.waiting);
                 if this.update(cx, |this, cx| this.found(found, cx)).is_err() {
                     break;
                 }
@@ -220,7 +233,7 @@ impl ChatView {
         }));
     }
 
-    /// Claude is at rest, so nothing it was sent is still to come: a menu's command isn't saved, and a message still in
+    /// The agent is at rest, so nothing it was sent is still to come: a menu's command isn't saved, and a message still in
     /// its prompt wasn't taken.
     fn settle(&mut self, cx: &mut Context<Self>) {
         let (saying, held) = self.terminal.upgrade().map_or((false, false), |t| (t.read(cx).is_saying(), t.read(cx).holds_message()));
@@ -230,12 +243,12 @@ impl ChatView {
         let last = self.sent.pop().filter(|_| held);
         self.sent.clear();
         if let Some(text) = last {
-            self.give_back(text, "Claude didn't take this message. Send it again.", cx);
+            self.give_back(text, format!("{} didn't take this message. Send it again.", self.agent.name()), cx);
         }
         cx.notify();
     }
 
-    fn give_back(&mut self, text: String, why: &'static str, cx: &mut Context<Self>) {
+    fn give_back(&mut self, text: String, why: String, cx: &mut Context<Self>) {
         // Unless something else has been written since.
         if self.input.read(cx).value().trim().is_empty() {
             self.back = Some(text);
@@ -258,13 +271,17 @@ impl ChatView {
         if std::mem::replace(&mut self.asks, running.waiting) && !running.waiting {
             self.end_command();
             // Not another reason, which may have come since.
-            self.problem.take_if(|why| why.as_ref() == ASKING);
+            let asking = asking(self.agent);
+            self.problem.take_if(|why| why.as_ref() == asking);
         }
         if self.id.as_ref() != Some(&running.id) {
-            self.id = Some(running.id);
-            self.at = None;
-            self.sent.clear();
-            self.end_command();
+            let before = self.id.replace(running.id);
+            self.read = None;
+            // The first message makes the conversation: it isn't one of another.
+            if before.is_none_or(|id| !id.is_empty()) {
+                self.sent.clear();
+                self.end_command();
+            }
             self.clear();
             changed = true;
         }
@@ -273,7 +290,7 @@ impl ChatView {
                 self.clear();
                 self.cut = batch.cut;
             }
-            self.at = Some(batch.at);
+            self.read = running.file.map(|file| (file, batch.at));
             changed |= !batch.items.is_empty();
             self.add(batch.items);
         }
@@ -319,7 +336,7 @@ impl ChatView {
         self.files = rows::changed(&self.rows);
     }
 
-    /// Claude goes on, so what a command showed on the terminal's piece is over.
+    /// The agent goes on, so what a command showed on the terminal's piece is over.
     fn end_command(&mut self) {
         if std::mem::take(&mut self.peek_once) {
             self.peek = false;
@@ -334,7 +351,7 @@ impl ChatView {
         }
         let text = self.input.read(cx).value().trim().to_string();
         if text.is_empty() && self.pictures == 0 {
-            // With nothing to send, Return goes to what Claude asks.
+            // With nothing to send, Return goes to what the agent asks.
             self.to_piece = self.shows_terminal(self.status(cx));
             return cx.notify();
         }
@@ -345,22 +362,23 @@ impl ChatView {
         }
     }
 
-    /// Have Claude told this. `command` when it may show a menu of its own for it. Whether that goes well, `said` is told.
+    /// Have the agent told this. `command` when it may show a menu of its own for it. Whether that goes well, `said` is told.
     fn say(&mut self, text: String, command: bool, cx: &mut Context<Self>) -> bool {
-        let said = self.terminal.update(cx, |terminal, cx| terminal.say(&text, cx)).unwrap_or(Err("This terminal is closed."));
+        let said = self.terminal.update(cx, |terminal, cx| terminal.say(&text, cx)).unwrap_or_else(|_| Err("This terminal is closed.".into()));
+        let sent = said.is_ok();
         self.problem = said.err().map(SharedString::from);
-        if said.is_ok() {
+        if sent {
             self.command = command;
             self.sent.push(text);
             self.pictures = 0;
             self.list.scroll_to_end();
         }
         cx.notify();
-        said.is_ok()
+        sent
     }
 
     /// How sending the last message went.
-    pub fn said(&mut self, outcome: Result<(), &'static str>, cx: &mut Context<Self>) {
+    pub fn said(&mut self, outcome: Result<(), String>, cx: &mut Context<Self>) {
         match outcome {
             // Many commands answer with a menu, which is only on the terminal's screen.
             Ok(()) if self.command => {
@@ -387,7 +405,7 @@ impl ChatView {
         }
         let picture = item.text().is_none() && item.entries().iter().any(|e| matches!(e, ClipboardEntry::Image(_)));
         if picture {
-            let pasted = self.terminal.update(cx, |terminal, _| terminal.paste_picture()).unwrap_or(Err("This terminal is closed."));
+            let pasted = self.terminal.update(cx, |terminal, _| terminal.paste_picture()).unwrap_or_else(|_| Err("This terminal is closed.".into()));
             match pasted {
                 Ok(()) => self.pictures += 1,
                 Err(why) => self.problem = Some(why.into()),
@@ -495,7 +513,7 @@ impl ChatView {
         div().group(group).w_full().flex().justify_end().items_end().gap(px(4.)).child(copy).child(bubble).into_any_element()
     }
 
-    /// What Claude said, formatted, at the left.
+    /// What the agent said, formatted, at the left.
     fn reply(&mut self, ix: usize, text: String, blocks: Option<Vec<markdown::Block>>, cx: &mut Context<Self>) -> AnyElement {
         let body = match blocks {
             Some(blocks) => {
@@ -672,16 +690,16 @@ impl ChatView {
         Some(div().pb(px(6.)).child(head).child(list).into_any_element())
     }
 
-    /// That Claude is working, and at what, under the last that was said. Something always moves there while it does.
-    fn working(&self, status: Status, cx: &App) -> Option<(&'static str, Option<String>)> {
+    /// That the agent is working, and at what, under the last that was said. Something always moves there while it does.
+    fn working(&self, status: Status, cx: &App) -> Option<(String, Option<String>)> {
         match status {
             Status::Working => {
                 let folder = self.folder(cx);
                 let step = self.begun.last().or_else(|| Some(&rows::live(&self.rows)?.1.step));
-                Some(("Claude is working", step.map(|step| rows::doing(step, &folder))))
+                Some((format!("{} is working", self.agent.name()), step.map(|step| rows::doing(step, &folder))))
             }
             Status::Waiting => None,
-            _ => (!self.sent.is_empty()).then_some(("Sending", None)),
+            _ => (!self.sent.is_empty()).then(|| ("Sending".into(), None)),
         }
     }
 
@@ -732,15 +750,16 @@ impl ChatView {
         }));
     }
 
-    /// The end of the terminal's screen, to answer in what Claude asks there.
+    /// The end of the terminal's screen, to answer in what the agent asks there.
     fn piece(&self, asked: bool, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (screen, height) = self.terminal.update(cx, |terminal, cx| terminal.piece(window, cx)).ok()?;
         let here = self.terminal.upgrade().is_some_and(|t| t.read(cx).screen_focus().is_focused(window));
         let title = match (asked, here) {
-            (true, true) => "Claude is asking. Answer with the arrow keys and Return.",
-            (true, false) => "Claude is asking. Click here to answer, or press Return in the empty field below.",
-            (false, _) => "Claude's terminal",
+            (true, true) => " is asking. Answer with the arrow keys and Return.",
+            (true, false) => " is asking. Click here to answer, or press Return in the empty field below.",
+            (false, _) => "'s terminal",
         };
+        let title = format!("{}{title}", self.agent.name());
         let hide = ui::small_button("chat-piece-hide", "Hide").on_click(cx.listener(|this, _, window, cx| {
             (this.peek, this.peek_once) = (false, false);
             window.focus(&this.input.focus_handle(cx), cx);
@@ -783,17 +802,19 @@ impl ChatView {
         };
         let doing = div().flex_1().min_w_0().truncate().text_color(c(if self.problem.is_some() { theme::RED } else { theme::MUTED })).child(doing);
         let peek = (!asked && !self.peek).then(|| {
-            ui::small_button("chat-peek", "Show terminal").tooltip(ui::tooltip("Show the end of Claude's terminal here")).on_click(cx.listener(
-                |this, _, _, cx| {
+            ui::small_button("chat-peek", "Show terminal").tooltip(ui::tooltip(format!("Show the end of {}'s terminal here", self.agent.name()))).on_click(
+                cx.listener(|this, _, _, cx| {
                     this.peek = true;
                     // Someone in the middle of a message goes on with it.
                     this.to_piece = this.input.read(cx).value().is_empty();
                     cx.notify();
-                },
-            ))
+                }),
+            )
         });
         let stop = working.then(|| {
-            ui::small_button("chat-stop", "Stop").tooltip(ui::tooltip("Stop Claude, as Escape does")).on_click(cx.listener(|this, _, _, cx| this.stop(cx)))
+            ui::small_button("chat-stop", "Stop")
+                .tooltip(ui::tooltip(format!("Stop {}, as Escape does", self.agent.name())))
+                .on_click(cx.listener(|this, _, _, cx| this.stop(cx)))
         });
         let send = ui::small_button("chat-send", "Send")
             .bg(c(theme::AMBER))
@@ -878,7 +899,7 @@ impl ChatView {
         serde_json::json!({
             "rows": rows, "near": self.near.len(), "drawn": self.drawn.len(),
             "files": self.files.iter().map(told).collect::<Vec<_>>(), "allFiles": !self.files.is_empty() && rows::more_than_last(&self.rows),
-            "working": self.working(self.status(cx), cx).map(|(said, at)| at.map_or(said.to_string(), |at| format!("{said}: {at}"))), "beat": self.beat, "beating": self.beating.is_some(),
+            "working": self.working(self.status(cx), cx).map(|(said, at)| at.map_or(said.clone(), |at| format!("{said}: {at}"))), "beat": self.beat, "beating": self.beating.is_some(),
             "status": format!("{:?}", self.status(cx)), "terminal": self.shows_terminal(self.status(cx)), "sent": self.sent, "cut": self.cut,
             "menu": self.menu_state(cx), "model": self.model,
             "problem": self.problem, "draft": self.back, "written": self.input.read(cx).value().to_string(), "looking": self.looking.is_some(), "conversation": self.id,
@@ -927,7 +948,7 @@ impl Render for ChatView {
         if let Some(text) = self.back.take() {
             self.input.update(cx, |input, cx| input.set_value(text, window, cx));
         }
-        // The keyboard never goes to what Claude asks by itself: someone writing would answer it with their Return. It
+        // The keyboard never goes to what the agent asks by itself: someone writing would answer it with their Return. It
         // comes back to the field by itself once that is answered.
         let ended = std::mem::replace(&mut self.peeked, peeks) && !peeks;
         let to_piece = std::mem::take(&mut self.to_piece) && peeks && self.input.read(cx).value().is_empty();
@@ -956,7 +977,11 @@ impl Render for ChatView {
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.close_models(cx)))
             .vertical_scrollbar(&self.list);
         let page = if empty {
-            let text = if self.looked { "Nothing has been said yet. Ask Claude something below." } else { "Reading the conversation…" };
+            let text = if self.looked {
+                format!("Nothing has been said yet. Ask {} something below.", self.agent.name())
+            } else {
+                "Reading the conversation…".into()
+            };
             page.flex().items_center().justify_center().p(px(24.)).text_color(c(theme::MUTED)).child(text)
         } else {
             page.child(container_query(move |size, _, _| {
@@ -964,7 +989,7 @@ impl Render for ChatView {
             }))
         };
         let cut = self.cut.then(|| note("Earlier messages aren't shown here. The terminal has them.".into()).into_any_element());
-        // What Claude hasn't taken up yet stays in sight, above the field.
+        // What the agent hasn't taken up yet stays in sight, above the field.
         let sent = self.sent.iter().skip(self.sent.len().saturating_sub(SENT)).map(|text| {
             let text = cut_short(text);
             div()
@@ -1069,7 +1094,7 @@ fn cut_short(text: &str) -> String {
     if line.len() == text.len() && line.chars().count() <= 200 { line.into() } else { format!("{}…", line.chars().take(200).collect::<String>().trim_end()) }
 }
 
-/// The file and line of a link as Claude writes them: `src/a.rs#L42`, `src/a.rs:42`.
+/// The file and line of a link as agents write them: `src/a.rs#L42`, `src/a.rs:42`.
 fn file_link(url: &str) -> (String, Option<u32>) {
     if url.contains("://") {
         return (url.into(), None);
