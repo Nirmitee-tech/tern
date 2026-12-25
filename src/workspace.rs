@@ -556,6 +556,16 @@ impl WorkspaceView {
                     }
                 });
             }
+            TerminalEvent::OpenChange { path, line } => self.open_change(path.clone(), *line, cx),
+            TerminalEvent::ChatEnded(chat) => {
+                let chat = chat.clone();
+                self.later(cx, move |this, window, cx| {
+                    // Not from the editor or another terminal: what is written there would go on in a shell.
+                    if chat.read(cx).has_keyboard(window, cx) {
+                        this.focus_active(window, cx);
+                    }
+                });
+            }
             TerminalEvent::Notice(text) => self.show_notice(text, true, cx),
         }
     }
@@ -581,6 +591,33 @@ impl WorkspaceView {
     fn open_file(&mut self, path: PathBuf, line: Option<(u32, u32)>, cx: &mut Context<Self>) {
         self.leave_settings(cx);
         self.later(cx, move |this, window, cx| this.pane.editor.update(cx, |ed, cx| ed.open(path, line, true, window, cx)));
+    }
+
+    /// Show what changed in a file since the last commit, or the file at `line` when git has nothing to compare it with.
+    fn open_change(&mut self, path: PathBuf, line: u32, cx: &mut Context<Self>) {
+        let look = cx.background_spawn({
+            let path = path.clone();
+            async move {
+                let root = git::head(path.parent()?).0?;
+                // Git names the folder as it is on the disk.
+                let file = path.canonicalize().ok()?;
+                let name = file.strip_prefix(root.canonicalize().ok()?).ok()?.to_str()?.to_string();
+                let file = git::status_of(&root, &name)?.files.into_iter().find(|f| f.path == name && f.kind == git::Kind::Tracked)?;
+                Some((root, file))
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let change = look.await;
+            let _ = this.update(cx, |this, cx| match change {
+                Some((root, file)) => {
+                    this.leave_settings(cx);
+                    this.pane.editor.update(cx, |ed, cx| ed.open_diff(root, file, git::DiffBase::All, cx));
+                }
+                None if path.is_file() => this.open_file(path, Some((line, 1)), cx),
+                None => this.show_notice(format!("There is no file {} any more.", paths::tildify(&path, &paths::home())), true, cx),
+            });
+        })
+        .detach();
     }
 
     /// Show a file clicked in the file browser in the shown project's preview tab.
@@ -2902,6 +2939,7 @@ impl WorkspaceView {
                     "color": t.state.color, "group": t.state.group,
                     "process": t.info.process, "status": format!("{:?}", t.status), "active": self.active == Some(i), "screen": t.screen_text(), "selection": t.selection_text(), "grid": t.grid_layout(), "link": t.link_text(), "lookingForLink": t.is_looking(),
                     "suggestions": suggestions, "suggested": suggested,
+                    "agent": t.has_agent(), "chat": t.chat().map(|chat| chat.read(cx).test_state(cx)),
                 })
             })
             .collect();
@@ -3007,6 +3045,17 @@ impl WorkspaceView {
                     }
                     None => serde_json::json!({"error": "no terminal"}),
                 }
+            }
+            "chat" => {
+                // The chat of the active terminal: "toggle" it, or what `ChatView::test_op` does.
+                let Some(t) = self.active.and_then(|i| self.terminals.get(i)).cloned() else { return serde_json::json!({"error": "no terminal"}) };
+                let chat = t.read(cx).chat().cloned();
+                match chat {
+                    _ if req["op"] == "toggle" => self.toggle_chat(window, cx),
+                    Some(chat) => chat.update(cx, |chat, cx| chat.test_op(req, window, cx)),
+                    None => return serde_json::json!({"error": "no chat"}),
+                }
+                ok
             }
             "tab" => {
                 // Tab menu operations, by terminal index.
@@ -4340,6 +4389,7 @@ impl WorkspaceView {
             // With no task in Focus Mode there is nothing to add a tab to.
             .when(!self.ws.focus.on || self.ws.focus.shown.is_some(), |d| d.child(new_button))
             .child(div().flex_1())
+            .children(self.chat_switch(cx))
             .children(self.split_button(cx))
             .children(ui::drop_light(cx))
             .child(bindings::layer(Scope::TerminalTabs, |_, _| {}))
@@ -4672,6 +4722,7 @@ impl Render for WorkspaceView {
             .on_action(cx.listener(|this, _: &ToggleRemote, window, cx| this.toggle_remote(window, cx)))
             .on_action(cx.listener(|this, _: &NextTerminal, window, cx| this.cycle(1, window, cx)))
             .on_action(cx.listener(|this, _: &SplitTerminal, _, cx| this.split(cx)))
+            .on_action(cx.listener(|this, _: &ToggleChat, window, cx| this.toggle_chat(window, cx)))
             .on_action(cx.listener(|this, _: &NextPane, window, cx| this.step_pane(1, window, cx)))
             .on_action(cx.listener(|this, _: &PrevPane, window, cx| this.step_pane(-1, window, cx)))
             .on_action(cx.listener(|this, _: &OwnTab, _, cx| {

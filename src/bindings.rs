@@ -372,6 +372,8 @@ pub fn commands() -> Vec<Command> {
             .listed("icons/terminal.svg", &["pane", "split", "subtab", "switch"]),
         cmd("ownTab", "Move terminal to its own tab", Terminal, &["shift-cmd-enter in terminal"], Box::new(OwnTab))
             .listed("icons/terminal.svg", &["pane", "split", "subtab", "separate", "maximize", "alone"]),
+        cmd("toggleChat", "Show Claude Code as a chat", Terminal, &["cmd-i"], Box::new(ToggleChat))
+            .listed("icons/message-square.svg", &["claude", "agent", "ai", "conversation", "message", "ui", "terminal"]),
         cmd("nextProject", "Next project", Projects, &[], Box::new(NextProject)).listed("icons/folder.svg", &["switch"]),
         cmd("previousProject", "Previous project", Projects, &[], Box::new(PrevProject)).listed("icons/folder.svg", &["switch"]),
         cmd("focusMode", "Focus Mode", Projects, &["alt-cmd-f"], Box::new(ToggleFocusMode))
@@ -718,7 +720,7 @@ mod tests {
     fn every_default_is_valid_and_unique() {
         let commands = commands();
         // `commands` leaves out a default that doesn't parse, so the ones with a shortcut are counted.
-        assert_eq!(commands.iter().map(|c| c.defaults.len()).sum::<usize>(), 57);
+        assert_eq!(commands.iter().map(|c| c.defaults.len()).sum::<usize>(), 58);
         for (i, c) in commands.iter().enumerate() {
             assert!(commands[..i].iter().all(|o| o.id != c.id), "{} twice", c.id);
             for d in &c.defaults {

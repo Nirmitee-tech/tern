@@ -30,18 +30,24 @@ pub fn foreground_group(fd: std::os::fd::RawFd) -> Option<u32> {
     (pgrp > 0).then_some(pgrp as u32)
 }
 
-/// The names of the programs in a process group.
+/// The processes in a process group.
 #[cfg(target_os = "macos")]
-pub fn group_names(group: u32) -> Vec<String> {
+pub fn group_pids(group: u32) -> Vec<u32> {
     // More than a group at a terminal holds; what doesn't fit is left out.
     let mut pids = [0 as libc::pid_t; 256];
     let n = unsafe { libc::proc_listpgrppids(group as i32, pids.as_mut_ptr() as *mut libc::c_void, std::mem::size_of_val(&pids) as i32) };
-    pids.iter().take(n.max(0) as usize).filter(|pid| **pid > 0).filter_map(|pid| process_name(*pid as u32)).collect()
+    pids.iter().take(n.max(0) as usize).filter(|pid| **pid > 0).map(|pid| *pid as u32).collect()
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
+pub fn group_pids(group: u32) -> Vec<u32> {
+    vec![group]
+}
+
+/// The names of the programs in a process group.
+#[cfg(unix)]
 pub fn group_names(group: u32) -> Vec<String> {
-    process_name(group).into_iter().collect()
+    group_pids(group).into_iter().filter_map(process_name).collect()
 }
 
 #[cfg(target_os = "macos")]
@@ -54,6 +60,56 @@ pub fn process_name(pid: u32) -> Option<String> {
 #[cfg(all(unix, not(target_os = "macos")))]
 pub fn process_name(pid: u32) -> Option<String> {
     std::fs::read_to_string(format!("/proc/{pid}/comm")).ok().map(|s| s.trim().to_string())
+}
+
+/// How a process was started.
+#[derive(Debug, Default, PartialEq)]
+pub struct Start {
+    pub program: PathBuf,
+    /// The first is the program's name, as it was called.
+    pub args: Vec<String>,
+    pub vars: Vec<(String, String)>,
+}
+
+/// A variable a process was started with. None for another user's process, and for macOS's own programs.
+pub fn env_var(pid: u32, name: &str) -> Option<String> {
+    start(pid)?.vars.into_iter().find(|(key, _)| key == name).map(|(_, value)| value)
+}
+
+#[cfg(target_os = "macos")]
+pub fn start(pid: u32) -> Option<Start> {
+    let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid as i32];
+    // The most a program's arguments and variables take together.
+    let mut buf = vec![0u8; 1024 * 1024];
+    let mut len = buf.len();
+    let failed = unsafe { libc::sysctl(mib.as_mut_ptr(), 3, buf.as_mut_ptr() as *mut libc::c_void, &mut len, std::ptr::null_mut(), 0) } != 0;
+    if failed { None } else { start_in(buf.get(..len)?) }
+}
+
+/// Reads what macOS keeps of a program's start: how many arguments, the program's path, zeros up to an even address, the
+/// arguments, then the variables, each ended by a zero.
+#[cfg(target_os = "macos")]
+fn start_in(started: &[u8]) -> Option<Start> {
+    let (count, rest) = started.split_first_chunk::<4>()?;
+    let (program, rest) = rest.split_at(rest.iter().position(|b| *b == 0)?);
+    let rest = rest.get(rest.iter().position(|b| *b != 0)?..)?;
+    let count = usize::try_from(i32::from_ne_bytes(*count)).ok()?;
+    let texts = || rest.split(|b| *b == 0);
+    let args = texts().take(count).map(|text| String::from_utf8_lossy(text).into_owned()).collect();
+    let vars = texts().skip(count).take_while(|text| !text.is_empty()).filter_map(variable).collect();
+    Some(Start { program: PathBuf::from(std::str::from_utf8(program).ok()?), args, vars })
+}
+
+fn variable(text: &[u8]) -> Option<(String, String)> {
+    std::str::from_utf8(text).ok()?.split_once('=').map(|(name, value)| (name.into(), value.into()))
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn start(pid: u32) -> Option<Start> {
+    let read = |what: &str| std::fs::read(format!("/proc/{pid}/{what}")).ok();
+    let args = read("cmdline")?.split(|b| *b == 0).filter(|text| !text.is_empty()).map(|text| String::from_utf8_lossy(text).into_owned()).collect();
+    let vars = read("environ")?.split(|b| *b == 0).filter_map(variable).collect();
+    Some(Start { program: std::fs::read_link(format!("/proc/{pid}/exe")).ok()?, args, vars })
 }
 
 /// The system and its chip: "macOS 15.2, Apple M3 Pro".
@@ -85,6 +141,20 @@ mod tests {
         let me = std::process::id();
         assert_eq!(super::cwd(me), std::env::current_dir().ok());
         assert!(super::process_name(me).is_some());
+    }
+
+    #[test]
+    fn reads_a_variable_of_a_process() {
+        let me = std::process::id();
+        assert_eq!(super::env_var(me, "PATH"), std::env::var("PATH").ok());
+        assert_eq!(super::env_var(me, "TERN_NOT_SET"), None);
+        let started = [&2i32.to_ne_bytes()[..], b"/bin/x\0\0\0x\0A=arg\0A=1\0B=2=3\0\0C=4\0"].concat();
+        let start = super::start_in(&started).unwrap();
+        assert_eq!((start.program.to_str(), &start.args[..]), (Some("/bin/x"), &["x".to_string(), "A=arg".into()][..]));
+        assert_eq!(start.vars, [("A".to_string(), "1".to_string()), ("B".into(), "2=3".into())]);
+        assert!((0..started.len()).all(|n| super::start_in(&started[..n]).is_none_or(|start| start.vars.len() < 3)));
+        let own = super::start(me).unwrap();
+        assert_eq!((own.args.len(), own.program.is_file()), (std::env::args().count(), true));
     }
 
     #[test]

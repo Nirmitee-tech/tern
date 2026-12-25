@@ -159,6 +159,14 @@ impl Session {
         (name != self.shell_name && name != "login").then_some(name)
     }
 
+    /// The processes in the foreground, the one that leads them first. None when the shell is at its prompt.
+    pub fn foreground_pids(&self) -> Vec<u32> {
+        let Some(group) = crate::procinfo::foreground_group(self.controller.as_raw_fd()).filter(|group| *group != self.shell_pid) else { return vec![] };
+        let mut pids = crate::procinfo::group_pids(group);
+        pids.sort_by_key(|pid| *pid != group);
+        pids
+    }
+
     /// Whether what is typed reaches a program rather than a shell's prompt. Unlike `foreground`, this sees a
     /// program run by a script in the shell's own language, whose group is named after the shell.
     pub fn runs_program(&self) -> bool {

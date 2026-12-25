@@ -237,6 +237,16 @@ their history. How both comparisons were measured, and how to run them yourself,
   motion to programs that ask for them, as other terminals do. Click in the prompt to put the cursor there, drag to
   select in the agent's own view (it scrolls when you drag past the edge), and scroll its conversation with the
   wheel. Hold Shift to select with Tern instead.
+- **Claude Code as a chat**: while it runs in a terminal, **Terminal | Chat** at the end of the tab bar (⌘I) shows the
+  same conversation as a chat, and back. Your messages are on the right; replies have their headings, lists and tables,
+  and code with a button to copy it. While Claude works, a line under the last message says so, with what it is doing and
+  for how long. Each answer ends with the files it changed, also those changed by a command or by an agent Claude
+  started, with the line and how many lines; click one for its diff. Type `/` for Claude's commands, your own and your
+  plugins' too: `/model`, `/resume` and `/effort` go on with a list to pick from, and a button in the message box shows
+  the model and changes it. It is the Claude Code in that terminal, not another one: what you write is typed into it,
+  and when it asks for permission or shows a menu of its own, that part of the terminal opens in the chat to answer
+  there. A message is only sent when Claude's own prompt is there to take it, so it never answers a question by
+  mistake. Replies appear a paragraph or a step at a time, as Claude Code saves them, not word by word.
 - **Hand files to an agent by dragging them**: drop a screenshot on Claude Code to attach it.
 - **Background agents cost almost nothing**: terminals you aren't looking at keep running but aren't drawn.
 - **See what each project is running** at a glance in the list and on its tabs.
@@ -358,6 +368,7 @@ without warnings.
 | ⌘P | Go to a file or a terminal by name |
 | ⌘J | Focus the terminal |
 | ⌘K | Clear the terminal |
+| ⌘I | Show the Claude Code in this terminal as a chat, or the terminal again |
 | Enter or Tab, ↑ ↓, Escape | In the path suggestion list: type the highlighted entry (Tab: the first, when none is), move, close |
 | ⌥⌘F | Focus Mode: turn it on, or leave it |
 | ⌘E | In Focus Mode: back to the task shown before this one |

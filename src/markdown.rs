@@ -363,12 +363,12 @@ struct Document {
     pictures: HashMap<String, PathBuf>,
 }
 
-#[derive(PartialEq, Serialize, Deserialize)]
-struct Block {
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Block {
     /// Its Markdown, with the link definitions it uses in front.
-    source: String,
+    pub source: String,
     /// The space between it and the block before it.
-    above: f32,
+    pub above: f32,
 }
 
 /// The argument that makes this program read a document instead of opening windows.
@@ -398,6 +398,11 @@ pub fn read_here() {
     {
         let _ = serde_json::to_writer(std::io::stdout().lock(), &document);
     }
+}
+
+/// The blocks of a text that isn't a file's, such as a reply in a chat. Only for a process of its own, as `read_apart` says.
+pub fn blocks(text: &str) -> Option<Vec<Block>> {
+    Some(read(text, Path::new("/"))?.blocks)
 }
 
 /// What to draw for a file's text: its front matter as a block of code, and each picture that isn't
@@ -671,7 +676,7 @@ fn heading_name(text: &str) -> String {
 // ---------- addresses ----------
 
 #[derive(Debug, PartialEq)]
-enum Target {
+pub enum Target {
     /// A web page or a mail address: the browser's.
     Web,
     Heading(String),
@@ -682,7 +687,7 @@ enum Target {
 
 /// Where a link in a document in `folder` leads. Only the web, mail and files by their path lead
 /// anywhere: `javascript:`, `data:`, `file:` and whatever an app registered do not.
-fn target(folder: &Path, url: &str) -> Target {
+pub fn target(folder: &Path, url: &str) -> Target {
     let scheme = url.split_once(':').map(|(scheme, _)| scheme).filter(|s| !s.contains(['/', '#', '?']));
     if let Some(scheme) = scheme {
         return if ["http", "https", "mailto"].iter().any(|s| scheme.eq_ignore_ascii_case(s)) { Target::Web } else { Target::Nothing };

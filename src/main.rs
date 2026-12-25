@@ -9,6 +9,7 @@ mod bindings;
 mod bindings_page;
 mod branches;
 mod browser;
+mod chat;
 mod codeworkspace;
 mod conflict;
 mod control;
@@ -75,7 +76,9 @@ gpui_kit::assets::icon_assets!(
         Bug,
         Info,
         Columns2,
-        Rows2
+        Rows2,
+        MessageSquare,
+        Copy
     ]
 );
 
@@ -106,6 +109,10 @@ fn main() {
     // Started by Tern itself, to read a Markdown file apart from it.
     if std::env::args_os().nth(1).is_some_and(|arg| arg == markdown::READ) {
         return markdown::read_here();
+    }
+    // The same, for the conversation of an agent.
+    if std::env::args_os().nth(1).is_some_and(|arg| arg == chat::READ) {
+        return chat::read_here();
     }
     let application = gpui_kit::application().with_assets(Assets);
     // Clicking the Dock icon with no windows open shows the welcome screen.
