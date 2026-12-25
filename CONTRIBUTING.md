@@ -96,6 +96,7 @@ checksums, and `--universal` to build one app for Apple silicon and Intel Macs, 
 | `src/markdown.rs` | A Markdown file shown formatted: checking it before it is drawn, its links and pictures |
 | `src/palette.rs`, `src/format.rs` | The command palette and quick open; Format document (finding and running formatters) |
 | `src/store.rs` | Saved workspaces (`state.json`) |
+| `src/codeworkspace.rs` | A VS Code workspace file: reading it, and a section's projects matched to its folders |
 | `src/settings.rs`, `src/theme.rs` | `settings.json`, and the colours in use: their names, and the dark and light themes' |
 | `src/themes.rs` | The other themes: their names, colours and the editor's syntax colours |
 | `src/settings_page.rs` | The Settings page shown in place of the terminals |
@@ -135,6 +136,8 @@ node tests/bindings.mjs                      # Settings → Input bindings: choo
 node tests/complete.mjs                      # Tab reaching the shell, path suggestions after cd, cat, ls, Enter typing one or running the command
 node tests/projects.mjs                      # the tabs layout: projects, tabs, ⌘T, ⌘1…⌘9, a new project, ⇧⌘N, each project's own files and panels
 node tests/drag.mjs                          # dragging projects, sections and tabs, and terminals into groups, with real drags
+node tests/workspaces.mjs                    # a VS Code workspace file: opening it, its folders in Files and Git, following it, closing it, from the Dock icon
+node tests/workspace-terminals.mjs           # where a workspace's terminals start: the folder its file names, or the one picked
 node tests/empty-project.mjs                 # a project with no terminal: it stays in the list, its screen, ⌘T, Close project, a restart
 node tests/focus.mjs                         # Focus Mode: adding tasks, only their terminals as tabs, switching, editing, a closed terminal, a restart, leaving
 node tests/splits.mjs                        # several terminals in one tab: the list, dragging in and out, the dividers, naming, a restart

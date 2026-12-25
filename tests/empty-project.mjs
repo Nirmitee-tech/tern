@@ -310,11 +310,12 @@ try {
     await t.quit();
   }
 
-  // A section open as a workspace whose projects are all empty: removing the section leaves the first of them shown.
+  // A workspace whose projects are all empty: without its section, the first of them is shown.
   {
     const ud = setup('section', { folder: C, shown: 'section:sx', terminals: [{ id: 'c', cwd: C, group: 'gC' }],
       groups: [{ id: 'gA', name: 'A', folder: A, section: 'sx' }, { id: 'gB', name: 'B', folder: B, section: 'sx' }, { id: 'gC', name: 'C' }],
-      sections: [{ id: 'sx', name: 'S' }] }, { terminalList: { workspaces: true } });
+      sections: [{ id: 'sx', name: 'S', file: path.join(work, 'S.code-workspace') }] });
+    fs.writeFileSync(path.join(work, 'S.code-workspace'), '{"folders":[{"path":"A"},{"path":"B"}]}');
     const t = await launch(ud);
     await t.waitFor((s) => s.workspace === 'S');
     await t.send({ cmd: 'action', name: 'toggle_files' });

@@ -34,13 +34,15 @@ fs.appendFileSync(at('.git/info/exclude'), 'web/\n');
 git('add', '.');
 git('commit', '-q', '-m', 'First commit');
 const layout = { panel: null, panelWidth: 280, railWidth: 220, editorFraction: 0.5 };
-// A second project, a repository in a folder of the first, both in one section: with workspaces on they share an editor.
+// A second project, a repository in a folder of the first, both in one section; and the workspace file with the two,
+// which share an editor in it.
 execFileSync('git', ['-C', at('web'), 'init', '-q', '-b', 'main']);
 const terminals = [{ id: 't1', cwd: proj, group: 'g1' }, { id: 't2', cwd: at('web'), project: at('web'), group: 'g2' }];
 const groups = [{ id: 'g1', name: 'proj', section: 's1' }, { id: 'g2', name: 'web', section: 's1' }];
 const sections = [{ id: 's1', name: 'shop' }];
 fs.writeFileSync(path.join(ud, 'state.json'), JSON.stringify({ version: 1, openWindows: ['w'], workspaces: [{ id: 'w', name: 'filetabs', folder: proj, terminals, groups, sections, activeTerminalId: 't1', openFiles: [], layout }] }));
-fs.writeFileSync(path.join(ud, 'settings.json'), JSON.stringify({ terminalList: { workspaces: false } }));
+const wsFile = path.join(work, 'shop.code-workspace');
+fs.writeFileSync(wsFile, JSON.stringify({ folders: [{ path: proj }, { path: at('web') }], settings: { 'terminal.integrated.cwd': proj } }));
 
 // Window coordinates (logical pixels) of the default 1400×880 window with this layout and no side panel.
 const TABS = { x: 812, y: 58 };
@@ -293,7 +295,7 @@ try {
   check(s.tabs.length === 0, `and so does the deleted file's diff (${s.tabs})`);
 
   // In a workspace a path is relative to the project the file is in, also one inside another's folder.
-  await send({ cmd: 'settings', op: 'workspaces', value: 'on' });
+  await send({ cmd: 'project', op: 'open_workspace', path: wsFile });
   await waitFor((w) => w.workspace === 'shop');
   await open(at('src/app.ts'));
   await open(at('web/page.ts'));
@@ -312,8 +314,9 @@ try {
 
   // Two projects with different unsaved edits to one file are joined: it has two tabs, and each is closed and saved as
   // itself, though they have one path.
-  await send({ cmd: 'settings', op: 'workspaces', value: 'off' });
-  await waitFor((w) => w.workspace === null);
+  await send({ cmd: 'project', op: 'close_workspace', section: 1 });
+  await send({ cmd: 'prompt', answer: 'Close' });
+  await waitFor((w) => w.workspace === null && w.projects.length === 2);
   const select = async (index) => {
     await send({ cmd: 'project', op: 'select', index });
     await waitFor((w) => w.projects[index]?.active);

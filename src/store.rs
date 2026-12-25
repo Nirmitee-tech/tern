@@ -57,11 +57,37 @@ pub struct Group {
     pub root: Option<PathBuf>,
 }
 
+impl Group {
+    /// The terminals of a workspace itself, started where its file says and in none of its folders. The
+    /// group has its section's id, so a workspace has one at most. It isn't a folder: it has no row in the
+    /// list, in Files or in Git, and goes with its last terminal.
+    pub fn is_own(&self) -> bool {
+        self.section.as_ref() == Some(&self.id)
+    }
+}
+
+/// Where a workspace's terminals start, from the terminal settings in its file.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct TerminalStart {
+    /// `terminal.integrated.cwd`. None when the file names no one folder: people are asked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folder: Option<PathBuf>,
+    /// `terminal.integrated.splitCwd`: a split starts where the terminal beside it did, not where that one
+    /// is now.
+    pub split_there: bool,
+}
+
+fn no_start(s: &TerminalStart) -> bool {
+    *s == TerminalStart::default()
+}
+
 fn no_path(p: &Path) -> bool {
     p.as_os_str().is_empty()
 }
 
-/// A named heading in the project list that holds several projects (groups).
+/// A named heading in the project list that holds several projects (groups), or with a `file` a
+/// workspace: the folders a VS Code workspace file lists, shown together.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Section {
@@ -69,6 +95,12 @@ pub struct Section {
     pub name: String,
     #[serde(default)]
     pub collapsed: bool,
+    /// The `.code-workspace` file it was opened from, whose folders its projects are.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<PathBuf>,
+    /// What that file says about terminals, as it was last read.
+    #[serde(default, skip_serializing_if = "no_start")]
+    pub terminals: TerminalStart,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -366,6 +398,11 @@ impl Workspace {
         }
     }
 
+    /// The section `sid` is a workspace: it has a workspace file.
+    pub fn is_workspace(&self, sid: &str) -> bool {
+        self.sections.iter().any(|s| s.id == sid && s.file.is_some())
+    }
+
     /// The folders of its projects, for the list of recent workspaces: those its terminals were opened
     /// in, then those of projects with no terminal. With no project, the one it was opened with.
     pub fn folders(&self) -> Vec<&Path> {
@@ -444,7 +481,7 @@ impl Workspace {
         }
         let mut live: std::collections::HashSet<String> = self.terminals.iter().map(|t| project_key(&t.group)).collect();
         live.extend(self.groups.iter().map(|g| g.id.clone()));
-        live.extend(self.sections.iter().map(|s| workspace_key(&s.id)));
+        live.extend(self.sections.iter().filter(|s| s.file.is_some()).map(|s| workspace_key(&s.id)));
         self.shown = self.shown.take().filter(|k| !k.is_empty() && live.contains(k));
         if self.shown.is_some() {
             self.active_terminal_id = None;
@@ -455,7 +492,24 @@ impl Workspace {
         if !self.active_file.as_ref().is_some_and(|f| self.open_files.contains(f)) {
             self.active_file = self.open_files.first().cloned();
         }
-        // Each project's, and each section's (its files and panel as a workspace).
+        // What a section had open while a setting made it a workspace goes to its project on screen, or
+        // its first: it is a heading now.
+        for s in self.sections.iter().filter(|s| s.file.is_none()) {
+            let Some(old) = self.projects.remove(&workspace_key(&s.id)) else { continue };
+            let shown = self.terminals.iter().find(|t| self.active_terminal_id.as_ref() == Some(&t.id)).and_then(|t| t.group.as_ref());
+            let inside = |g: &&Group| g.section.as_ref() == Some(&s.id);
+            let group = self.groups.iter().filter(inside).find(|g| Some(&g.id) == shown).or(self.groups.iter().find(inside));
+            let Some(group) = group else { continue };
+            let there = self.projects.entry(group.id.clone()).or_default();
+            for f in old.open_files {
+                if !there.open_files.contains(&f) {
+                    there.open_files.push(f);
+                }
+            }
+            there.active_file = there.active_file.take().or(old.active_file);
+            there.panel = there.panel.or(old.panel);
+        }
+        // Each project's, and each workspace's.
         self.projects.retain(|k, _| live.contains(k));
         for v in self.projects.values_mut() {
             v.open_files.retain(|f| f.is_absolute());
@@ -585,6 +639,12 @@ impl Store {
     /// The workspace saved for `folder`, the one opened last if there are several.
     pub fn with_folder(&self, folder: &Path) -> Option<&Workspace> {
         self.state.workspaces.iter().filter(|w| w.folder == folder).max_by_key(|w| w.last_opened_at)
+    }
+
+    /// The window a workspace file is open in, the one opened last if there are several.
+    pub fn with_code_workspace(&self, file: &Path) -> Option<&Workspace> {
+        let has = |w: &&Workspace| w.sections.iter().any(|s| s.file.as_deref() == Some(file));
+        self.state.workspaces.iter().filter(has).max_by_key(|w| w.last_opened_at)
     }
 
     /// Insert or replace, and say what that changed.
@@ -760,15 +820,35 @@ mod tests {
     }
 
     #[test]
-    fn a_section_keeps_its_files_and_panel_as_a_workspace() {
+    fn a_section_keeps_its_files_and_panel_only_as_a_workspace() {
         let s = parse_state(
-            r#"{"workspaces":[{"id":"w","name":"x","terminals":[{"id":"a","cwd":"/p","group":"g1"}],
-              "groups":[{"id":"g1","name":"api","section":"s1"}],"sections":[{"id":"s1","name":"Client work"}],
-              "projects":{"section:s1":{"openFiles":["/p/a.rs"],"panel":"git"},"section:gone":{"panel":"files"}}}]}"#,
+            r#"{"workspaces":[{"id":"w","name":"x","terminals":[{"id":"a","cwd":"/p","group":"g1"},{"id":"b","cwd":"/q","group":"g2"}],
+              "groups":[{"id":"g1","name":"api","section":"s1"},{"id":"g2","name":"web","section":"s2"}],
+              "sections":[{"id":"s1","name":"Client work","file":"/p/client.code-workspace"},{"id":"s2","name":"Heading"}],
+              "projects":{"section:s1":{"openFiles":["/p/a.rs"],"panel":"git"},"section:s2":{"panel":"git"},"section:gone":{"panel":"files"}},
+              "shown":"section:s2"}]}"#,
         );
         let w = &s.workspaces[0];
         assert_eq!(w.projects[&workspace_key("s1")].panel, Some(Panel::Git));
-        assert!(!w.projects.contains_key("section:gone"), "a section that is gone is dropped");
+        assert_eq!(w.projects.keys().collect::<Vec<_>>(), ["g2", "section:s1"], "a section that is gone or only a heading has none");
+        assert_eq!(w.projects["g2"].panel, Some(Panel::Git), "what a heading had, from when a setting made it a workspace, is its first project's");
+        assert_eq!(w.shown, None, "and a heading is never what is on screen");
+    }
+
+    #[test]
+    fn files_open_in_a_section_that_was_a_workspace_by_the_old_setting_stay() {
+        let s = parse_state(
+            r#"{"workspaces":[{"id":"w","name":"x","activeTerminalId":"b","terminals":[
+                {"id":"a","cwd":"/p","group":"g1"},{"id":"b","cwd":"/q","group":"g2"}],
+              "groups":[{"id":"g1","name":"api","section":"s1"},{"id":"g2","name":"web","section":"s1"}],"sections":[{"id":"s1","name":"Work"}],
+              "projects":{"g2":{"openFiles":["/q/own.ts"],"activeFile":"/q/own.ts"},
+                          "section:s1":{"openFiles":["/p/a.rs","/q/own.ts"],"activeFile":"/p/a.rs","panel":"files"}}}]}"#,
+        );
+        let w = &s.workspaces[0];
+        let g2 = &w.projects["g2"];
+        assert_eq!(g2.open_files, [PathBuf::from("/q/own.ts"), PathBuf::from("/p/a.rs")], "with the project on screen, after its own");
+        assert_eq!((g2.active_file.as_deref(), g2.panel), (Some(Path::new("/q/own.ts")), Some(Panel::Files)));
+        assert_eq!(w.projects.len(), 1);
     }
 
     #[test]
@@ -941,6 +1021,22 @@ mod tests {
         assert_eq!(parse_state(&format!(r#"{{"workspaces":[{}]}}"#, serde_json::to_string(ws).unwrap())).workspaces[0], *ws);
         let plain = Workspace::new(Path::new("/p/a"));
         assert!(!serde_json::to_string(&plain).unwrap().contains("focus"), "nothing is saved for a window that never used it");
+    }
+
+    #[test]
+    fn a_section_with_a_file_is_a_workspace() {
+        let text = r#"{"workspaces":[{"id":"w","name":"w","folder":"/p/a",
+            "terminals":[{"id":"t","cwd":"/p/a","group":"ga"},{"id":"u","cwd":"/p/b","group":"gb"}],
+            "groups":[{"id":"ga","name":"a","section":"s1"},{"id":"gb","name":"b","section":"s2"}],
+            "sections":[{"id":"s1","name":"app","file":"/p/app.code-workspace"},{"id":"s2","name":"Old"}]}]}"#;
+        let state = parse_state(text);
+        let ws = &state.workspaces[0];
+        assert!(ws.is_workspace("s1") && !ws.is_workspace("s2") && !ws.is_workspace("nope"));
+        let json = serde_json::to_string(ws).unwrap();
+        assert!(json.contains(r#""file":"/p/app.code-workspace""#) && json.matches("\"file\"").count() == 1);
+        let store = Store { file: PathBuf::from("/tmp/none.json"), state };
+        assert_eq!(store.with_code_workspace(Path::new("/p/app.code-workspace")).map(|w| w.id.as_str()), Some("w"));
+        assert!(store.with_code_workspace(Path::new("/p/other.code-workspace")).is_none());
     }
 
     #[test]

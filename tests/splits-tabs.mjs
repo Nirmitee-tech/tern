@@ -1,5 +1,5 @@
 // End-to-end check of tabs with several terminals and what else decides which terminals are on screen: Focus Mode,
-// grouping, sections opened as workspaces, a tab dragged to another project or closed; and of a pane as the place the
+// grouping, a workspace, a tab dragged to another project or closed; and of a pane as the place the
 // keyboard, a dropped file, a link and an ending shell are in. The tabs themselves are in tests/splits.mjs. The scenarios
 // run at the same time, each in a Tern of its own.
 // Build first: cargo build --features test-support   Usage: node tests/splits-tabs.mjs [binary]
@@ -125,28 +125,32 @@ async function together() {
   let s = await t.state();
   check(same(panes(s), ['b1', 'b2']), `together: each project has its own split (${panes(s)})`);
 
-  // The section opened as a workspace: both projects' terminals are its tabs, and their splits come along.
-  await t.send({ cmd: 'settings', op: 'workspaces', value: 'on' });
-  s = await t.waitFor((s) => s.workspace === 'Both');
-  check(s.tabBar.length === 2 && same(panes(s), ['b1', 'b2']), `together: opened as a workspace, the tab you were in stays (${panes(s)}; ${s.tabBar.length} tabs)`);
   await t.pick('a1');
   s = await t.state();
-  check(same(panes(s), ['a1', 'a2']), `together: and the other project's split came along (${panes(s)})`);
-  // There, a tab can hold terminals of both projects; they part when the section is only a heading again.
-  await t.action('join_tab:b1');
-  s = await t.state();
-  check(same(panes(s), ['a1', 'a2', 'b1', 'b2']) && s.tabBar.length === 1, `together: a workspace's tab can hold terminals of different projects, moved with their own tab (${panes(s)})`);
-  await t.shot('2-workspace');
-  await t.send({ cmd: 'settings', op: 'workspaces', value: 'off' });
-  s = await t.waitFor((s) => !s.workspace);
-  await t.pick('a1');
-  s = await t.state();
-  check(same(all(s), [['a1', 'a2'], ['b1', 'b2']]) && same(panes(s), ['a1', 'a2']), `together: and part when it is only a heading again (${JSON.stringify(all(s))})`);
-
   // Both moved to another project, one after the other: the first to go leaves the split.
   await t.send({ cmd: 'tab', index: s.terminals.findIndex((x) => x.id === 'a2'), op: 'move', value: 'gB' });
   s = await t.waitFor((s) => all(s).length === 1);
   check(same(all(s), [['b1', 'b2']]) && active(s)?.id === 'a1' && s.splits.onScreen.length === 1, `together: one moved to another project leaves the split (${JSON.stringify(s.splits)})`);
+}
+
+// ---------- a workspace's tabs are those of all its folders ----------
+async function workspace() {
+  const [A, B] = [repo('w/a'), repo('w/b')];
+  const file = path.join(work, 'w', 'Both.code-workspace');
+  fs.writeFileSync(file, JSON.stringify({ folders: [{ name: 'A', path: A }, { name: 'B', path: B }] }));
+  const t = await launch('workspace', { folder: A, activeTerminalId: 'a1', sections: [{ id: 'sx', name: 'Both', file }],
+    groups: [{ id: 'gA', name: 'A', color: 'blue', section: 'sx' }, { id: 'gB', name: 'B', color: 'green', section: 'sx' }],
+    terminals: [{ id: 'a1', cwd: A, group: 'gA' }, { id: 'a2', cwd: A, group: 'gA' }, { id: 'b1', cwd: B, group: 'gB' }, { id: 'b2', cwd: B, group: 'gB' }] });
+  await t.action('join_tab:a2');
+  await t.pick('b1');
+  await t.action('join_tab:b2');
+  let s = await t.waitFor((s) => s.workspace === 'Both' && s.tabBar.length === 2);
+  check(s.tabBar.length === 2 && same(panes(s), ['b1', 'b2']), `workspace: both folders' tabs are in the bar (${panes(s)}; ${s.tabBar.length} tabs)`);
+  await t.pick('a1');
+  await t.action('join_tab:b1');
+  s = await t.state();
+  check(same(panes(s), ['a1', 'a2', 'b1', 'b2']) && s.tabBar.length === 1, `workspace: a tab can hold terminals of different folders, moved with their own tab (${panes(s)})`);
+  await t.shot('2-workspace');
 }
 
 // ---------- the terminals in no group, made a project ----------
@@ -256,7 +260,7 @@ async function pane() {
 }
 
 try {
-  for (const r of await Promise.allSettled([focusMode(), together(), loose(), whole(), pane()])) {
+  for (const r of await Promise.allSettled([focusMode(), together(), workspace(), loose(), whole(), pane()])) {
     if (r.status === 'rejected') { failures.push(String(r.reason?.stack ?? r.reason)); console.log(r.reason); }
   }
 } finally {

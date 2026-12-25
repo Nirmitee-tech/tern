@@ -48,7 +48,8 @@ const terms = [{ id: 't1', cwd: repo, group: 'ga' }, { id: 't2', cwd: small, gro
 const groups = [{ id: 'ga', name: 'big', section: 'sx' }, { id: 'gb', name: 'small', section: 'sx' }];
 const sections = [{ id: 'sx', name: 'Both' }];
 fs.writeFileSync(path.join(ud, 'state.json'), JSON.stringify({ version: 1, openWindows: ['w'], workspaces: [{ id: 'w', name: 'many', folder: repo, terminals: terms, groups, sections, activeTerminalId: 't1', openFiles: [], layout }] }));
-fs.writeFileSync(path.join(ud, 'settings.json'), JSON.stringify({ terminalList: { workspaces: false } }));
+const wsFile = path.join(work, 'Both.code-workspace');
+fs.writeFileSync(wsFile, JSON.stringify({ folders: [{ name: 'big', path: repo }, { name: 'small', path: small }], settings: { 'terminal.integrated.cwd': repo } }));
 
 const failures = [];
 const check = (ok, what) => {
@@ -184,8 +185,9 @@ try {
   check(s.gitCount === FILES - PER_FOLDER + 1 && s.gitRows[2 + PER_FOLDER] === '  mod01/' && s.gitRows[3 + PER_FOLDER] === '    file00.ts', `a change made meanwhile joins the list (${s.gitCount}: ${s.gitRows.slice(2 + PER_FOLDER, 4 + PER_FOLDER).join(' | ')})`);
 
   // ---------- a workspace: each repository is a block, and the panel scrolls them all ----------
-  await send({ cmd: 'settings', op: 'workspaces', value: 'on' });
-  await send({ cmd: 'project', op: 'select_section', section: 0 });
+  await send({ cmd: 'project', op: 'open_workspace', path: wsFile });
+  await waitFor((w) => w.workspace === 'Both' && w.panel === null);
+  await send({ cmd: 'action', name: 'toggle_git' });
   s = await waitFor((w) => w.repos.workspace === 'Both' && w.repos.repos.every((r) => r.count !== null));
   const [big, other] = s.repos.repos;
   check(s.repos.repos.length === 2 && big.name === 'big' && big.count === FILES - PER_FOLDER + 1 && other.count === 1, `the workspace lists both repositories (${s.repos.repos.map((r) => `${r.name}: ${r.count}`).join(', ')})`);
