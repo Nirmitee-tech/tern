@@ -86,7 +86,12 @@ pub fn from_url(url: &str) -> Option<PathBuf> {
 /// The folder to open for a file with no workspace open: the git repository it is in, else its own folder.
 pub fn project_of(file: &Path) -> Option<&Path> {
     let folder = file.parent()?;
-    Some(folder.ancestors().find(|d| d.join(".git").exists()).unwrap_or(folder))
+    Some(repository_of(folder).unwrap_or(folder))
+}
+
+/// The git repository `dir` is in, or is.
+pub fn repository_of(dir: &Path) -> Option<&Path> {
+    dir.ancestors().find(|d| d.join(".git").exists())
 }
 
 /// Paths as a shell (or Claude Code) reads them when they are dropped on a terminal: each one with a
@@ -109,6 +114,17 @@ pub fn drop_text(paths: &[PathBuf]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_the_repository_a_folder_is_in() {
+        let top = std::env::temp_dir().join(format!("tern-repository-{}", std::process::id()));
+        let inner = top.join("mono/packages/web");
+        std::fs::create_dir_all(&inner).unwrap();
+        std::fs::create_dir_all(top.join("mono/.git")).unwrap();
+        assert_eq!(repository_of(&inner), Some(top.join("mono").as_path()));
+        assert_eq!(repository_of(&top.join("mono")), Some(top.join("mono").as_path()));
+        let _ = std::fs::remove_dir_all(&top);
+    }
 
     #[test]
     fn dropped_paths_are_escaped_for_the_shell() {

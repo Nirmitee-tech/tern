@@ -383,7 +383,7 @@ pub fn commands() -> Vec<Command> {
         cmd("defaultTextSize", "Default text size", General, &["cmd-0"], Box::new(FontReset)).listed("icons/a-large-small.svg", &["font", "zoom", "reset"]),
         cmd("settings", "Settings", General, &["cmd-,"], Box::new(OpenSettings)).listed("icons/settings.svg", &["preferences", "theme", "font"]),
         cmd("newWindow", "New window", General, &["shift-cmd-n"], Box::new(NewWindow)).listed("icons/panel-left.svg", &[]),
-        cmd("openFolder", "Open folder…", General, &["cmd-o"], Box::new(OpenFolder)).listed("icons/folder-open.svg", &["workspace"]),
+        cmd("openFolder", "Open folder or workspace…", General, &["cmd-o"], Box::new(OpenFolder)).listed("icons/folder-open.svg", &["workspace"]),
         cmd("checkForUpdates", "Check for updates", General, &[], Box::new(CheckForUpdates)).listed("icons/download.svg", &["version", "upgrade"]),
         cmd("reportIssue", "Report an issue", General, &[], Box::new(ReportIssue))
             .listed("icons/bug.svg", &["bug", "feedback", "problem", "feature", "idea", "help", "github"]),

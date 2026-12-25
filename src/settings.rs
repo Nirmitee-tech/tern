@@ -83,17 +83,6 @@ pub enum ProjectList {
     Top,
 }
 
-/// Where the tab bar's + opens a terminal while a workspace is shown.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum NewTerminalIn {
-    /// In the shown tab's project, as ⌘T does.
-    #[default]
-    Tab,
-    /// A menu of the workspace's projects to pick from.
-    Ask,
-}
-
 /// Where the editor goes when files are open: beside the terminal, or across the window above or
 /// below it, as many editors have it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -146,23 +135,11 @@ pub struct TerminalList {
     pub show_program: bool,
     /// How strongly a terminal's colour tints its row, 0–1.
     pub color_strength: f32,
-    /// A section opens as one workspace: its projects' folders in Files, their repositories in Git
-    /// and their terminals as tabs, together. Off, a section is only a heading.
-    pub workspaces: bool,
-    pub workspace_new_terminal: NewTerminalIn,
 }
 
 impl Default for TerminalList {
     fn default() -> Self {
-        TerminalList {
-            projects: ProjectList::Left,
-            show_folder: true,
-            show_branch: true,
-            show_program: true,
-            color_strength: 0.16,
-            workspaces: false,
-            workspace_new_terminal: NewTerminalIn::Tab,
-        }
+        TerminalList { projects: ProjectList::Left, show_folder: true, show_branch: true, show_program: true, color_strength: 0.16 }
     }
 }
 
@@ -485,6 +462,13 @@ mod tests {
         assert!(!f.terminal_list.show_branch);
         assert!(f.terminal_list.show_folder, "unset keys keep their defaults");
         assert_eq!(f.font_size, DEFAULT_FONT_SIZE);
+    }
+
+    #[test]
+    fn settings_from_before_workspace_files_still_load() {
+        let (f, problems) = parse(r#"{"terminalList":{"projects":"top","workspaces":true,"workspaceNewTerminal":"ask"}}"#).unwrap();
+        assert_eq!((f.terminal_list.projects, problems.len()), (ProjectList::Top, 0));
+        assert!(!serde_json::to_string(&f).unwrap().contains("orkspace"), "and are gone from it once it is saved");
     }
 
     #[test]

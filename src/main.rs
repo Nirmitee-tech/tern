@@ -9,6 +9,7 @@ mod bindings;
 mod bindings_page;
 mod branches;
 mod browser;
+mod codeworkspace;
 mod conflict;
 mod control;
 mod definition;
@@ -147,7 +148,8 @@ fn main() {
         if let Ok(urls) = opened.try_recv() {
             app::open_urls(&urls, cx);
         }
-        if cx.global::<app::AppState>().windows.is_empty() {
+        let state = cx.global::<app::AppState>();
+        if state.windows.is_empty() && state.opening == 0 {
             app::open_welcome(cx);
         }
         app::activate(cx);

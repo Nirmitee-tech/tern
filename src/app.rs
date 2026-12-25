@@ -1,12 +1,13 @@
 //! App-wide state: saved workspaces, which window shows which workspace, menus and shortcuts.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use gpui_kit::component::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use crate::codeworkspace;
 use crate::paths;
 use crate::settings::{self, EditorPosition, ProjectList, Settings, ThemeChoice};
 use crate::store::{Put, Store, Workspace, now_ms};
@@ -28,13 +29,16 @@ pub struct AppState {
     /// Under tests, the windows in the order Tern brought them forward, the latest last: macOS doesn't
     /// reorder the windows of an app that isn't the active one, so its list can't say which is in front.
     raised: Vec<AnyWindowHandle>,
+    /// Workspace files being read to open a window each. Started with one, Tern waits for its window
+    /// rather than showing the welcome window first.
+    pub opening: usize,
 }
 
 impl Global for AppState {}
 
 impl AppState {
     pub fn new() -> Self {
-        AppState { store: Store::open_default(), windows: vec![], views: vec![], cli_dir: find_cli_dir(), save_pending: false, raised: vec![] }
+        AppState { store: Store::open_default(), windows: vec![], views: vec![], cli_dir: find_cli_dir(), save_pending: false, raised: vec![], opening: 0 }
     }
 }
 
@@ -169,17 +173,44 @@ fn front_workspace(cx: &App) -> Option<(AnyWindowHandle, Entity<WorkspaceView>)>
     Some((*handle, view.upgrade()?))
 }
 
+/// The welcome window, while it is showing.
+fn welcome(cx: &App) -> Option<AnyWindowHandle> {
+    cx.global::<AppState>().windows.iter().find(|(_, id)| id.is_none()).map(|(h, _)| *h)
+}
+
 /// Open what macOS hands Tern: files and folders dropped on its Dock icon, opened with Finder's Open
-/// With or `open -a Tern`. They go to the workspace in front. With none open, the first folder opens as
-/// one, or else the project the first file is in, in place of the welcome window if that is showing.
+/// With or `open -a Tern`.
 pub fn open_urls(urls: &[String], cx: &mut App) {
-    let dropped: Vec<PathBuf> = urls.iter().filter_map(|u| paths::from_url(u)).filter(|p| p.exists()).collect();
+    let mut dropped: Vec<PathBuf> = urls.iter().filter_map(|u| paths::from_url(u)).filter(|p| p.exists()).collect();
+    // A VS Code workspace file that is open in a window behind the one in front is shown there.
+    dropped.retain(|file| {
+        let Some((handle, view)) = window_with(file, cx) else { return true };
+        let shown = handle.update(cx, |_, window, cx| {
+            window.activate_window();
+            view.update(cx, |v, cx| v.show_code_workspace(file, window, cx))
+        });
+        shown.is_err()
+    });
+    // With no window open, one opens a window of its own.
+    let file = dropped.iter().position(|p| codeworkspace::is_file(p) && p.is_file());
+    match file.filter(|_| front_workspace(cx).is_none()) {
+        Some(i) => {
+            let mut others = dropped;
+            let file = others.remove(i);
+            open_code_workspace(file, others, welcome, cx);
+        }
+        None => open_paths(&dropped, cx),
+    }
+}
+
+/// Open files and folders in the workspace in front. With none open, the first folder opens as one, or
+/// else the project the first file is in, in place of the welcome window if that is showing.
+fn open_paths(dropped: &[PathBuf], cx: &mut App) {
     let Some(first) = dropped.first() else { return };
     if front_workspace(cx).is_none() {
         let Some(folder) = dropped.iter().find(|p| p.is_dir()).map(PathBuf::as_path).or_else(|| paths::project_of(first)) else { return };
-        let state = cx.global::<AppState>();
-        let welcome = state.windows.iter().find(|(_, id)| id.is_none()).map(|(h, _)| *h);
-        let ws = state.store.with_folder(folder).cloned().unwrap_or_else(|| Workspace::new(folder));
+        let welcome = welcome(cx);
+        let ws = cx.global::<AppState>().store.with_folder(folder).cloned().unwrap_or_else(|| Workspace::new(folder));
         let id = ws.id.clone();
         put_workspace(ws, cx);
         open_workspace(&id, welcome, cx);
@@ -187,8 +218,80 @@ pub fn open_urls(urls: &[String], cx: &mut App) {
     let Some((handle, view)) = front_workspace(cx) else { return };
     let _ = handle.update(cx, |_, window, cx| {
         raise(window, cx);
-        view.update(cx, |v, cx| v.open_dropped(&dropped, window, cx));
+        view.update(cx, |v, cx| v.open_dropped(dropped, window, cx));
     });
+}
+
+/// The open window that has this workspace file, when the one in front doesn't.
+fn window_with(file: &Path, cx: &App) -> Option<(AnyWindowHandle, Entity<WorkspaceView>)> {
+    let state = cx.global::<AppState>();
+    let front = front_workspace(cx)?.0;
+    let has = |id: &String| state.store.get(id).is_some_and(|w| w.sections.iter().any(|s| s.file.as_deref() == Some(file)));
+    let mut with = state.windows.iter().filter_map(|(h, id)| id.as_ref().filter(|id| has(id)).map(|id| (*h, id)));
+    if with.clone().any(|(h, _)| h == front) {
+        return None;
+    }
+    window_of(with.next()?.1, cx)
+}
+
+/// Open a VS Code workspace file in a window: the one it was last open in, or a new one that holds
+/// only it, in place of the window `replace` gives by then. `others` opened with it go to that window
+/// too. A file that isn't one opens as any file does, which tells why.
+fn open_code_workspace(file: PathBuf, others: Vec<PathBuf>, replace: impl FnOnce(&App) -> Option<AnyWindowHandle> + 'static, cx: &mut App) {
+    let state = cx.global_mut::<AppState>();
+    state.opening += 1;
+    let saved: Vec<PathBuf> = state.store.state.workspaces.iter().flat_map(|w| &w.sections).filter_map(|s| s.file.clone()).collect();
+    // Not on this thread, which every window waits for: the folders may be on a slow drive.
+    let read = cx.background_spawn({
+        let file = file.clone();
+        async move { (codeworkspace::same_file(&file, &saved), codeworkspace::read(&file)) }
+    });
+    cx.spawn(async move |cx| {
+        let (same, found) = read.await;
+        cx.update(|cx| {
+            cx.global_mut::<AppState>().opening -= 1;
+            let Ok(cw) = found else {
+                open_paths(&[vec![file], others].concat(), cx);
+                if cx.global::<AppState>().windows.is_empty() {
+                    open_welcome(cx);
+                }
+                return;
+            };
+            let file = same.unwrap_or(file);
+            let replace = replace(cx);
+            let known = cx.global::<AppState>().store.with_code_workspace(&file).map(|w| w.id.clone());
+            let new = known.is_none();
+            let id = known.unwrap_or_else(|| {
+                let ws = codeworkspace::new_window(&file, &cw);
+                let id = ws.id.clone();
+                put_workspace(ws, cx);
+                id
+            });
+            open_workspace(&id, replace, cx);
+            let Some((handle, view)) = window_of(&id, cx) else { return };
+            let _ = handle.update(cx, |_, window, cx| {
+                view.update(cx, |v, cx| {
+                    match new {
+                        true => v.start_code_workspace(&file, window, cx),
+                        false => drop(v.show_code_workspace(&file, window, cx)),
+                    }
+                    if let Some(text) = codeworkspace::missing_text(&file, &cw).filter(|_| new) {
+                        v.show_notice(text, true, cx);
+                    }
+                    v.open_dropped(&others, window, cx);
+                });
+            });
+        });
+    })
+    .detach();
+}
+
+/// The window a workspace is open in.
+fn window_of(id: &str, cx: &App) -> Option<(AnyWindowHandle, Entity<WorkspaceView>)> {
+    let state = cx.global::<AppState>();
+    let (handle, _) = state.windows.iter().find(|(_, w)| w.as_deref() == Some(id))?;
+    let (_, view) = state.views.iter().find(|(h, _)| h == handle)?;
+    Some((*handle, view.upgrade()?))
 }
 
 pub fn open_welcome(cx: &mut App) {
@@ -265,13 +368,17 @@ pub fn quit_then_open(app: Option<PathBuf>, cx: &mut App) {
     });
 }
 
-/// Ask for a folder and open it as a new workspace.
+/// Ask for a folder, or a VS Code workspace file, and open it as a new workspace. Any other file opens
+/// in the workspace in front.
 pub fn open_folder(replace: Option<AnyWindowHandle>, cx: &mut App) {
-    let picked = cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some("Open".into()) });
+    let picked = cx.prompt_for_paths(PathPromptOptions { files: true, directories: true, multiple: false, prompt: Some("Open".into()) });
     cx.spawn(async move |cx| {
         let Ok(Ok(Some(paths))) = picked.await else { return };
         let Some(folder) = paths.into_iter().next() else { return };
         cx.update(|cx| {
+            if !folder.is_dir() {
+                return if codeworkspace::is_file(&folder) { open_code_workspace(folder, vec![], move |_| replace, cx) } else { open_paths(&[folder], cx) };
+            }
             let ws = Workspace::new(&folder);
             let id = ws.id.clone();
             put_workspace(ws, cx);
@@ -363,7 +470,7 @@ pub fn set_menus(cx: &mut App) {
             MenuItem::action("New text file", NewTextFile),
             MenuItem::separator(),
             MenuItem::action("New window", NewWindow),
-            MenuItem::action("Open folder…", OpenFolder),
+            MenuItem::action("Open folder or workspace…", OpenFolder),
             MenuItem::submenu(Menu::new("Open recent").items(recent)),
             MenuItem::separator(),
             MenuItem::action("Save file", SaveFile),
@@ -477,15 +584,4 @@ pub fn set_editor_position(at: &str, cx: &mut App) {
     if let Some(at) = EditorPosition::from_key(at) {
         settings::update(cx, |f| f.editor.position = at);
     }
-}
-
-/// Sections open as workspaces, or are only headings. Each window follows (WorkspaceView watches
-/// the settings).
-pub fn set_workspaces(on: bool, cx: &mut App) {
-    settings::update(cx, |f| f.terminal_list.workspaces = on);
-}
-
-pub fn set_workspace_new_terminal(which: &str, cx: &mut App) {
-    let which = if which == "ask" { settings::NewTerminalIn::Ask } else { settings::NewTerminalIn::Tab };
-    settings::update(cx, |f| f.terminal_list.workspace_new_terminal = which);
 }

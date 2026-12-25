@@ -206,6 +206,8 @@ pub struct GitPanel {
     closed_commit_dirs: HashSet<String>,
     /// Drawn as one block of a workspace's Git panel, and whether its changes are folded away.
     block: bool,
+    /// What a workspace calls the folder; None: the folder's own name.
+    name: Option<String>,
     folded: bool,
     _subs: Vec<Subscription>,
 }
@@ -316,6 +318,7 @@ impl GitPanel {
             open_commit: None,
             closed_commit_dirs: HashSet::new(),
             block: false,
+            name: None,
             folded: false,
             _subs: subs,
         }
@@ -340,6 +343,17 @@ impl GitPanel {
             }
             cx.notify();
         }
+    }
+
+    pub fn set_name(&mut self, name: Option<String>, cx: &mut Context<Self>) {
+        if self.name != name {
+            self.name = name;
+            cx.notify();
+        }
+    }
+
+    pub fn name(&self) -> String {
+        self.name.clone().or_else(|| self.root.as_ref().map(|r| paths::file_name(r))).unwrap_or_default()
     }
 
     pub fn is_folded(&self) -> bool {
@@ -1345,7 +1359,7 @@ impl GitPanel {
     /// (unless folded) its commit box and changes. The panel around the blocks scrolls.
     fn render_block(&self, cx: &mut Context<Self>) -> AnyElement {
         let home = paths::home();
-        let name = self.root.as_ref().map(|r| paths::file_name(r)).unwrap_or_default();
+        let name = self.name();
         let tip = self.root.as_ref().map(|r| paths::tildify(r, &home)).unwrap_or_default();
         let folded = self.folded;
         let count = self.status.as_ref().map(|s| s.files.len()).filter(|n| *n > 0);

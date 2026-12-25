@@ -16,7 +16,7 @@ use crate::actions::CloseSettings;
 use crate::bindings;
 use crate::bindings_page::BindingsPage;
 use crate::paths;
-use crate::settings::{self, DEFAULT_FONT_SIZE, EditorPosition, LinkBrowser, NewTerminalIn, ProjectList, Settings, ThemeChoice};
+use crate::settings::{self, DEFAULT_FONT_SIZE, EditorPosition, LinkBrowser, ProjectList, Settings, ThemeChoice};
 use crate::theme::{self, c, ca};
 use crate::themes::ThemeId;
 use crate::ui;
@@ -409,30 +409,6 @@ impl SettingsPage {
                 )],
             ),
             group(
-                "Workspaces",
-                [
-                    Some(row(
-                        "Open sections as workspaces",
-                        "Select a section's name to see all its projects together: every folder in Files, every repository in Git, every terminal as a tab. Off, a section is only a heading.",
-                        Switch::new("workspaces").checked(l.workspaces).on_click(|on, _, cx| crate::app::set_workspaces(*on, cx)).into_any_element(),
-                    )),
-                    l.workspaces.then(|| {
-                        let ask = l.workspace_new_terminal == NewTerminalIn::Ask;
-                        row(
-                            "New terminal opens in",
-                            format!("Where + starts a terminal while a workspace is shown. {} always opens one in the shown tab's project.", keys("newTerminal", cx)),
-                            segmented(vec![
-                                ("new-in-tab", "The shown tab's project", !ask, Box::new(|cx: &mut App| crate::app::set_workspace_new_terminal("tab", cx))),
-                                ("new-in-ask", "Ask each time", ask, Box::new(|cx: &mut App| crate::app::set_workspace_new_terminal("ask", cx))),
-                            ]),
-                        )
-                    }),
-                ]
-                .into_iter()
-                .flatten()
-                .collect(),
-            ),
-            group(
                 "Each project shows",
                 // The bar along the top has room for names only; folder and branch are in its tooltips.
                 [
@@ -598,8 +574,6 @@ impl SettingsPage {
             }
             "projects" => crate::app::set_project_list(arg.as_str().unwrap_or("left"), cx),
             "minimap" => crate::app::set_minimap(arg.as_bool().unwrap_or(true), cx),
-            "workspaces" => crate::app::set_workspaces(arg.as_bool().unwrap_or(true), cx),
-            "workspace_new_terminal" => crate::app::set_workspace_new_terminal(arg.as_str().unwrap_or("tab"), cx),
             "open_file" => {
                 settings::ensure_file(cx);
                 cx.emit(SettingsEvent::OpenFile(settings::path()));

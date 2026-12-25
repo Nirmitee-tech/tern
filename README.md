@@ -84,13 +84,20 @@ their history. How both comparisons were measured, and how to run them yourself,
   file it there, next to a project to put it in that project's section, and drag a section to move it with its
   projects. A tab dropped on another project moves the terminal there, and past the end of the list it becomes a
   project of its own. With the projects on top, drag them across the bar the same way.
-- **Workspaces: several repositories as one.** Turn on **Open sections as workspaces** (Settings → Projects) and a
-  section's name shows all its projects together, the way a multi-root workspace does in VS Code, with no
-  workspace file: every terminal of its projects as a tab (each with its project's colour), every project's
-  folder as a row of the file tree, and every repository as a block of the Git panel, with its own branch, pull
-  and push, commit box and changes. A block's clock shows that repository on its own, at its history. The branch
-  button in the title bar names the shown tab's repository, and the Git badge counts every repository's changes.
-  The section's chevron still folds its projects away.
+- **Workspaces: several repositories as one.** Open a VS Code workspace file (`app.code-workspace`) with ⌘O, ⌘N, a
+  drop on the window or the Dock icon, Finder's **Open With** or `tern app.code-workspace`, and its folders are one
+  entry of the list: every terminal of its folders as a tab (each with its folder's colour), every folder as a row
+  of the file tree, and every repository as a block of the Git panel, with its own branch, pull and push, commit box
+  and changes. A block's clock shows that repository on its own, at its history. The branch button in the title bar
+  names the shown tab's repository, and the Git badge counts every repository's changes. The entry's chevron folds its
+  folders away. Tern follows the file when it changes and never writes it: its menu opens it as text, and **Close
+  workspace** takes the workspace out of the list. A `.code-workspace` file in the Files panel has **Open as
+  workspace** in its menu. Folders have the names the file gives them, and ⌘P finds files in all of them.
+- **A workspace's new terminals start where its file says.** With `terminal.integrated.cwd` in the file's settings, ⌘T
+  and **+** open there, also when that is the folder above the workspace's own; such a terminal belongs to the
+  workspace, not to one of its folders. Without it, Tern asks which folder to start in: ↑ ↓ and Enter, or type a few
+  letters. `terminal.integrated.splitCwd` is followed too. Every other setting in the file, its tasks and its
+  extensions are left to VS Code.
 - **Focus Mode: only the tasks you are on.** ⌥⌘F (or the button beside the gear, or **View → Focus Mode**) swaps the
   project list for a list of tasks, empty to begin with. **Add task** asks for a title, a line or two on where it
   stands, a project (or **Open folder…** for one that isn't open) and which of its terminals the task needs. Click a
@@ -339,9 +346,9 @@ without warnings.
 
 | Shortcut | Action |
 | --- | --- |
-| ⌘T | New tab in the project you're in, in the current terminal's folder |
+| ⌘T | New tab in the project you're in, in the project's folder; in a workspace, where its file says, or in the folder you pick |
 | ⇧⌘T | New terminal in a folder you choose |
-| ⌘N | Add a folder as a project |
+| ⌘N | Add a folder as a project, or a VS Code workspace file as a workspace |
 | ⌘1 … ⌘9 | Show the project at that place in the project list |
 | ⌥⌘1 … ⌥⌘9, ⇧⌘[ / ⇧⌘] | Switch between the project's tabs |
 | ⌘D | Split: add a terminal to the tab you're in |
@@ -357,7 +364,7 @@ without warnings.
 | ⌃⌘S | Collapse the project list on the left to squares, or expand it |
 | ⌘B | Files |
 | ⇧⌘G | Git |
-| ⌘O | Open a folder as a new workspace |
+| ⌘O | Open a folder, or a VS Code workspace file, in a new window |
 | ⇧⌘N | New Tern window |
 | ⌘S | Save the open file |
 | ⌘F | Find in the open file |
@@ -391,9 +398,7 @@ current value, so the file always shows what you can set.
     "showFolder": true,
     "showBranch": true,
     "showProgram": true,
-    "colorStrength": 0.16,
-    "workspaces": false,
-    "workspaceNewTerminal": "tab"
+    "colorStrength": 0.16
   },
   "editor": {
     "minimap": false,
@@ -418,7 +423,7 @@ current value, so the file always shows what you can set.
 | `systemThemes` | The themes `"system"` uses: `dark` while macOS is dark, `light` while it is light |
 | `fontFamily` | A font installed on your Mac, or `"auto"` (JetBrains Mono, else SF Mono, else Menlo) |
 | `fontSize` | The terminal's text size, 6–40. ⌘= and ⌘- change it until you quit; ⌘0 returns to this |
-| `terminalList` | `projects`: `"left"` (a list on the left) or `"top"` (a bar under the title bar). Also which lines each project shows under its name, and how strongly a terminal's colour tints its tab (0–1). `workspaces`: a section opens as one workspace. `workspaceNewTerminal`: where a workspace's **+** opens a terminal, `"tab"` (the shown tab's project) or `"ask"` (a menu of its projects) |
+| `terminalList` | `projects`: `"left"` (a list on the left) or `"top"` (a bar under the title bar). Also which lines each project shows under its name, and how strongly a terminal's colour tints its tab (0–1). |
 | `editor` | `minimap`: `true` for an outline of the open file beside its text. `position`: where open files go, `"beside"` the terminal, or across the window `"above"` or `"below"` it |
 | `colors` | Colours to change in a theme, under the theme's name as in `theme`, as `"name": "#rrggbb"` |
 | `bindings` | Keys and mouse buttons changed in **Settings → Input bindings**, by action; an action that isn't here has its defaults, and `[]` gives it none. A key is `cmd-p`, `shift-cmd-g` or `f7`, a button `click`, `right-click`, `middle-click`, `mouse4` or `mouse5`, with the same `ctrl-`, `alt-`, `shift-` and `cmd-` before it. After it, `in terminal`, `in editor`, or for a button also `in terminalTabs`, `in editorTabs` or `in projectList`, keeps it to that part of the window |
