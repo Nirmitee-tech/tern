@@ -68,7 +68,7 @@ their history. How both comparisons were measured, and how to run them yourself,
 - **Projects, and their terminals as tabs.** The list on the left shows your projects, each with its folder, git
   branch and running programs; the shown project's terminals are tabs above the terminal. A terminal's folder
   follows `cd`; its project, and the branch shown, stay the ones it was opened in. ⌘N adds a folder as a project,
-  ⌘T adds a tab to the project you're in, in the same folder, ⌘1 … ⌘9 pick a project and ⌥⌘1 … ⌥⌘9 its tabs.
+  ⌘T adds a tab to the project you're in, in the project's folder, ⌘1 … ⌘9 pick a project and ⌥⌘1 … ⌥⌘9 its tabs.
   Right-click a project (or its **⋯**) to rename or colour it, copy its folder's path, add a terminal to it, file it
   under a section, or close its terminals. A project stays in the list when its last terminal closes, with its files
   and panel as they were and **New terminal** where the terminal was; **Close project** in the same menu takes it out.
@@ -346,7 +346,7 @@ without warnings.
 
 | Shortcut | Action |
 | --- | --- |
-| ⌘T | New tab in the project you're in, in the current terminal's folder; in a workspace, where its file says, or in the folder you pick |
+| ⌘T | New tab in the project you're in, in the project's folder; in a workspace, where its file says, or in the folder you pick |
 | ⇧⌘T | New terminal in a folder you choose |
 | ⌘N | Add a folder as a project, or a VS Code workspace file as a workspace |
 | ⌘1 … ⌘9 | Show the project at that place in the project list |

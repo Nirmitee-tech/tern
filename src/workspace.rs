@@ -180,6 +180,19 @@ struct PaneRoots {
     workspace: Option<Names>,
 }
 
+/// The project folder a new terminal is opened on, which its panels show.
+struct OpenOn {
+    folder: PathBuf,
+    /// The repository `folder` is in, when another terminal of the project has looked it up.
+    repository: Option<PathBuf>,
+}
+
+impl From<PathBuf> for OpenOn {
+    fn from(folder: PathBuf) -> Self {
+        OpenOn { folder, repository: None }
+    }
+}
+
 /// Whose pane a terminal in `group` shows: its section's, when that is a workspace; else its
 /// project's.
 fn owner_in(ws: &Workspace, group: &Option<String>) -> Owner {
@@ -1137,21 +1150,21 @@ impl WorkspaceView {
         self.add_terminal(dir, None, None, at, cx);
     }
 
-    /// Open a terminal in `dir`, on the folder the active one was opened on and optionally in a group,
-    /// and show it. It goes after the group's last terminal, not after the active one, so the tabs
-    /// people already have keep their order.
+    /// Open a terminal in `dir`, in the project on screen and optionally in a group, and show it. It
+    /// goes after the group's last terminal, not after the active one, so the tabs people already have
+    /// keep their order.
     fn new_terminal_in(&mut self, dir: PathBuf, group: Option<String>, cx: &mut Context<Self>) -> Entity<TerminalView> {
         let at = self.project_end(&group, cx);
-        let project = match self.active.and_then(|i| self.terminals.get(i)) {
-            Some(t) => Some(t.read(cx).root()),
-            None => self.shown_project(cx).and_then(|p| self.group_folder(&p)),
+        let project = match self.active {
+            Some(ix) => self.project_at(ix, cx),
+            None => self.shown_project(cx).and_then(|p| self.group_folder(&p)).map(OpenOn::from),
         };
         self.add_terminal(dir, project, group, at, cx)
     }
 
     /// Open a terminal in `dir` at position `at` in the list and show it. Its project, which the
     /// file browser and Git panel show, is `project`, or `dir` when that is None.
-    fn add_terminal(&mut self, dir: PathBuf, project: Option<PathBuf>, group: Option<String>, at: usize, cx: &mut Context<Self>) -> Entity<TerminalView> {
+    fn add_terminal(&mut self, dir: PathBuf, project: Option<OpenOn>, group: Option<String>, at: usize, cx: &mut Context<Self>) -> Entity<TerminalView> {
         self.leave_settings(cx);
         let term = self.open_terminal(dir, project, group, at, cx);
         self.join_task(&term, cx);
@@ -1165,14 +1178,17 @@ impl WorkspaceView {
     }
 
     /// The same without showing it.
-    fn open_terminal(&mut self, dir: PathBuf, project: Option<PathBuf>, group: Option<String>, at: usize, cx: &mut Context<Self>) -> Entity<TerminalView> {
+    fn open_terminal(&mut self, dir: PathBuf, project: Option<OpenOn>, group: Option<String>, at: usize, cx: &mut Context<Self>) -> Entity<TerminalView> {
         let size = self.active.and_then(|i| self.terminals.get(i)).and_then(|t| t.read(cx).grid_size()).unwrap_or((100, 30));
         if let Some(g) = &group {
             self.idle.remove(g);
         }
-        let fresh = TerminalState::new(dir);
-        let state = TerminalState { group, project: project.unwrap_or_else(|| fresh.project.clone()), ..fresh };
+        let OpenOn { folder, repository } = project.unwrap_or_else(|| dir.clone().into());
+        let state = TerminalState { group, project: folder, ..TerminalState::new(dir) };
         let (term, sub) = self.spawn_terminal(state, size, cx);
+        if let Some(repository) = repository {
+            term.update(cx, |t, _| t.expect_repository(repository));
+        }
         self._subs.push(sub);
         self.terminals.insert(at.min(self.terminals.len()), term.clone());
         self.reorder(cx);
@@ -1196,7 +1212,7 @@ impl WorkspaceView {
         match place {
             Some((root, group)) => {
                 let at = self.project_end(&group, cx);
-                self.add_terminal(dir, Some(root), group, at, cx);
+                self.add_terminal(dir, Some(root.into()), group, at, cx);
             }
             // A project with no terminal gets its first this way, and in Focus Mode the task one more.
             None => {
@@ -1231,6 +1247,15 @@ impl WorkspaceView {
         self.group(project).map(|g| g.folder.clone()).filter(|f| f.is_absolute())
     }
 
+    /// The project of the terminal at `ix`: where its new terminals start, wherever `cd` has taken this
+    /// one. That is the folder the project was added on, or for a terminal in no group, or one moved
+    /// here from another project, the folder it was opened on itself.
+    fn project_at(&self, ix: usize, cx: &App) -> Option<OpenOn> {
+        let t = self.terminals.get(ix)?.read(cx);
+        let kept = self.group_folder(&t.state.group).filter(|f| f.starts_with(t.root()));
+        Some(OpenOn { folder: kept.unwrap_or_else(|| t.state.project.clone()), repository: t.repository() })
+    }
+
     /// What its panels show while it has none: the repository that folder is in, or the folder.
     fn group_root(&self, project: &Option<String>) -> Option<PathBuf> {
         self.group(project).and_then(|g| g.root.clone()).or_else(|| self.group_folder(project))
@@ -1241,8 +1266,7 @@ impl WorkspaceView {
         self.ws.groups.iter().find(|g| self.idle.contains(&g.id) && g.folder == dir).map(|g| g.id.clone())
     }
 
-    /// Where a new terminal starts: the active terminal's folder, or with none the folder of the
-    /// project on screen.
+    /// The folder you're in: the active terminal's, or with none that of the project on screen.
     fn current_dir(&self, cx: &App) -> PathBuf {
         let active = self.active.and_then(|i| self.terminals.get(i)).map(|t| t.read(cx).info.cwd.clone());
         active
@@ -1611,20 +1635,18 @@ impl WorkspaceView {
         self.new_terminal_in_project(Some(gid.to_string()), cx);
     }
 
-    /// A terminal after the project's last one, in the folder of the terminal the project shows and
-    /// in that terminal's project; a project with none keeps its folder for its first.
+    /// A terminal after the project's last one, in the project's folder.
     fn new_terminal_in_project(&mut self, project: Option<String>, cx: &mut Context<Self>) {
-        let (dir, folder, at) = self.next_terminal(&project, cx);
-        self.add_terminal(dir, folder, project, at, cx);
+        let (dir, place, at) = self.next_terminal(&project, cx);
+        self.add_terminal(dir, place, project, at, cx);
     }
 
-    /// Where that terminal starts, the folder it is opened on and its place in the list.
-    fn next_terminal(&self, project: &Option<String>, cx: &App) -> (PathBuf, Option<PathBuf>, usize) {
-        let shown = self.project_tab(project, cx).map(|i| self.terminals[i].read(cx));
-        let kept = self.group_folder(project);
-        let dir = shown.map(|t| t.info.cwd.clone()).or_else(|| kept.clone()).unwrap_or_else(|| self.current_dir(cx));
-        let folder = shown.map(|t| t.root()).or(kept);
-        (dir, folder, self.project_end(project, cx))
+    /// Where that terminal starts, the project it is opened on and its place in the list.
+    fn next_terminal(&self, project: &Option<String>, cx: &App) -> (PathBuf, Option<OpenOn>, usize) {
+        let shown = self.project_tab(project, cx).and_then(|ix| self.project_at(ix, cx));
+        let place = shown.or_else(|| self.group_folder(project).map(OpenOn::from));
+        let dir = place.as_ref().map_or_else(|| self.current_dir(cx), |p| p.folder.clone());
+        (dir, place, self.project_end(project, cx))
     }
 
     /// Close every terminal in a project (a group, or the terminals in no group), after asking. The
@@ -1961,7 +1983,7 @@ impl WorkspaceView {
             None => (self.own_group(sid, &dir), None),
         };
         let at = self.project_end(&project, cx);
-        self.add_terminal(dir, on, project, at, cx);
+        self.add_terminal(dir, on.map(OpenOn::from), project, at, cx);
     }
 
     /// Ask which of a workspace's folders a new terminal starts in; Enter picks the one the panels are on.
@@ -1980,7 +2002,7 @@ impl WorkspaceView {
         let project = Some(gid);
         let Some(folder) = self.group_folder(&project) else { return };
         let at = self.project_end(&project, cx);
-        self.add_terminal(folder.clone(), Some(folder), project, at, cx);
+        self.add_terminal(folder.clone(), Some(folder.into()), project, at, cx);
     }
 
     /// From a workspace's menu: show it, with a new terminal.
@@ -2711,8 +2733,9 @@ impl WorkspaceView {
             self.leave_settings(cx);
             return self.new_terminal_in_workspace(&sid, window, cx);
         }
-        // A new terminal opens in the same folder and the same project as the active one.
-        let dir = self.current_dir(cx);
+        // In the project's folder, not the one the active terminal's shell has moved to.
+        let place = self.active.and_then(|ix| self.project_at(ix, cx));
+        let dir = place.map_or_else(|| self.current_dir(cx), |p| p.folder);
         let group = self.shown_project(cx).flatten();
         self.new_terminal_in(dir, group, cx);
     }
@@ -4330,7 +4353,7 @@ impl WorkspaceView {
         match (start, shown.as_ref().map(|sid| self.folders_of(sid).count())) {
             (Some(dir), _) => format!("New terminal in {}", paths::tildify(dir, &paths::home())),
             (None, Some(2..)) => "New terminal in one of the workspace's folders".into(),
-            _ => "New terminal in the same folder".into(),
+            _ => "New terminal in the project's folder".into(),
         }
     }
 

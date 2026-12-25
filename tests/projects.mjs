@@ -110,13 +110,12 @@ try {
   check(await accent() === hues.blue, 'and back to blue');
   await send({ cmd: 'action', name: 'focus_terminal' });
 
-  // ⌘T: a new tab in the same project, in the same folder as the active terminal.
+  // ⌘T: a new tab in the same project, in the project's folder though the active terminal is in src (#109).
   await key('t', 'cmd');
   s = await waitFor((s) => s.tabBar.length === 3 && active(s).id !== 'a2');
   const added = active(s);
   check(s.tabBar.length === 3 && added.group === 'g1', `⌘T adds a tab to the project (${JSON.stringify(s.tabBar)})`);
-  s = await waitFor((s) => active(s).cwd === path.join(app, 'src'));
-  check(active(s).cwd === path.join(app, 'src'), `the new tab opens in the active terminal's folder (${active(s).cwd})`);
+  check(active(s).cwd === app, `the new tab opens in the project's folder, not the active terminal's (${active(s).cwd})`);
   check(projects(s) === `${workName}:1 demo-app:3*`, `the project's count follows (${projects(s)})`);
   await shot('projects-1-tabs.png');
 
@@ -212,9 +211,24 @@ try {
   await sleep(1500);
   s = await state();
   check(active(s).cwd === work && active(s).project === app && s.files.join() === 'src,README.md', `cd .. out of any repository leaves them too (${active(s).cwd}, ${s.files})`);
+  const moved = active(s).id;
   await send({ cmd: 'action', name: 'new_terminal' });
-  s = await waitFor((s) => active(s).cwd === work && s.tabBar.length === 3);
-  check(active(s).project === app && s.files.join() === 'src,README.md', `a tab opened there starts in that folder but stays in the project (${active(s).cwd}, ${active(s).project})`);
+  s = await waitFor((s) => s.tabBar.length === 3 && active(s).id !== moved);
+  check(active(s).cwd === app && active(s).project === app && s.files.join() === 'src,README.md', `a tab opened from there starts in the project's folder (${active(s).cwd}, ${active(s).project})`);
+  // So does one from the project's menu, whose shown tab is the one that moved. A split keeps to the folder you're in.
+  const extra = async (how, what, cwd) => {
+    await send({ cmd: 'project', op: 'select', index: 1 });
+    await send({ cmd: 'action', name: `select_terminal:${(await state()).terminals.findIndex((t) => t.id === moved)}` });
+    await waitFor((s) => active(s).id === moved);
+    const before = (await state()).terminals.map((t) => t.id);
+    await how();
+    s = await waitFor((s) => s.terminals.length === before.length + 1 && !before.includes(active(s).id));
+    check(active(s).cwd === cwd && active(s).project === app, `${what} (${active(s).cwd}, ${active(s).project})`);
+    await send({ cmd: 'action', name: 'close_terminal' });
+    s = await waitFor((s) => s.terminals.length === before.length);
+  };
+  await extra(() => send({ cmd: 'project', op: 'new_terminal', index: 1 }), `"New terminal" in the project's menu starts there too`, app);
+  await extra(() => send({ cmd: 'action', name: 'split' }), 'Split terminal starts in the folder the shell is in', work);
   await shot('projects-2d-cd-files.png');
 
   // Each project keeps its own open files, side panel and Git panel: switching projects swaps them, so
