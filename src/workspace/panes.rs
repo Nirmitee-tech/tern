@@ -317,6 +317,59 @@ impl WorkspaceView {
         Some(button.on_click(cx.listener(|this, _, _, cx| this.split(cx))).into_any_element())
     }
 
+    /// At the tab bar's end while an agent that can be shown as a chat runs in the terminal you're in: the terminal, or
+    /// its chat.
+    pub(super) fn chat_switch(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let terminal = self.terminals.get(self.active?)?.read(cx);
+        let on = terminal.chat().is_some();
+        if !terminal.has_agent() {
+            return None;
+        }
+        let side = |id: &'static str, icon: &'static str, label: &'static str, chosen: bool| {
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .gap(px(5.))
+                .h(px(22.))
+                .px(px(8.))
+                .rounded(px(5.))
+                .text_size(px(12.))
+                .text_color(c(if chosen { theme::TEXT } else { theme::MUTED }))
+                .when(chosen, |d| d.bg(c(theme::RAISED)))
+                .child(ui::icon(icon, 13.).text_color(c(if chosen { theme::AMBER } else { theme::MUTED })))
+                .child(label)
+        };
+        let switch = div()
+            .id("chat-switch")
+            .flex()
+            .flex_none()
+            .items_center()
+            .p(px(1.))
+            .rounded(px(7.))
+            .border_1()
+            .border_color(c(theme::LINE_STRONG))
+            .hover(|s| s.border_color(c(theme::BORDER_HOVER)))
+            .tooltip(ui::tooltip(bindings::tip(if on { "Show the terminal" } else { "Show Claude Code as a chat" }, "toggleChat", cx)))
+            .child(side("chat-switch-terminal", "icons/terminal.svg", "Terminal", !on))
+            .child(side("chat-switch-chat", "icons/message-square.svg", "Chat", on));
+        Some(switch.on_click(cx.listener(|this, _, window, cx| this.toggle_chat(window, cx))).into_any_element())
+    }
+
+    pub(super) fn toggle_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(terminal) = self.active.and_then(|ix| self.terminals.get(ix)).cloned() else { return };
+        self.leave_settings(cx);
+        terminal.update(cx, |t, cx| t.toggle_chat(window, cx));
+        if terminal.read(cx).chat().is_some() {
+            // It would lie over the field to write in.
+            self.notice = None;
+        } else if !terminal.read(cx).has_agent() {
+            self.show_notice("A chat needs Claude Code running in this terminal. Start it with: claude", true, cx);
+        }
+        window.focus(&terminal.focus_handle(cx), cx);
+        cx.notify();
+    }
+
     /// The split on screen and every split, as the terminals in each, and the list's rows (for tests).
     pub(super) fn test_splits(&self, cx: &App) -> serde_json::Value {
         let shown = self.shown_split(cx);

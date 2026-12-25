@@ -431,6 +431,7 @@ pub fn set_menus(cx: &mut App) {
         MenuItem::action("Next tab", NextTerminal),
         MenuItem::action("Previous tab", PrevTerminal),
         MenuItem::action("Split terminal", SplitTerminal),
+        MenuItem::action("Show Claude Code as a chat", ToggleChat),
         MenuItem::action("Next terminal in tab", NextPane),
         MenuItem::action("Previous terminal in tab", PrevPane),
         MenuItem::action("Move terminal to its own tab", OwnTab),

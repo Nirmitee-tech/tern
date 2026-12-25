@@ -27,6 +27,7 @@ actions!(
         NextPane,
         PrevPane,
         OwnTab,
+        ToggleChat,
         NextProject,
         PrevProject,
         FontBigger,

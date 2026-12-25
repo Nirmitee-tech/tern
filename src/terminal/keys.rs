@@ -142,6 +142,38 @@ pub fn paste_bytes(text: &str, bracketed: bool) -> Vec<u8> {
     }
 }
 
+/// A message for Claude Code as its user would type it, without the Return that sends it. Not a paste: Claude Code
+/// marks a long paste as text from somewhere else, and the model then takes it for that rather than for a request.
+pub fn typed_bytes(text: &str) -> Vec<u8> {
+    let mut typed = String::with_capacity(text.len());
+    // A backslash before a Return is taken as a new line, and lost. A space after it keeps it.
+    let keep = |typed: &mut String| {
+        if typed.ends_with('\\') {
+            typed.push(' ');
+        }
+    };
+    for ch in text.replace("\r\n", "\n").trim_end().chars() {
+        match ch {
+            // ⌥Return starts a new line, where Return would send.
+            '\n' | '\r' => {
+                keep(&mut typed);
+                typed.push_str("\x1b\r");
+            }
+            // Tab picks a suggestion.
+            '\t' => typed.push_str("    "),
+            // Such as Escape, which would stop Claude.
+            ch if ch.is_control() => {}
+            ch => typed.push(ch),
+        }
+    }
+    keep(&mut typed);
+    // While the name of a file is written after an @, Return picks from a list. A space ends it.
+    if typed.rsplit([' ', '\r']).next().is_some_and(|word| word.starts_with('@')) {
+        typed.push(' ');
+    }
+    typed.into_bytes()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -203,5 +235,15 @@ mod tests {
     fn paste() {
         assert_eq!(paste_bytes("a\nb", false), b"a\rb".to_vec());
         assert_eq!(paste_bytes("x\x1b[201~y", true), b"\x1b[200~xy\x1b[201~".to_vec());
+    }
+
+    #[test]
+    fn messages_are_typed_and_never_sent_early() {
+        assert_eq!(typed_bytes("Fix it\n\nplease\n"), b"Fix it\x1b\r\x1b\rplease".to_vec());
+        assert_eq!(typed_bytes("a\r\nb\rc"), b"a\x1b\rb\x1b\rc".to_vec());
+        assert_eq!(typed_bytes("a\tb\x1b[201~\x03"), b"a    b[201~".to_vec(), "nothing in it is a key");
+        assert_eq!(typed_bytes("look at @src/main.rs"), b"look at @src/main.rs ".to_vec());
+        assert_eq!(typed_bytes("@a.rs is wrong"), b"@a.rs is wrong".to_vec());
+        assert_eq!(typed_bytes("run a \\\n b C:\\tmp\\"), b"run a \\ \x1b\r b C:\\tmp\\ ".to_vec());
     }
 }
