@@ -1,7 +1,8 @@
 //! The command palette (⇧⌘P) and quick open (⌘P), shown over the window: a search field over a list.
 //! ↑ ↓ move, Enter picks, Escape or a click outside closes. The palette lists what the menus and
 //! shortcuts do, Format document first. Quick open finds the project's files by name and the
-//! window's terminals, marked apart; it reads the file names once, when it opens.
+//! window's terminals, marked apart; it reads the file names once, when it opens. The same list asks
+//! which folder of a workspace a new terminal starts in.
 
 use std::path::{Path, PathBuf};
 
@@ -25,12 +26,26 @@ pub enum PaletteEvent {
     OpenFile(PathBuf),
     /// A terminal, by id.
     Terminal(String),
+    /// A new terminal in this folder of the workspace, by its project's id.
+    NewTerminal(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Mode {
     Commands,
     Open,
+    /// Where a workspace's new terminal starts.
+    Folder,
+}
+
+/// A folder of the workspace a new terminal can start in.
+#[derive(Clone)]
+pub struct Place {
+    /// Id of its project (group).
+    pub project: String,
+    pub name: String,
+    /// Its path, shortened for display.
+    pub folder: String,
 }
 
 /// A terminal quick open can switch to.
@@ -46,6 +61,7 @@ pub struct TerminalEntry {
 enum Hit {
     Terminal(usize),
     File(usize),
+    Place(usize),
 }
 
 /// A command as the palette lists it.
@@ -73,25 +89,57 @@ pub struct Palette {
     mode: Mode,
     state: Entity<CommandState>,
     focus: FocusHandle,
-    root: PathBuf,
+    /// The folders quick open looks in, each with what its files are listed under: nothing for a project's
+    /// one, its name for each of a workspace's.
+    folders: Vec<(String, PathBuf)>,
     terminals: Vec<TerminalEntry>,
+    places: Vec<Place>,
     rendered: Option<bool>,
-    /// The project's files, relative to `root` with forward slashes, sorted.
+    /// The files in `folders`, as listed: each folder's after the one before, by path with forward slashes.
     files: Vec<String>,
+    /// Where each folder's files start in `files`.
+    starts: Vec<usize>,
     query: String,
     hits: Vec<Hit>,
+    /// The row to select once the list has been drawn: it has none before.
+    select: Option<usize>,
 }
 
 impl EventEmitter<PaletteEvent> for Palette {}
 
 impl Palette {
-    pub fn new(mode: Mode, root: PathBuf, terminals: Vec<TerminalEntry>, rendered: Option<bool>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let state = cx.new(|cx| CommandState::new(window, cx));
-        let mut palette = Palette { mode, state, focus: cx.focus_handle(), root, terminals, rendered, files: vec![], query: String::new(), hits: vec![] };
-        if mode == Mode::Open {
-            palette.rank();
-            palette.read_files(window, cx);
+    fn empty(mode: Mode, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Palette {
+            mode,
+            state: cx.new(|cx| CommandState::new(window, cx)),
+            focus: cx.focus_handle(),
+            folders: vec![],
+            terminals: vec![],
+            places: vec![],
+            rendered: None,
+            files: vec![],
+            starts: vec![],
+            query: String::new(),
+            hits: vec![],
+            select: None,
         }
+    }
+
+    pub fn commands(rendered: Option<bool>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Palette { rendered, ..Self::empty(Mode::Commands, window, cx) }
+    }
+
+    pub fn open(folders: Vec<(String, PathBuf)>, terminals: Vec<TerminalEntry>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut palette = Palette { folders, terminals, ..Self::empty(Mode::Open, window, cx) };
+        palette.rank();
+        palette.read_files(window, cx);
+        palette
+    }
+
+    /// Ask which of `places` a new terminal starts in, with the one at `current` picked by Enter.
+    pub fn folder(places: Vec<Place>, current: usize, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut palette = Palette { places, select: Some(current), ..Self::empty(Mode::Folder, window, cx) };
+        palette.rank();
         palette
     }
 
@@ -109,13 +157,14 @@ impl Palette {
     }
 
     fn read_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let root = self.root.clone();
+        let folders = self.folders.clone();
         self.state.update(cx, |s, cx| s.set_loading(true, window, cx));
-        let task = cx.background_spawn(async move { list_files(&root) });
+        let task = cx.background_spawn(async move { list_all(&folders) });
         cx.spawn_in(window, async move |this, cx| {
-            let files = task.await;
+            let (files, starts) = task.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.files = files;
+                this.starts = starts;
                 this.rank();
                 this.state.update(cx, |s, cx| s.set_loading(false, window, cx));
                 cx.notify();
@@ -131,13 +180,28 @@ impl Palette {
     }
 
     fn rank(&mut self) {
-        self.hits = rank(&self.query, &self.terminals, &self.files);
+        self.hits = match self.mode {
+            Mode::Folder => rank_places(&self.query, &self.places),
+            _ => rank(&self.query, &self.terminals, &self.files),
+        };
+    }
+
+    /// Where the file listed at `i` is.
+    fn path_of(&self, i: usize) -> Option<PathBuf> {
+        let at = self.starts.iter().rposition(|start| *start <= i)?;
+        let ((name, folder), file) = (self.folders.get(at)?, self.files.get(i)?);
+        Some(folder.join(if name.is_empty() { file } else { file.get(name.len() + 1..)? }))
     }
 
     fn pick(&mut self, ix: IndexPath, cx: &mut Context<Self>) {
         match self.hits.get(ix.row) {
             Some(Hit::Terminal(i)) => cx.emit(PaletteEvent::Terminal(self.terminals[*i].id.clone())),
-            Some(Hit::File(i)) => cx.emit(PaletteEvent::OpenFile(self.root.join(&self.files[*i]))),
+            Some(Hit::File(i)) => {
+                if let Some(path) = self.path_of(*i) {
+                    cx.emit(PaletteEvent::OpenFile(path));
+                }
+            }
+            Some(Hit::Place(i)) => cx.emit(PaletteEvent::NewTerminal(self.places[*i].project.clone())),
             None => {}
         }
         cx.emit(PaletteEvent::Close);
@@ -154,6 +218,10 @@ impl Palette {
                 let p = &self.files[i];
                 let (dir, name) = p.rsplit_once('/').unwrap_or(("", p));
                 ("icons/file.svg", name.to_string(), dir.to_string(), "")
+            }
+            Hit::Place(i) => {
+                let p = &self.places[i];
+                ("icons/folder.svg", p.name.clone(), p.folder.clone(), "")
             }
         };
         CommandItem::new().label(name.clone()).child(move |_, _| {
@@ -189,18 +257,34 @@ impl Palette {
                     .map(|c| c.label.to_string())
                     .collect()
             }
-            Mode::Open => self
+            Mode::Open | Mode::Folder => self
                 .hits
                 .iter()
                 .map(|h| match h {
                     Hit::Terminal(i) => format!("terminal:{}", self.terminals[*i].name),
                     Hit::File(i) => self.files[*i].clone(),
+                    Hit::Place(i) => self.places[*i].name.clone(),
                 })
                 .collect(),
         };
-        let mode = if self.mode == Mode::Commands { "commands" } else { "open" };
+        let mode = match self.mode {
+            Mode::Commands => "commands",
+            Mode::Open => "open",
+            Mode::Folder => "folder",
+        };
         serde_json::json!({ "mode": mode, "query": query, "items": items, "selected": state.selected_index().map(|i| i.row), "files": self.files.len() })
     }
+}
+
+/// The files of every folder, each listed after its folder's name if it has one, and where each folder's start.
+fn list_all(folders: &[(String, PathBuf)]) -> (Vec<String>, Vec<usize>) {
+    let (mut files, mut starts) = (vec![], vec![]);
+    for (name, folder) in folders {
+        starts.push(files.len());
+        let found = list_files(folder).into_iter();
+        files.extend(found.map(|f| if name.is_empty() { f } else { format!("{name}/{f}") }));
+    }
+    (files, starts)
 }
 
 /// The files under `root` that git doesn't ignore (also outside a repository), relative and sorted.
@@ -264,9 +348,21 @@ fn rank(query: &str, terminals: &[TerminalEntry], files: &[String]) -> Vec<Hit> 
     terms.into_iter().map(|(_, i)| Hit::Terminal(i)).chain(found.into_iter().map(|(_, i)| Hit::File(i))).collect()
 }
 
+/// The folders that match, best first; all of them, in the workspace's order, with nothing typed.
+fn rank_places(query: &str, places: &[Place]) -> Vec<Hit> {
+    let mut found: Vec<(i64, usize)> =
+        places.iter().enumerate().filter_map(|(i, p)| score(query, &p.name).map(|s| s + 1).max(score(query, &p.folder)).map(|s| (s, i))).collect();
+    found.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    found.into_iter().map(|(_, i)| Hit::Place(i)).collect()
+}
+
 impl Render for Palette {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let me = cx.entity().downgrade();
+        if let Some(row) = self.select.take() {
+            let state = self.state.clone();
+            window.defer(cx, move |window, cx| state.update(cx, |s, cx| s.set_selected_index(Some(IndexPath::new(row)), window, cx)));
+        }
         let command = Command::new(&self.state).large().bordered(false).max_h(px(380.));
         let command = match self.mode {
             Mode::Commands => command
@@ -285,8 +381,8 @@ impl Render for Palette {
                     }
                 })
                 .empty(|_, _, _| div().p(px(14.)).text_color(c(theme::MUTED)).child("No command matches.")),
-            Mode::Open => command
-                .placeholder("Find a file or a terminal by name")
+            Mode::Open | Mode::Folder => command
+                .placeholder(if self.mode == Mode::Open { "Find a file or a terminal by name" } else { "Choose the folder the new terminal starts in" })
                 .filterable(false)
                 .items(self.hits.iter().map(|h| self.hit_item(*h)))
                 .on_query({
@@ -302,7 +398,10 @@ impl Render for Palette {
                         let _ = me.update(cx, |this, cx| this.pick(ix, cx));
                     }
                 })
-                .empty(|_, _, _| div().p(px(14.)).text_color(c(theme::MUTED)).child("No file or terminal matches.")),
+                .empty({
+                    let none = if self.mode == Mode::Open { "No file or terminal matches." } else { "No folder matches." };
+                    move |_, _, _| div().p(px(14.)).text_color(c(theme::MUTED)).child(none)
+                }),
         };
         div()
             .id("palette")
@@ -326,7 +425,8 @@ impl Render for Palette {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: that brings in GPUI's `test` macro in place of the standard one.
-    use super::{Hit, TerminalEntry, rank, score};
+    use super::{Hit, Place, TerminalEntry, list_all, rank, rank_places, score};
+    use std::path::PathBuf;
 
     #[test]
     fn scores_names_before_paths() {
@@ -352,5 +452,29 @@ mod tests {
         assert_eq!(rank("tests", &terms, &files), vec![Hit::Terminal(1), Hit::File(2)]);
         assert_eq!(rank("app", &terms, &files), vec![Hit::Terminal(0), Hit::Terminal(1)], "terminals are found by their folder too");
         assert_eq!(rank("", &terms, &files).len(), 5, "everything, with nothing typed");
+    }
+
+    #[test]
+    fn finds_a_workspaces_folder_by_name_or_path() {
+        let place = |name: &str, folder: &str| Place { project: name.into(), name: name.into(), folder: folder.into() };
+        let places = [place("Frontend", "~/w/RaptorXFrontend"), place("Backend", "~/w/RaptorXBackend")];
+        assert_eq!(rank_places("", &places), vec![Hit::Place(0), Hit::Place(1)], "in the workspace's order");
+        assert_eq!(rank_places("back", &places), vec![Hit::Place(1)]);
+        assert_eq!(rank_places("raptorxfront", &places), vec![Hit::Place(0)], "by its folder too");
+        assert!(rank_places("zzz", &places).is_empty());
+    }
+
+    #[test]
+    fn lists_the_files_of_every_folder_under_its_name() {
+        let top = std::env::temp_dir().join(format!("tern-list-{}", std::process::id()));
+        for f in ["one/a.txt", "one/src/b.txt", "two/a.txt"] {
+            std::fs::create_dir_all(top.join(f).parent().unwrap()).unwrap();
+            std::fs::write(top.join(f), "").unwrap();
+        }
+        let folders: Vec<(String, PathBuf)> = vec![("One".into(), top.join("one")), ("Empty".into(), top.join("none")), ("Two".into(), top.join("two"))];
+        let (files, starts) = list_all(&folders);
+        assert_eq!((files, starts), (vec!["One/a.txt".to_string(), "One/src/b.txt".into(), "Two/a.txt".into()], vec![0, 2, 2]));
+        assert_eq!(list_all(&[(String::new(), top.join("two"))]).0, ["a.txt"], "a project's have no name before them");
+        let _ = std::fs::remove_dir_all(&top);
     }
 }

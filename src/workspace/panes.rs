@@ -82,12 +82,15 @@ impl WorkspaceView {
         }
     }
 
-    /// A new terminal in the same folder and the same tab, after the one you're in.
+    /// A new terminal in the same folder and the same tab, after the one you're in; in a workspace whose file
+    /// says so, where that one started.
     pub(super) fn split(&mut self, cx: &mut Context<Self>) {
         // Not behind the card that adds a task.
         let Some(at) = self.active_id(cx).filter(|_| self.task_form.is_none()) else { return };
-        let dir = self.current_dir(cx);
         let group = self.shown_project(cx).flatten();
+        let there = self.section_of(&group).and_then(|sid| self.ws.sections.iter().find(|s| s.id == sid)).is_some_and(|s| s.terminals.split_there);
+        let started = self.active.filter(|_| there).and_then(|i| self.terminals.get(i)).map(|t| t.read(cx).state.project.clone());
+        let dir = started.unwrap_or_else(|| self.current_dir(cx));
         let new = self.new_terminal_in(dir, group, cx).read(cx).state.id.clone();
         splits::put_beside(&mut self.ws.splits, &at, &new, true);
     }

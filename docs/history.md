@@ -205,7 +205,8 @@ Scope rule: few features. A new feature has to serve one of the four above.
     0.84–1.22 s after; settled 112–136 MB in all. One run on top read a 5-second jump to about 210 MB and 3.2% CPU
     while idle, and one run of `main` a 2-second jump to 182 MB: the jumps described under item 27, not seen again
     in the other runs. Release binary 20 KB smaller.
-30. **Workspaces: a section opens as one** (2026-12-13, issue #23). Asked for: work that spans several repositories
+30. **Workspaces: a section opens as one** (2026-12-13, issue #23; since item 44 a workspace file makes one, not a
+    setting). Asked for: work that spans several repositories
     side by side (a deployment in two repositories under one folder that is not one) needed VS Code's multi-root
     workspace, because in Tern each repository was a project of its own, and the parent folder as a project showed
     no Git at all. Rather than read `.code-workspace` files, a section becomes the workspace: **Open sections as
@@ -415,6 +416,29 @@ Scope rule: few features. A new feature has to serve one of the four above.
     The editor's place is `editor.position`, one setting for every window: it is a habit, not a property of a project.
     Its height is saved with the window's layout (`editorHeight`) apart from its width. Two editor panes are left out:
     the editor holds one text state per open file, so one file in two panes needs a shared document first.
+44. **A workspace is a .code-workspace file** (2026-12-17, issue #78). Asked for again: item 30 answered "VS Code's
+    multi-root workspace, our way" with sections made by hand, behind a setting, and no workspace file, when opening the
+    file was the request. The window stays Tern's own workspace; an entry of its list is a project, or a workspace whose
+    folders a VS Code workspace file lists. A section that has a `file` is one, so what item 30 built (one pane, the
+    tree of several folders, the Git blocks) is kept, and both its settings are gone: a section without a file is a
+    heading, and those opened as workspaces before are headings again, with their projects and terminals. The file is
+    only read (`src/codeworkspace.rs`, which takes the comments and trailing commas VS Code allows): it is VS Code's, and
+    people share it. Each folder is a project with a name, colour and terminals, also when several are in one
+    repository, which Files and Git then show once. A folder taken out of the file goes, or becomes a project of its own
+    while it has terminals; one that is listed but not there stays, as its drive may not be connected. One that comes
+    back to the file (another branch was checked out and left) takes its project in again. Its folders
+    can't be dragged out, nor others in.
+    Built on December 17, not merged then, and reworked on December 24: folders are called what the file calls
+    them everywhere (they were named after the folder on disk in Files and Git), and new terminals follow the file. VS
+    Code starts them at `terminal.integrated.cwd`, which people set to the folder that holds the repositories. That is
+    none of the workspace's folders, so those terminals are a group of their own (its id is the section's), with no row
+    in the list, Files or Git: a row would be a folder the file doesn't list. With no such setting Tern asks, as VS Code
+    does, rather than guessing the first folder. Measured with `tests/bench-projects.mjs` on an M4 Pro (release builds,
+    two alternating runs of v0.10.0 and this change; the benchmark has no workspace, so it measures what the change
+    costs without one): idle 81 and 121 MB before and 80 MB twice after, every project open 84–99 MB before and
+    82–120 MB after (the swing described under item 27), settled 112–115 MB before and 94–111 MB after; 0–0.6% CPU
+    before and 0–0.1% after in those three; four hidden projects printing 0.6–0.7% before and 0.6–1.1% after; the burst
+    0.83–0.92 s before and 0.87–0.94 s after; startup 0.52–0.99 s before and 0.51–1.59 s after.
 
 ## Decisions and why
 
@@ -506,9 +530,11 @@ Scope rule: few features. A new feature has to serve one of the four above.
 | Each project has its own editor, file browser, Git panel and open side panel, made the first time it is shown | Asked for (2026-12-10): a project's open files and Git panel showed up in every other project. A project is a group, as in the tabs layout's list, so the terminals in no group share one. Panes are made only when a project is first shown, and only the shown one refreshes (a hidden one catches up when shown), so projects never looked at cost nothing. Saved as `projects` in `state.json`, by group id (`""` for no group). `openFiles`, `activeFile` and `layout.panel` keep holding the shown project's, so older versions still read them, and an older file's go to the project that was shown. Changed files as a list or a tree stays one choice for every project. |
 | A project's open files follow its terminals; with none left they stay with the project, and **Close project** closes them, except files with unsaved changes | Making a group of a project's terminals, ungrouping them or dropping a project's only tab on another project moves its files with the terminals, so nothing seems to vanish. Closing the last terminal used to close the project and its files (until item 36). Closing the project does now, and files with unsaved changes move to the project shown next, so no edit is lost without a prompt. |
 | A file tab's menu is made when it opens and finds its tab again by its key; a tab dragged onto a terminal is the same `DraggedPath` as a row of the file browser | Issue #37. The tabs are drawn on every frame, so a tab carries only its path for the drag and its place for the menu. Tabs can close while the menu is open, so an item looks for the tab it was opened on and does nothing once that is gone. What can't work is dimmed rather than left out, so the items keep their places: a file outside the project has no relative path and no row in Files. An untitled file, or the diff of a deleted one, has no file to point to: only **Close tab**, and no drag. Whether a diff's file is there is read when the diff is, not while drawing. |
+| A workspace asks where a new terminal starts only if its file doesn't say, and has more than one folder | Issue #78. The path is worked out for each folder, as VS Code does: one that comes out the same for all is the place, one that differs (`src`, `${workspaceFolder}`) names none. The folder the panels are on is the one Enter picks. A task in Focus Mode is on one project, so nothing is asked there. |
+| A workspace file is read again when its window opens, its workspace comes on screen or is opened again, the window comes forward or a file is saved in Tern, if it was written since; it is not watched | Issue #78. Those are the moments its folders can be seen to differ. A watcher would be one more stream for a file that changes a few times a year; this is one file-status call, in the background, so a slow drive holds nothing up. One that can't be read leaves the workspace as it is and is told once. |
 | The menu bar is rebuilt only when the recent workspaces it lists change | Found while profiling project switches: a save rebuilt it every time, about 3 ms each on macOS 27, and a save follows every switch of terminal, finished command and opened file. Settings that the menus show rebuild it themselves, as before. The store says what a save changed (`Put::Relisted` for a workspace added, renamed or opened), so nothing is compared or sorted to find out. |
 | The shown project's pane is a field of the window; the other projects' panes are kept in a map beside it | A pane looked up by project may be missing, and then the code can only panic: a release build aborts on a panic, and every terminal ends with it. As a field there is always one, and switching projects swaps it with the one kept for that project. |
-| A window with no terminal left keeps what it shows for the terminal opened in it next, and over a restart | Its pane is still on screen and may hold files being read. Otherwise closing the last tab of the last project and opening a terminal again would close them, as that terminal starts another project. Saved, they are the legacy `openFiles`, which a file with no `projects` gives to the first terminal. |
+| A window with no project left keeps its files with unsaved changes on screen, and they go to the next project opened in it | Closing the last project would otherwise lose edits without a prompt. (Until item 36 this was a window with no terminal left: its last project was gone with the terminal. Now that project stays, with its files.) |
 | An older `state.json` is given its `projects` when it is read, not when a workspace is saved | Both went through `normalize`, where a workspace seen between two steps of a change (its shown project just closed) could have its files given to the wrong project. Reading is the only time a file can be an older one. |
 | Clippy reports nothing; two drawing helpers with eight arguments are allowed by name | 32 of its 33 warnings were in older code, nearly all style (nested `if`s, unit `let`s). Kept at none so a new warning is seen. `build_frame` and `dir_row` take one argument more than its limit and are each called from one place: a struct for them would be built only to be taken apart. |
 | Sections: named headings in the tabs layout's list that hold projects | Asked whether "group" meant merging projects into one or sections of projects, the user chose sections. Saved as `sections` in `state.json`, with each group naming its `section`; a section with no projects left is removed. Made from a project's menu (**Move to section → New section…**); the list layout doesn't show them. |

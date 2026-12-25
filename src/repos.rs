@@ -9,9 +9,9 @@ use std::path::{Path, PathBuf};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use crate::codeworkspace::Names;
 use crate::git::FileStatus;
 use crate::gitpanel::{GitPanel, GitPanelEvent, Tab};
-use crate::paths;
 use crate::theme::{self, c};
 use crate::ui::{self, icon_button};
 
@@ -20,8 +20,8 @@ pub struct Repos {
     panels: Vec<(Entity<GitPanel>, Subscription)>,
     /// The active terminal's project: the title bar's branch button is its branch.
     primary: Option<PathBuf>,
-    /// A workspace's name: its repositories are drawn as blocks. None: a project's one panel.
-    workspace: Option<String>,
+    /// A workspace's name and its folders': its repositories are drawn as blocks. None: a project's one panel.
+    workspace: Option<Names>,
     /// The repository shown on its own (from its block's History button).
     alone: Option<PathBuf>,
     tree: bool,
@@ -48,7 +48,7 @@ impl Repos {
 
     /// Show `roots`: a project's folder, or with `workspace` named, each of a workspace's projects'.
     /// `primary` is the active terminal's. A repository already shown keeps its panel.
-    pub fn set_roots(&mut self, roots: Vec<PathBuf>, primary: PathBuf, workspace: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn set_roots(&mut self, roots: Vec<PathBuf>, primary: PathBuf, workspace: Option<Names>, window: &mut Window, cx: &mut Context<Self>) {
         let blocks = workspace.is_some();
         let mut old = std::mem::take(&mut self.panels);
         for root in &roots {
@@ -59,9 +59,10 @@ impl Repos {
                 None if !blocks && !old.is_empty() => old.remove(0),
                 None => self.make_panel(window, cx),
             };
-            let root = root.clone();
+            let (root, name) = (root.clone(), workspace.as_ref().map(|names| names.of(root)));
             entry.0.update(cx, |p, cx| {
                 p.set_root(root, cx);
+                p.set_name(name, cx);
                 p.set_block(blocks, cx);
             });
             self.panels.push(entry);
@@ -105,7 +106,7 @@ impl Repos {
     fn head_label(&self, head: Option<String>) -> Option<String> {
         let head = head?;
         match (&self.workspace, &self.primary) {
-            (Some(_), Some(root)) => Some(format!("{} / {head}", paths::file_name(root))),
+            (Some(names), Some(root)) => Some(format!("{} / {head}", names.of(root))),
             _ => Some(head),
         }
     }
@@ -241,14 +242,14 @@ impl Repos {
             .map(|(p, _)| {
                 let p = p.read(cx);
                 serde_json::json!({
-                    "name": p.root().map(|r| paths::file_name(r)), "head": p.head(), "count": p.count(), "folded": p.is_folded(), "rows": p.test_rows(),
+                    "name": p.name(), "head": p.head(), "count": p.count(), "folded": p.is_folded(), "rows": p.test_rows(),
                     "info": p.test_info(cx),
                 })
             })
             .collect();
         serde_json::json!({
-            "workspace": self.workspace, "repos": repos,
-            "alone": self.alone.as_ref().map(|r| paths::file_name(r)),
+            "workspace": self.workspace.as_ref().map(|names| &names.workspace), "repos": repos,
+            "alone": self.alone.as_ref().and_then(|r| Some(self.panel_of(r, cx)?.read(cx).name())),
         })
     }
 
@@ -279,14 +280,15 @@ impl Repos {
 
 impl Render for Repos {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let Some(name) = self.workspace.clone() else {
+        let Some(name) = self.workspace.as_ref().map(|names| names.workspace.clone()) else {
             // A project's panel, as it always was.
             return match self.panels.first() {
                 Some((p, _)) => p.clone().into_any_element(),
                 None => div().into_any_element(),
             };
         };
-        if let Some((root, alone)) = self.alone.clone().and_then(|r| self.panel_of(&r, cx).map(|p| (r, p))) {
+        if let Some(alone) = self.alone.as_ref().and_then(|r| self.panel_of(r, cx)) {
+            let name = alone.read(cx).name();
             return div()
                 .size_full()
                 .flex()
@@ -309,9 +311,7 @@ impl Render for Repos {
                         .child(ui::icon("icons/chevron-left.svg", 13.))
                         .child(div().flex_none().child("All repositories"))
                         // Which repository this is: the panel below names only its branch.
-                        .child(
-                            div().ml_auto().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).text_color(c(theme::TEXT)).child(paths::file_name(&root)),
-                        ),
+                        .child(div().ml_auto().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).text_color(c(theme::TEXT)).child(name)),
                 )
                 .child(div().flex_1().min_h_0().child(alone))
                 .into_any_element();

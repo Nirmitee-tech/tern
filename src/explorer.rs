@@ -16,6 +16,7 @@ use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use crate::codeworkspace::{self, Names};
 use crate::paths;
 use crate::search::{self, Found};
 use crate::theme::{self, c};
@@ -33,6 +34,8 @@ pub enum ExplorerEvent {
     /// Open a file in a tab of its own, at a 1-based line when given.
     OpenFile(PathBuf, Option<u32>),
     NewTerminal(PathBuf),
+    /// Open a VS Code workspace file as a workspace, rather than as text.
+    OpenWorkspace(PathBuf),
 }
 
 /// A file or folder dragged out of the tree. Dropped on a terminal, it types the path.
@@ -95,8 +98,8 @@ pub struct Explorer {
     /// The active terminal's project: the folder the header's buttons work in and new items go in
     /// when nothing is selected.
     root: Option<PathBuf>,
-    /// A workspace's name. Its folders are then rows of the tree.
-    workspace: Option<String>,
+    /// A workspace's name and its folders'. Those are then rows of the tree.
+    workspace: Option<Names>,
     /// A workspace's folders folded away.
     closed_roots: HashSet<PathBuf>,
     expanded: HashSet<PathBuf>,
@@ -241,7 +244,7 @@ impl Explorer {
 
     /// Show `roots`: a project's folder, or with `workspace` named, each of a workspace's projects'.
     /// `root` is the active terminal's, which the header's buttons work in.
-    pub fn set_roots(&mut self, roots: Vec<PathBuf>, root: PathBuf, workspace: Option<String>, cx: &mut Context<Self>) {
+    pub fn set_roots(&mut self, roots: Vec<PathBuf>, root: PathBuf, workspace: Option<Names>, cx: &mut Context<Self>) {
         let same = self.roots == roots && self.workspace == workspace;
         if same && self.root.as_ref() == Some(&root) {
             return;
@@ -262,6 +265,11 @@ impl Explorer {
         self.rows.clear();
         self.creating = None;
         self.refresh(cx);
+    }
+
+    /// What a folder is called: one of a workspace's by its name there.
+    fn name_of(&self, folder: &Path) -> String {
+        self.workspace.as_ref().map_or_else(|| paths::file_name(folder), |names| names.of(folder))
     }
 
     /// The shown folder that `path` is in (the innermost, if one holds another).
@@ -285,7 +293,7 @@ impl Explorer {
         self.rows
             .iter()
             .filter_map(|r| match r {
-                Row::Root { path, open } => Some(format!("[{}]{}", paths::file_name(path), if *open { "" } else { " folded" })),
+                Row::Root { path, open } => Some(format!("[{}]{}", self.name_of(path), if *open { "" } else { " folded" })),
                 Row::Item { entry, depth } => Some(format!("{}{}", "  ".repeat(*depth), entry.name)),
                 Row::Create { depth } => Some(format!("{}[new]", "  ".repeat(*depth))),
                 Row::Note { .. } => None,
@@ -310,7 +318,7 @@ impl Explorer {
         self.selected = selected;
         // In a workspace the folder is always named: there are several.
         let named = |d: &PathBuf| self.workspace.is_some() || Some(d) != self.root.as_ref();
-        let place = self.create_dir().filter(named).map(|d| format!(" in {}", paths::file_name(&d))).unwrap_or_default();
+        let place = self.create_dir().filter(named).map(|d| format!(" in {}", self.name_of(&d))).unwrap_or_default();
         self.new_tips = [format!("New file{place}").into(), format!("New folder{place}").into()];
     }
 
@@ -562,8 +570,8 @@ impl Explorer {
             let Some(root) = self.root_of(p) else { return String::new() };
             let rel = p.parent().and_then(|d| d.strip_prefix(root).ok()).map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
             match &self.workspace {
-                Some(_) if rel.is_empty() => paths::file_name(root),
-                Some(_) => format!("{}/{rel}", paths::file_name(root)),
+                Some(names) if rel.is_empty() => names.of(root),
+                Some(names) => format!("{}/{rel}", names.of(root)),
                 None => rel,
             }
         };
@@ -694,7 +702,7 @@ impl Explorer {
                     Row::Note { text, depth } => note(text.clone(), *depth),
                     Row::Root { path, open } => {
                         let selected = self.selected.as_ref().is_some_and(|s| s.path == *path);
-                        let name = paths::file_name(path);
+                        let name = self.name_of(path);
                         let (me, full, term, drag) = (me.clone(), path.clone(), path.clone(), path.clone());
                         let label = name.clone();
                         div()
@@ -811,7 +819,15 @@ impl Explorer {
                             .on_drag(DraggedPath(entry.path.clone()), move |_, at, _, cx| cx.new(|_| ui::DragLabel::new(name.clone(), at)))
                             .context_menu(move |menu, _, _| {
                                 let (me2, target2) = (me.clone(), target.clone());
-                                let (me, target) = (me.clone(), target.clone());
+                                let (me, me3, target) = (me.clone(), me.clone(), target.clone());
+                                let menu = match codeworkspace::is_file(&full) {
+                                    true => {
+                                        let file = full.clone();
+                                        let open = move |cx: &mut App| me3.update(cx, |_, cx| cx.emit(ExplorerEvent::OpenWorkspace(file.clone())));
+                                        menu.item(PopupMenuItem::new("Open as workspace").on_click(move |_, _, cx| drop(open(cx)))).separator()
+                                    }
+                                    false => menu,
+                                };
                                 menu.item(PopupMenuItem::new("New file…").on_click(move |_, window, cx| {
                                     let _ = me.update(cx, |this, cx| this.start_create(target.clone(), false, window, cx));
                                 }))
@@ -952,7 +968,8 @@ impl Render for Explorer {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let home = paths::home();
         // A workspace is named after its section; its folders are listed in the tooltip.
-        let title = self.workspace.clone().or_else(|| self.root.as_ref().map(|r| paths::file_name(r))).unwrap_or_default();
+        let title =
+            self.workspace.as_ref().map(|names| names.workspace.clone()).or_else(|| self.root.as_ref().map(|r| paths::file_name(r))).unwrap_or_default();
         let tip = self.roots.iter().map(|r| paths::tildify(r, &home)).collect::<Vec<_>>().join("\n");
         let workspace = self.workspace.is_some();
         let root = self.root.clone();

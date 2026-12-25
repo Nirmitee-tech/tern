@@ -316,12 +316,13 @@ async function layouts(A, B) {
   await t.quit();
 }
 
-// ---------- sections opened as workspaces, and leaving with a task that has no terminal ----------
+// ---------- a workspace, and leaving with a task that has no terminal ----------
 async function workspaces(A, B, C) {
+  const file = path.join(path.dirname(A), 'Shop.code-workspace');
+  fs.writeFileSync(file, JSON.stringify({ folders: [{ name: 'api', path: A }, { name: 'web', path: B }] }));
   const ud = setup('workspaces', { folder: C, activeTerminalId: 'c', layout: { ...layout, panel: 'files' },
     terminals: [{ id: 'a', cwd: A, group: 'gA', title: 'Api' }, { id: 'a2', cwd: A, group: 'gA', title: 'Api logs' }, { id: 'b', cwd: B, group: 'gB', title: 'Web' }, { id: 'c', cwd: C, group: 'gC', title: 'Other' }],
-    groups: [{ id: 'gA', name: 'api', section: 's' }, { id: 'gB', name: 'web', section: 's' }, { id: 'gC', name: 'other' }], sections: [{ id: 's', name: 'Shop' }] },
-  { terminalList: { workspaces: true } });
+    groups: [{ id: 'gA', name: 'api', section: 's' }, { id: 'gB', name: 'web', section: 's' }, { id: 'gC', name: 'other' }], sections: [{ id: 's', name: 'Shop', file }] });
   const t = await launch(ud);
   let s = await t.waitFor((s) => s.terminals.length === 4);
   await t.focus('add');
@@ -332,8 +333,8 @@ async function workspaces(A, B, C) {
   s = await t.waitFor((s) => same(s.tabBar, ['Api']));
   check(same(s.tabBar, ['Api']), `in a workspace of two projects, a task shows its own terminals only (${JSON.stringify(s.tabBar)})`);
   if (s.panel !== 'files') await t.send({ cmd: 'action', name: 'toggle_files' });
-  s = await t.waitFor((s) => s.files.includes('[A]') && s.files.includes('[B]'));
-  check(s.files.includes('[A]') && s.files.includes('[B]'), `and Files shows the workspace's folders, as it does outside Focus Mode (${JSON.stringify(s.files)})`);
+  s = await t.waitFor((s) => s.files.includes('[api]') && s.files.includes('[web]'));
+  check(s.files.includes('[api]') && s.files.includes('[web]'), `and Files shows the workspace's folders, as it does outside Focus Mode (${JSON.stringify(s.files)})`);
   await t.send({ cmd: 'action', name: 'close_terminal' });
   s = await t.waitFor((s) => s.terminals.length === 3);
   check(!active(s) && s.focusMode.tasks[0].terminals.length === 0, 'closing its last terminal shows none of the workspace\'s others');
