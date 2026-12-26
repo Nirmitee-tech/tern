@@ -22,8 +22,10 @@ it, so a pull request that skips a step can't be merged.
 4. **No AI attribution.** Commits and pull requests carry the names of the people who made them, not an AI tool's:
    no `Co-authored-by: Claude …` (or Codex, Copilot, Cursor…) trailer, no "Generated with …" line, no 🤖, no AI
    tool as a commit's author. You answer for what you submit, whatever helped you write it. Run
-   `git config core.hooksPath .githooks` once in your clone: its `commit-msg` hook removes those lines from every
-   commit. `node scripts/check-commits.mjs` checks the commits on your branch and tells you how to fix them.
+   `node scripts/install-hooks.mjs` once in your clone: it installs a `commit-msg` hook that removes those lines from
+   every commit. `node scripts/check-commits.mjs` checks the commits on your branch and tells you how to fix them.
+   If you ran `git config core.hooksPath .githooks` before, run it now: with that setting git runs the hooks of any
+   branch you check out, a stranger's pull request too. It takes the setting out.
 5. **Open a pull request** whose description closes the issue (`Closes #42`), with the template filled in.
 
 What runs on every pull request:
@@ -169,6 +171,7 @@ node tests/welcome.mjs                       # the welcome window: a recent work
 node tests/agents.mjs                        # the dots for agents working, waiting and finished: hidden projects, kill -9, closing, quitting
 node tests/chat.mjs                          # Claude Code as a chat, with a stand-in: what it reads, what it types and when it must not, questions, copying, /clear, a long conversation (uses your clipboard)
 node tests/chat-codex.mjs                    # Codex as a chat, with a stand-in: which conversation it is in, what it types and when it must not, its menus
+node tests/hooks.mjs                         # the commit hook scripts/install-hooks.mjs sets up: what it removes, and that a branch can't bring its own (no build needed)
 node tests/bench-projects.mjs                # five projects at once: memory and CPU against tests/bench-budget.json (release build)
 ```
 
