@@ -21,6 +21,8 @@ const ud = path.join(work, 'ud');
 const zdot = path.join(work, 'zdot');
 const proj = path.join(work, 'proj');
 for (const d of [ud, zdot, 'src/terminal', 'scripts', 'My Folder', '.hidden', 'docs']) fs.mkdirSync(path.isAbsolute(d) ? d : path.join(proj, d), { recursive: true });
+// Typed at the prompt, the Return in its name would run what is before it, and then what is after.
+fs.mkdirSync(path.join(proj, 'scripts\rtouch ran\r'));
 for (const f of ['server.rs', 'setup.sh', 'README.md']) fs.writeFileSync(path.join(proj, f), '');
 fs.writeFileSync(path.join(proj, 'src/main.rs'), 'fn main() {}\n');
 const layout = { panel: null, panelWidth: 280, railWidth: 220, editorFraction: 0.5 };
@@ -92,6 +94,7 @@ try {
   t = await waitFor((t) => t.suggested === 0); // "cd " alone lists every folder, none highlighted
   check(JSON.stringify(t.suggestions) === '["scripts","src"]', `"cd s" suggests the folders, not server.rs or setup.sh (${JSON.stringify(t.suggestions)})`);
   check(t.suggested === 0, 'the first suggestion is highlighted');
+  check(!t.suggestions.some((s) => s.includes('touch')), 'a folder with a Return in its name is not suggested');
   await send({ cmd: 'screenshot', path: path.join(shots, 'tern-complete.png') });
 
   await press('down');

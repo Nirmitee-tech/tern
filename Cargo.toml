@@ -36,7 +36,8 @@ alacritty_terminal = "0.26"
 # implements it). It has to stay the version alacritty_terminal uses.
 polling = "3"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# Older ones have no limit to how deep a file may nest, and a small one then ends Tern (src/codeworkspace.rs tests it).
+serde_json = "1.0.157"
 anyhow = "1"
 dirs = "6"
 libc = "0.2"

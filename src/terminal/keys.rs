@@ -131,15 +131,11 @@ fn capital(text: &str) -> Option<String> {
 /// Ctrl+V: the key terminal agents (Claude Code, Codex) read an image from the clipboard on.
 pub const IMAGE_PASTE: &[u8] = b"\x16";
 
-/// Wrap pasted text as the program asked (bracketed paste), or turn line breaks into returns.
+/// Wrap pasted text as the program asked (bracketed paste), or turn line breaks into returns. Control characters are
+/// left out: a program reads them as keys, and an Escape can end the paste early, so what follows it is typed.
 pub fn paste_bytes(text: &str, bracketed: bool) -> Vec<u8> {
-    if bracketed {
-        // A pasted end marker must not end the paste early.
-        let clean = text.replace("\x1b[201~", "");
-        format!("\x1b[200~{clean}\x1b[201~").into_bytes()
-    } else {
-        text.replace("\r\n", "\r").replace('\n', "\r").into_bytes()
-    }
+    let clean: String = text.chars().filter(|ch| matches!(ch, '\n' | '\r' | '\t') || !ch.is_control()).collect();
+    if bracketed { format!("\x1b[200~{clean}\x1b[201~").into_bytes() } else { clean.replace("\r\n", "\r").replace('\n', "\r").into_bytes() }
 }
 
 /// A message for an agent as its user would type it, without the Return that sends it. Not a paste: Claude Code
@@ -250,7 +246,19 @@ mod tests {
     #[test]
     fn paste() {
         assert_eq!(paste_bytes("a\nb", false), b"a\rb".to_vec());
-        assert_eq!(paste_bytes("x\x1b[201~y", true), b"\x1b[200~xy\x1b[201~".to_vec());
+        assert_eq!(paste_bytes("a\r\n\tb", true), b"\x1b[200~a\r\n\tb\x1b[201~".to_vec());
+    }
+
+    #[test]
+    fn a_paste_is_only_ever_text() {
+        assert_eq!(paste_bytes("x\x1b[201~y", true), b"\x1b[200~x[201~y\x1b[201~".to_vec());
+        for text in ["\x1b[20\x1b[201~1~ls\n", "\u{9b}201~ls\n", "\x03ls\n", "\x7f\x15ls\n"] {
+            for bracketed in [true, false] {
+                let sent = String::from_utf8(paste_bytes(text, bracketed)).unwrap();
+                let inside = if bracketed { sent.strip_prefix("\x1b[200~").unwrap().strip_suffix("\x1b[201~").unwrap() } else { &sent };
+                assert!(!inside.chars().any(|ch| ch.is_control() && !matches!(ch, '\n' | '\r' | '\t')), "{text:?} became {inside:?}");
+            }
+        }
     }
 
     #[test]

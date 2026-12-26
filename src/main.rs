@@ -36,6 +36,7 @@ mod terminal;
 mod tether;
 mod theme;
 mod themes;
+mod trust;
 mod ui;
 mod update;
 mod watch;

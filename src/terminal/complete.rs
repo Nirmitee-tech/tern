@@ -178,11 +178,15 @@ impl Lexer {
     }
 }
 
-/// A folder's entries; links to folders count as folders. None when it cannot be read.
+/// A folder's entries; links to folders count as folders. None when it cannot be read. A name with a control character
+/// in it is left out: a suggestion is typed at the prompt, where a line break is Return and runs what came before it.
 pub fn read_folder(dir: &Path) -> Option<Vec<Entry>> {
     let mut out = vec![];
     for e in std::fs::read_dir(dir).ok()?.flatten().take(MAX_READ) {
         let name = e.file_name().to_string_lossy().into_owned();
+        if name.contains(char::is_control) {
+            continue;
+        }
         let dir = match e.file_type() {
             Ok(t) if t.is_symlink() => e.path().is_dir(),
             Ok(t) => t.is_dir(),
@@ -401,6 +405,21 @@ mod tests {
         assert_eq!(completion(&parse("cat se").unwrap(), &file), b"rver.rs ".to_vec());
         // Different case: erase what was typed and type the name.
         assert_eq!(completion(&parse("cat SE").unwrap(), &file), [&[0x7f, 0x7f][..], b"server.rs "].concat());
+    }
+
+    /// Typed at the prompt, a line break in a name is Return, and other control characters are keys too.
+    #[test]
+    fn leaves_out_names_that_hold_keys() {
+        let dir = std::env::temp_dir().join(format!("tern-complete-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for name in ["src", "src\nmake\n", "src\rmake\r", "src\x1b[A", "src\x03", "src\u{9b}", "caf\u{e9} \u{65e5}"] {
+            std::fs::create_dir_all(dir.join(name)).unwrap();
+        }
+        let mut names: Vec<String> = read_folder(&dir).unwrap().into_iter().map(|e| e.name).collect();
+        names.sort();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(names.len(), 2, "{names:?}");
+        assert!(names[0].starts_with("caf") && names[1] == "src", "{names:?}");
     }
 
     #[test]
