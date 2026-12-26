@@ -280,6 +280,21 @@ mod tests {
         ["/w/frontend", "/shared/backend"].contains(&p.to_str().unwrap_or(""))
     }
 
+    /// serde_json counts its depth anew inside a value of this name, which older versions had no limit for: a small
+    /// file then used up the stack, and Tern ended. Background work has a stack this small on macOS.
+    #[test]
+    fn a_file_nested_without_end_is_refused() {
+        let mut text = String::from("1");
+        for _ in 0..12 {
+            let inner = serde_json::to_string(&text).unwrap();
+            text = format!("{}{{\"$serde_json::private::RawValue\":{inner}}}{}", "[".repeat(120), "]".repeat(120));
+        }
+        let text = format!("{{\"folders\":{text}}}");
+        assert!(text.len() < 100_000, "{} bytes", text.len());
+        let read = std::thread::Builder::new().stack_size(512 * 1024).spawn(move || parse(&text, Path::new("/a/x.code-workspace"), &|_| true).is_err());
+        assert!(read.unwrap().join().unwrap());
+    }
+
     #[test]
     fn reads_folders_past_comments_and_trailing_commas() {
         let text = r#"{
