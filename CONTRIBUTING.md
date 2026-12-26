@@ -94,6 +94,7 @@ checksums, and `--universal` to build one app for Apple silicon and Intel Macs, 
 | `src/chat/mod.rs`, `src/chat/rows.rs`, `src/chat/view.rs` | Reading it in a process of its own (`tern --read-chat`), what is said and done as rows with the files changed, and drawing them with the field to write in |
 | `src/explorer.rs`, `src/search.rs` | The file tree, search, new files and folders |
 | `src/gitpanel.rs`, `src/branches.rs`, `src/git.rs` | Git changes (stage, revert, commit, push), history graph, branch switcher, and running git |
+| `src/trust.rs` | Whether git may run in a folder: the programs its own git settings name, and those the user agreed to (`trusted.json`) |
 | `src/repos.rs` | The Git panel of a workspace: one block per repository, or a project's one panel |
 | `src/conflict.rs` | A file git couldn't merge: which kind of conflict it is, what its tab shows, and the text that keeping a side leaves |
 | `src/watch.rs` | Watching a repository for changes (FSEvents), so git, diffs and files follow along |
@@ -156,6 +157,7 @@ node tests/about.mjs                         # the version under the project lis
 node tests/remote.mjs                        # Remote Access with stand-ins for brew and tether: install, start, a Tether account, the link, stop (uses your clipboard)
 node tests/paste.mjs                         # ⌘V: text, and an image as Ctrl+V for Claude Code and Codex (uses your clipboard)
 node tests/gitpanel.mjs                      # the Git header: a long branch name, pull and push; reverting a folder
+node tests/trust.mjs                         # a folder whose git settings name programs: nothing runs until the user agrees; a changed program, a restart
 node tests/git-many-changes.mjs              # 3,000 changed files: only the rows on screen are built, a frame stays fast, rows still scroll, open, stage and revert
 node tests/conflicts.mjs                     # conflicts: a merge, rebase and cherry-pick that stop, choosing sides, a pull that stops, a rejected push
 node tests/palette.mjs                       # ⇧⌘P and ⌘P with real keys, Format document (rustfmt), ⌘1…⌘9 and ⌥⌘1…⌥⌘9

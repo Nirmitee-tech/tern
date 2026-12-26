@@ -4,6 +4,8 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use crate::trust;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Code {
     Unchanged,
@@ -280,15 +282,33 @@ pub fn parse_porcelain_v2(output: &str, root: &Path) -> Status {
     s
 }
 
-fn git(dir: &Path) -> Command {
+/// git in `dir`, whether or not the user trusts what is there: only for what runs no program, whatever the
+/// repository's settings say. A bare repository among a project's files is not taken for one, as a clone can bring it,
+/// settings and all.
+pub fn command(dir: &Path) -> Command {
     let mut c = Command::new("git");
-    c.arg("-C").arg(dir).env("GIT_OPTIONAL_LOCKS", "0").env("LC_ALL", "C");
+    c.arg("-C").arg(dir).args(["-c", "safe.bareRepository=explicit"]).env("LC_ALL", "C");
     c
 }
 
-/// Repository root and branch (or short commit when detached), in one call.
+/// git in `dir`, for everything else. None while the repository's settings name programs that the user hasn't agreed to.
+fn trusted(dir: &Path) -> Option<Command> {
+    trust::held(dir)?.is_empty().then(|| command(dir))
+}
+
+/// What a command says that `trusted` gives no git for.
+const HELD: &str = "This folder's git settings name programs to run. Trust them in the Git panel first.";
+
+/// git in `dir`, to read what is there. It takes no lock that a git in a terminal would have to wait for.
+fn git(dir: &Path) -> Option<Command> {
+    let mut c = trusted(dir)?;
+    c.env("GIT_OPTIONAL_LOCKS", "0");
+    Some(c)
+}
+
+/// Repository root and branch (or short commit when detached), in one call. Known in a folder that isn't trusted too.
 pub fn head(dir: &Path) -> (Option<PathBuf>, Option<String>) {
-    let Ok(out) = git(dir).args(["rev-parse", "--show-toplevel", "--abbrev-ref", "HEAD"]).output() else {
+    let Ok(out) = command(dir).args(["rev-parse", "--show-toplevel", "--abbrev-ref", "HEAD"]).output() else {
         return (None, None);
     };
     let text = String::from_utf8_lossy(&out.stdout);
@@ -301,17 +321,21 @@ pub fn head(dir: &Path) -> (Option<PathBuf>, Option<String>) {
     match lines.next() {
         Some(name) if !name.is_empty() && name != "HEAD" => (Some(root), Some(name.to_string())),
         _ => {
-            let sha = git(dir).args(["rev-parse", "--short", "HEAD"]).output().ok();
+            let sha = command(dir).args(["rev-parse", "--short", "HEAD"]).output().ok();
             let sha = sha.filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
             (Some(root), sha)
         }
     }
 }
 
+/// For status and diffs: a submodule is listed when it is at another commit, not for changes to its files. To find those,
+/// git goes by the settings in the submodule, where they may name programs too.
+const OUTSIDE_SUBMODULES: &str = "--ignore-submodules=dirty";
+
 /// The repository's branch and changed files. The files come in path order (git lists new files
 /// after the others): the Git panel shows them so, and a folder's files are one run of them.
 pub fn status(root: &Path) -> Option<Status> {
-    let out = git(root).args(["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all"]).output().ok()?;
+    let out = git(root)?.args(["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all", OUTSIDE_SUBMODULES]).output().ok()?;
     if !out.status.success() {
         return None;
     }
@@ -332,7 +356,8 @@ pub fn files_in<'a>(files: &'a [FileStatus], dir: &str) -> &'a [FileStatus] {
 /// The status of one file alone (with the branch, and what is under way), for an open conflict
 /// to read again without listing the whole repository.
 pub fn status_of(root: &Path, path: &str) -> Option<Status> {
-    let out = git(root).args(["--literal-pathspecs", "status", "--porcelain=v2", "--branch", "-z", "--untracked-files=no", "--", path]).output().ok()?;
+    let args = ["--literal-pathspecs", "status", "--porcelain=v2", "--branch", "-z", "--untracked-files=no", OUTSIDE_SUBMODULES, "--", path];
+    let out = git(root)?.args(args).output().ok()?;
     if !out.status.success() {
         return None;
     }
@@ -343,7 +368,7 @@ pub fn status_of(root: &Path, path: &str) -> Option<Status> {
 
 /// Where git keeps a working tree's own state: `.git`, or the folder a `.git` file names (a
 /// linked worktree, a submodule).
-fn git_dir(root: &Path) -> Option<PathBuf> {
+pub fn git_dir(root: &Path) -> Option<PathBuf> {
     let dot = root.join(".git");
     if dot.is_dir() {
         return Some(dot);
@@ -353,7 +378,8 @@ fn git_dir(root: &Path) -> Option<PathBuf> {
     Some(root.join(named))
 }
 
-fn short(sha: &str) -> String {
+/// The first characters of a hash, to call a commit by.
+pub fn short(sha: &str) -> String {
     sha.chars().take(7).collect()
 }
 
@@ -404,7 +430,8 @@ fn merged_name(said: &str, upstream: Option<&str>) -> Option<String> {
 
 /// A branch that points at `sha`, to call a commit by; its short hash when none does.
 fn ref_at(root: &Path, sha: &str) -> String {
-    let out = git(root).args(["for-each-ref", "--points-at", sha, "--format=%(refname)", "refs/remotes", "refs/heads"]).output().ok();
+    let args = ["for-each-ref", "--points-at", sha, "--format=%(refname)", "refs/remotes", "refs/heads"];
+    let out = git(root).and_then(|mut c| c.args(args).output().ok());
     let names = out.filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
     // A pull replays onto the remote branch, and the local branch of that name is the one being
     // rebased: the remote's name is the one that says which side this is.
@@ -426,8 +453,8 @@ pub enum DiffBase {
 /// Unified diff for one file.
 pub fn diff(root: &Path, file: &FileStatus, base: DiffBase) -> Option<String> {
     let run = |base: DiffBase| {
-        let mut c = git(root);
-        c.args(["diff", "--no-color", "--no-ext-diff", "-M"]);
+        let mut c = git(root)?;
+        c.args(["diff", "--no-color", "--no-ext-diff", "--submodule=short", OUTSIDE_SUBMODULES, "-M"]);
         match base {
             DiffBase::Unstaged => {}
             DiffBase::Staged => {
@@ -464,11 +491,11 @@ struct Said {
 
 /// A git command that changes the repository. It never asks for input: a push that needs a
 /// password fails instead of waiting for one, and a step that would open an editor for its
-/// message (continuing a rebase) keeps the message it has.
+/// message (continuing a rebase) or its list of commits keeps what it has.
 fn run_whole(root: &Path, args: &[&str], paths: &[&str]) -> Result<String, Said> {
     let _one_at_a_time = CHANGING.lock().unwrap_or_else(|e| e.into_inner());
-    let mut c = Command::new("git");
-    c.arg("-C").arg(root).env("LC_ALL", "C").env("GIT_TERMINAL_PROMPT", "0").env("GIT_EDITOR", "true").args(args);
+    let Some(mut c) = trusted(root) else { return Err(Said { message: HELD.into(), output: String::new() }) };
+    c.env("GIT_TERMINAL_PROMPT", "0").env("GIT_EDITOR", "true").env("GIT_SEQUENCE_EDITOR", "true").args(args);
     if !paths.is_empty() {
         c.arg("--").args(paths);
     }
@@ -867,17 +894,16 @@ const FETCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 /// what it has now. Returns whether it moved anything: git names each branch it moves and says
 /// nothing otherwise, so the caller reads the repository again only then. It never asks for a
 /// password. It doesn't take `CHANGING`: it can wait seconds on the network, and staging or
-/// committing meanwhile is safe since it only moves remote branches.
+/// committing meanwhile is safe since it only moves remote branches. It runs none of the repository's hooks, as Tern
+/// also fetches unasked, after a branch switch.
 pub fn fetch(root: &Path) -> Result<bool, String> {
     use std::io::Read;
     use std::process::Stdio;
     let _turn = RemoteTurn::wait(root);
-    let mut child = Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .env("LC_ALL", "C")
+    let mut child = trusted(root)
+        .ok_or(HELD)?
         .env("GIT_TERMINAL_PROMPT", "0")
-        .arg("fetch")
+        .args(["-c", "core.hooksPath=/dev/null", "fetch"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -969,23 +995,30 @@ pub struct Commit {
     pub subject: String,
 }
 
-const LOG_FORMAT: &str = "--format=%H%x1f%P%x1f%D%x1f%an%x1f%at%x1f%s%x1e";
+/// NUL between the fields, and after each commit (`-z`): the one character that no part of a commit can hold.
+const LOG_FORMAT: &str = "--format=%H%x00%P%x00%D%x00%an%x00%at%x00%s";
 
-/// Parse `git log` output written with `LOG_FORMAT`.
+/// Parse `git log -z` output written with `LOG_FORMAT`.
 pub fn parse_log(out: &str) -> Vec<Commit> {
-    out.split('\x1e')
-        .filter_map(|rec| {
-            let rec = rec.trim_start_matches('\n');
-            let mut f = rec.split('\x1f');
-            let hash = f.next().filter(|h| !h.is_empty())?.to_string();
-            let parents = f.next()?.split_whitespace().map(String::from).collect();
-            let (refs, is_head) = parse_decorations(f.next()?);
-            let author = f.next()?.to_string();
-            let time = f.next()?.parse().unwrap_or(0);
-            let subject = f.next().unwrap_or("").to_string();
-            Some(Commit { hash, parents, refs, is_head, author, time, subject })
+    let fields: Vec<&str> = out.split('\0').collect();
+    let (records, _) = fields.as_chunks::<6>();
+    records
+        .iter()
+        .filter_map(|[hash, parents, refs, author, time, subject]| {
+            let parents: Vec<String> = parents.split_whitespace().map(String::from).collect();
+            if !is_hash(hash) || !parents.iter().all(|p| is_hash(p)) {
+                return None;
+            }
+            let (refs, is_head) = parse_decorations(refs);
+            let time = time.parse().unwrap_or(0);
+            Some(Commit { hash: hash.to_string(), parents, refs, is_head, author: author.to_string(), time, subject: subject.to_string() })
         })
         .collect()
+}
+
+/// A whole commit hash (SHA-1 or SHA-256), as git writes it.
+fn is_hash(text: &str) -> bool {
+    matches!(text.len(), 40 | 64) && text.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 /// Full decorations (`git log --decorate=full`), such as
@@ -1029,8 +1062,8 @@ fn parse_decorations(d: &str) -> (Vec<RefLabel>, bool) {
 pub fn log(root: &Path, limit: usize) -> Vec<Commit> {
     let n = format!("-n{limit}");
     let run = |head: bool| {
-        let mut c = git(root);
-        c.args(["log", "--topo-order", "--decorate=full", "--branches", "--remotes", "--tags", &n, LOG_FORMAT]);
+        let mut c = git(root)?;
+        c.args(["log", "-z", "--no-show-signature", "--topo-order", "--decorate=full", "--branches", "--remotes", "--tags", &n, LOG_FORMAT]);
         if head {
             c.arg("HEAD");
         }
@@ -1126,10 +1159,10 @@ pub fn graph(commits: &[Commit]) -> Vec<GraphRow> {
 
 /// Files a commit changed, compared with its first parent (everything, for the first commit).
 pub fn commit_files(root: &Path, commit: &Commit) -> Vec<FileStatus> {
-    let mut c = git(root);
+    let Some(mut c) = git(root) else { return vec![] };
     match commit.parents.first() {
-        Some(parent) => c.args(["diff", "--name-status", "-z", "-M", parent, &commit.hash]),
-        None => c.args(["diff-tree", "-r", "--root", "--no-commit-id", "--name-status", "-z", "-M", &commit.hash]),
+        Some(parent) => c.args(["diff", "--name-status", "-z", "-M", "--end-of-options", parent, &commit.hash]),
+        None => c.args(["diff-tree", "-r", "--root", "--no-commit-id", "--name-status", "-z", "-M", "--end-of-options", &commit.hash]),
     };
     let Some(out) = c.output().ok().filter(|o| o.status.success()) else { return vec![] };
     parse_name_status(&String::from_utf8_lossy(&out.stdout))
@@ -1153,10 +1186,10 @@ fn parse_name_status(out: &str) -> Vec<FileStatus> {
 
 /// Unified diff of one file in a commit, against the commit's first parent.
 pub fn commit_diff(root: &Path, hash: &str, parent: Option<&str>, file: &FileStatus) -> Option<String> {
-    let mut c = git(root);
+    let mut c = git(root)?;
     match parent {
-        Some(p) => c.args(["diff", "--no-color", "--no-ext-diff", "-M", p, hash]),
-        None => c.args(["show", "--no-color", "--no-ext-diff", "--format=", hash]),
+        Some(p) => c.args(["diff", "--no-color", "--no-ext-diff", "--submodule=short", "-M", "--end-of-options", p, hash]),
+        None => c.args(["show", "--no-color", "--no-ext-diff", "--submodule=short", "--no-show-signature", "--format=", "--end-of-options", hash]),
     };
     c.arg("--");
     if let Some(orig) = &file.orig_path {
@@ -1180,9 +1213,9 @@ pub struct Branch {
 /// Local branches, then remote branches that have no local branch of the same name; each most
 /// recently committed first.
 pub fn branches(root: &Path) -> Vec<Branch> {
-    let out =
-        git(root).args(["for-each-ref", "--sort=-committerdate", "--format=%(refname)%00%(refname:short)%00%(HEAD)", "refs/heads", "refs/remotes"]).output();
-    let Some(out) = out.ok().filter(|o| o.status.success()) else { return vec![] };
+    let args = ["for-each-ref", "--sort=-committerdate", "--format=%(refname)%00%(refname:short)%00%(HEAD)", "refs/heads", "refs/remotes"];
+    let out = git(root).and_then(|mut c| c.args(args).output().ok());
+    let Some(out) = out.filter(|o| o.status.success()) else { return vec![] };
     parse_branches(&String::from_utf8_lossy(&out.stdout))
 }
 
@@ -1210,8 +1243,7 @@ fn parse_branches(out: &str) -> Vec<Branch> {
 /// Switches to a branch; a remote branch gets a local branch that tracks it. On failure, git's
 /// message.
 pub fn switch(root: &Path, branch: &Branch) -> Result<(), String> {
-    let mut c = Command::new("git");
-    c.arg("-C").arg(root).env("LC_ALL", "C");
+    let mut c = trusted(root).ok_or(HELD)?;
     if branch.remote {
         let local = branch.name.split_once('/').map_or(branch.name.as_str(), |(_, b)| b);
         c.args(["switch", "-c", local, "--track", &branch.name]);
@@ -1296,10 +1328,13 @@ mod tests {
 
     #[test]
     fn parses_log_records_and_labels() {
-        let out = "a1\x1fb1 c1\x1frefs/remotes/origin/main, refs/remotes/origin/dev, HEAD -> refs/heads/main, refs/heads/feature/login, refs/remotes/origin/HEAD, tag: refs/tags/v1\x1fAda\x1f1700000000\x1fMerge feature\x1e\nb1\x1f\x1f\x1fBo\x1f1690000000\x1fFirst\x1e\n";
+        let (a, b, c) = ("a1".repeat(20), "b1".repeat(20), "c1".repeat(32));
+        let labels =
+            "refs/remotes/origin/main, refs/remotes/origin/dev, HEAD -> refs/heads/main, refs/heads/feature/login, refs/remotes/origin/HEAD, tag: refs/tags/v1";
+        let out = &[&a, &format!("{b} {c}"), labels, "Ada", "1700000000", "Merge feature", &b, "", "", "Bo", "1690000000", "First", ""].join(NUL);
         let log = parse_log(out);
         assert_eq!(log.len(), 2);
-        assert_eq!(log[0].parents, vec!["b1", "c1"]);
+        assert_eq!(log[0].parents, vec![b, c]);
         assert!(log[0].is_head && !log[1].is_head);
         assert_eq!(
             log[0].refs,
@@ -1312,6 +1347,55 @@ mod tests {
         );
         assert_eq!((log[1].subject.as_str(), log[1].author.as_str(), log[1].time), ("First", "Bo", 1690000000));
         assert!(parse_decorations("HEAD").1);
+    }
+
+    #[test]
+    fn leaves_out_records_that_name_no_commit() {
+        let real = "a1".repeat(20);
+        for (hash, parents) in [("--output=x", ""), ("abcdef\u{e9}", ""), (&real[1..], ""), (&real, "--output=x"), (&real, "HEAD")] {
+            let out = [hash, parents, "", "Ada", "1700000000", "Subject", ""].join(NUL);
+            assert_eq!(parse_log(&out), vec![], "{hash} {parents}");
+        }
+    }
+
+    /// What a commit says is only ever shown: it can't add a commit to the history, nor reach git as an option.
+    #[test]
+    fn a_subject_cannot_forge_a_commit() {
+        let base = std::env::temp_dir().join(format!("tern-git-subject-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let dir = base.join("work");
+        std::fs::create_dir_all(&dir).unwrap();
+        let sh = |args: &[&str]| {
+            let out = Command::new("git")
+                .arg("-C")
+                .arg(&dir)
+                .args(["-c", "user.email=t@t", "-c", "user.name=T", "-c", "commit.gpgsign=false"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        };
+        let kept = base.join("kept.txt");
+        std::fs::write(&kept, "mine\n").unwrap();
+        let option = format!("--output={}", kept.display());
+        sh(&["init", "-q", "-b", "main"]);
+        std::fs::write(dir.join("a.txt"), "a\n").unwrap();
+        sh(&["add", "."]);
+        sh(&["commit", "-q", "-m", "first"]);
+        let subject = format!("second\x1e{}\x1f{option}\x1f\x1fEve\x1f1700000000\x1fforged", "a1".repeat(20));
+        sh(&["commit", "-q", "--allow-empty", "-m", &subject]);
+        let commits = log(&dir, 50);
+        assert_eq!(commits.iter().map(|c| c.subject.as_str()).collect::<Vec<_>>(), vec![subject.as_str(), "first"]);
+        assert_eq!(commit_files(&dir, &commits[1]).len(), 1, "a real commit's files are still listed");
+
+        // Whatever makes up a commit, git takes its names for revisions.
+        let file = FileStatus { path: "a.txt".into(), orig_path: None, index: Code::Modified, worktree: Code::Unchanged, kind: Kind::Tracked };
+        for (hash, parents) in [("HEAD", vec![option.as_str()]), (option.as_str(), vec![]), (option.as_str(), vec!["HEAD"])] {
+            commit_files(&dir, &commit(hash, &parents));
+            commit_diff(&dir, hash, parents.first().copied(), &file);
+            assert_eq!(std::fs::read_to_string(&kept).unwrap(), "mine\n", "{hash} {parents:?}");
+        }
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     fn commit(hash: &str, parents: &[&str]) -> Commit {
@@ -1547,6 +1631,145 @@ mod tests {
         let err = fetch(&dir).unwrap_err();
         assert!(err.contains("gone.git"), "an unreachable remote: {err}");
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// A repository whose settings `set` changes, and the file that shows a program they name has run.
+    fn with_settings(name: &str, set: impl Fn(&dyn Fn(&Path, &[&str]), &Path, &str)) -> (PathBuf, PathBuf) {
+        let base = std::env::temp_dir().join(format!("tern-git-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let dir = base.join("work");
+        std::fs::create_dir_all(&dir).unwrap();
+        let sh = |at: &Path, args: &[&str]| {
+            let mut c = Command::new("git");
+            c.arg("-C").arg(at).args(["-c", "user.email=t@t", "-c", "user.name=T", "-c", "commit.gpgsign=false", "-c", "protocol.file.allow=always"]);
+            let out = c.args(args).output().unwrap();
+            assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        };
+        sh(&dir, &["init", "-q", "-b", "main"]);
+        std::fs::write(dir.join("a.txt"), "a\n").unwrap();
+        std::fs::write(dir.join(".gitattributes"), "*.txt filter=tidy diff=tidy\n").unwrap();
+        sh(&dir, &["add", "."]);
+        sh(&dir, &["commit", "-q", "-m", "first"]);
+        let ran = base.join("ran");
+        set(&sh, &dir, &format!("touch '{}'; cat", ran.display()));
+        // As long as before, so that git has to read the file to see that it changed.
+        std::fs::write(dir.join("a.txt"), "b\n").unwrap();
+        let _ = std::fs::remove_file(&ran);
+        (dir, ran)
+    }
+
+    /// Everything Tern does to show a folder, with nothing clicked but its files and commits.
+    fn look_around(dir: &Path) {
+        let (root, _) = head(dir);
+        let root = root.unwrap_or_else(|| dir.to_path_buf());
+        status(&root);
+        status_of(&root, "a.txt");
+        branches(&root);
+        let file = FileStatus { path: "a.txt".into(), orig_path: None, index: Code::Unchanged, worktree: Code::Modified, kind: Kind::Tracked };
+        for base in [DiffBase::Unstaged, DiffBase::Staged, DiffBase::All] {
+            diff(&root, &file, base);
+        }
+        for commit in log(&root, 10) {
+            commit_files(&root, &commit);
+            commit_diff(&root, &commit.hash, commit.parents.first().map(String::as_str), &file);
+        }
+        let _ = fetch(&root);
+    }
+
+    #[test]
+    fn a_folder_runs_no_program_its_settings_name() {
+        for key in ["core.fsmonitor", "filter.tidy.clean", "filter.tidy.process", "diff.tidy.textconv", "diff.tidy.command", "diff.external"] {
+            let name = format!("names-{}", key.replace('.', "-"));
+            let (dir, ran) = with_settings(&name, |sh, dir, program| sh(dir, &["config", key, program]));
+            look_around(&dir);
+            assert!(!ran.exists(), "{key} ran");
+            // The same with the user's word, which shows that the look would have run it. What only `git.rs` keeps out
+            // of the way isn't asked about, and still doesn't run.
+            let held = trust::held(&dir).unwrap();
+            assert_eq!(held.is_empty(), ["diff.tidy.command", "diff.external"].contains(&key), "{key}: {held:?}");
+            trust::agree(&dir, &held).unwrap();
+            look_around(&dir);
+            assert_eq!(ran.exists(), !held.is_empty(), "{key}, agreed to");
+            let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+        }
+    }
+
+    #[test]
+    fn a_program_runs_once_agreed_to_and_a_changed_one_is_asked_about() {
+        let (dir, ran) = with_settings("agreed", |sh, dir, program| sh(dir, &["config", "filter.tidy.clean", program]));
+        assert_eq!(status(&dir), None);
+        assert!(stage_all(&dir).unwrap_err().contains("Trust them in the Git panel"), "a change says what it waits for");
+        assert!(!ran.exists());
+        let held = crate::trust::held(&dir).unwrap();
+        assert_eq!(held.iter().map(|p| p.key.as_str()).collect::<Vec<_>>(), vec!["filter.tidy.clean"]);
+        assert_eq!(crate::trust::held(&dir.join(".git")).unwrap(), held, "from anywhere in it");
+
+        crate::trust::agree(&dir, &held).unwrap();
+        assert_eq!(status(&dir).unwrap().files.len(), 1);
+        assert!(ran.exists(), "it is the repository's own filter again");
+
+        let set = |value: &str| assert!(Command::new("git").arg("-C").arg(&dir).args(["config", "filter.tidy.clean", value]).status().unwrap().success());
+        set("something else");
+        assert_eq!(status(&dir), None);
+        set(&held[0].value);
+        assert!(status(&dir).is_some(), "what was agreed to stays agreed to");
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// Git looks into submodules, and there goes by their settings.
+    #[test]
+    fn a_submodule_runs_no_program_its_settings_name() {
+        let (dir, ran) = with_settings("submodule", |sh, dir, program| {
+            let sub = dir.join("sub");
+            sh(dir, &["clone", "-q", dir.to_str().unwrap(), sub.to_str().unwrap()]);
+            sh(dir, &["add", "sub"]);
+            sh(dir, &["commit", "-q", "-m", "with a submodule"]);
+            sh(dir, &["config", "diff.submodule", "diff"]);
+            sh(&sub, &["config", "filter.tidy.clean", program]);
+            sh(&sub, &["config", "core.fsmonitor", program]);
+            sh(&sub, &["config", "diff.external", program]);
+            std::fs::write(sub.join("a.txt"), "changed in the submodule\n").unwrap();
+        });
+        look_around(&dir);
+        let sub = FileStatus { path: "sub".into(), orig_path: None, index: Code::Unchanged, worktree: Code::Modified, kind: Kind::Tracked };
+        diff(&dir, &sub, DiffBase::All);
+        assert!(!ran.exists());
+        assert_eq!(status(&dir).unwrap().files.len(), 1, "the repository around it is shown");
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// Tern fetches by itself when the branch was switched, so a fetch runs no hook either.
+    #[test]
+    fn a_fetch_runs_no_hook() {
+        use std::os::unix::fs::PermissionsExt;
+        let (dir, ran) = with_settings("fetch-hook", |sh, dir, program| {
+            let origin = dir.parent().unwrap().join("origin.git");
+            sh(dir, &["clone", "-q", "--bare", dir.to_str().unwrap(), origin.to_str().unwrap()]);
+            sh(dir, &["remote", "add", "origin", origin.to_str().unwrap()]);
+            let hook = dir.join(".git/hooks/reference-transaction");
+            std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+            std::fs::write(&hook, format!("#!/bin/sh\n{program} >/dev/null\n")).unwrap();
+            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        });
+        assert!(fetch(&dir).unwrap(), "the fetch brought origin's branch");
+        assert!(!ran.exists());
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// A clone can hold a bare repository as ordinary files, settings and all.
+    #[test]
+    fn a_bare_repository_inside_another_is_left_alone() {
+        let (dir, ran) = with_settings("bare", |sh, dir, program| {
+            let bare = dir.join("docs");
+            sh(dir, &["clone", "-q", "--bare", dir.to_str().unwrap(), bare.to_str().unwrap()]);
+            sh(&bare, &["config", "core.bare", "false"]);
+            sh(&bare, &["config", "core.worktree", "."]);
+            sh(&bare, &["config", "core.fsmonitor", program]);
+        });
+        look_around(&dir.join("docs"));
+        assert!(!ran.exists());
+        assert_eq!(head(&dir.join("docs")), (None, None));
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 
     fn said(output: &str) -> Said {

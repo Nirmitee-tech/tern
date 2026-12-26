@@ -625,6 +625,11 @@ Scope rule: few features. A new feature has to serve one of the four above.
 | A message goes to Codex as a paste, and to Claude Code as typing | Codex takes more than about 1000 characters typed at once for a paste, and the Return after them for a part of it: the message stayed in its prompt and the chat showed it as sent. A paste says itself where it ends, and Codex gives it to the model as the user's own words, which Claude Code doesn't. Commands (`/` and `!`) are typed, as they only count then. |
 | A prompt set for the shell, with only its `!`, counts as one with something in it | The mark was left out of what is read, so an empty one looked free, and a message sent from the chat would have run as a command. It is refused now, in Claude Code's chat too. |
 | Codex's models are read from the list it keeps (`models_cache.json`), and its commands are those Tern knows | It has no way to be asked, as Claude Code does. `/model <name>` changes the model for that conversation only, and the menu says so; how much it thinks is chosen in Codex's own menu, which opens on the piece of the terminal. |
+| Git runs in a folder only once the user agrees to the programs its own settings name (`src/trust.rs`) | Git starts them while it only reads, and Tern reads as soon as a folder is shown. A question for every new folder, as VS Code asks, was the other choice: most repositories name no program, so nearly every answer would be a habit. The settings are read with `git config`, which runs nothing, so Tern and git can't read them differently. That is one more git for each call, about 20 ms in the background |
+| What is agreed to is the program, not only the folder | A pull can change a file that the settings include, and with it the program. Another one is asked about again |
+| A repository's hooks are not asked about | Git runs them for a commit, a pull or a push, which people click, and many projects set some up. A fetch, which Tern also does by itself, runs none |
+| Submodules are listed when they are at another commit, not when files in them changed | To find those, git runs in each submodule by that one's settings, which would need a question of their own. Their files can't be committed from the outer repository either |
+| All git calls start in `git::command`, and all but reading the branch's name go through `git::trusted` | A call that starts git another way isn't held back |
 
 Measure memory and CPU (`node tests/measure.mjs`) before and after changes: several obvious choices measured worse.
 
@@ -713,6 +718,11 @@ Measure memory and CPU (`node tests/measure.mjs`) before and after changes: seve
   scroll, stage and refresh (issue #88): the list built a row for every file on every frame. It builds the rows on
   screen; see "Changes builds only the rows on screen" above (`tests/git-many-changes.mjs`). Staged or not made no
   difference, and neither did the files themselves: with the panel closed, or on Files, nothing was slow.
+- What came from outside could act instead of being shown. A commit's subject could hold the characters Tern separated
+  `git log`'s fields with; they are now separated by NUL, which no part of a commit can hold, and what isn't a hash is
+  not taken for a commit. A name with a control character in it was suggested at the prompt, where a line break is
+  Return; those are left out. A paste could end itself early; control characters are now left out of it, as they were
+  from messages to an agent (`tests/trust.mjs`, `tests/complete.mjs`, `tests/paste.mjs`).
 
 ## Left out on purpose
 
