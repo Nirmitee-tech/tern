@@ -17,6 +17,7 @@ use crate::conflict;
 use crate::git::{self, Code, Commit, DiffBase, Failure, FileStatus, GraphRow, Kind, Op, RefLabel, Status, Why};
 use crate::paths;
 use crate::theme::{self, c, ca};
+use crate::trust::{self, Program};
 use crate::ui::{self, icon_button};
 
 /// Commits read at a time; "Show older commits" reads this many more.
@@ -166,6 +167,8 @@ fn now_secs() -> i64 {
 pub struct GitPanel {
     root: Option<PathBuf>,
     status: Option<Status>,
+    /// Programs that the repository's settings name and the user hasn't agreed to: there is no status until then.
+    held: Vec<Program>,
     loaded: bool,
     seq: u64,
     tab: Tab,
@@ -295,6 +298,7 @@ impl GitPanel {
         GitPanel {
             root: None,
             status: None,
+            held: vec![],
             loaded: false,
             seq: 0,
             tab: Tab::Changes,
@@ -404,14 +408,19 @@ impl GitPanel {
         let Some(root) = self.root.clone() else { return };
         self.seq += 1;
         let seq = self.seq;
-        let task = cx.background_spawn(async move { git::status(&root) });
+        let task = cx.background_spawn(async move {
+            let status = git::status(&root);
+            let held = if status.is_none() { trust::held(&root).unwrap_or_default() } else { vec![] };
+            (status, held)
+        });
         cx.spawn(async move |this, cx| {
-            let status = task.await;
+            let (status, held) = task.await;
             let _ = this.update(cx, |this, cx| {
                 if this.seq != seq {
                     return; // a newer refresh is on its way
                 }
                 this.loaded = true;
+                this.held = held;
                 cx.emit(GitPanelEvent::Count(status.as_ref().map(|s| s.files.len())));
                 cx.emit(GitPanelEvent::Head(status.as_ref().map(head_label)));
                 // Switched branches, here or in a terminal: the new branch's counts are as old as
@@ -441,6 +450,69 @@ impl GitPanel {
         if history && self.visible && self.tab == Tab::History {
             self.load_history(cx);
         }
+    }
+
+    /// The user agrees to the programs listed: git runs here from now on.
+    fn trust(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self.root.clone() else { return };
+        // Those on screen, whatever the settings say by now.
+        let held = std::mem::take(&mut self.held);
+        let task = cx.background_spawn(async move { trust::agree(&root, &held) });
+        cx.spawn(async move |this, cx| {
+            let saved = task.await;
+            let _ = this.update(cx, |this, cx| {
+                if let Err(e) = saved {
+                    this.problem = Some(format!("Couldn't save that you trust this repository, so Tern will ask again: {e}").into());
+                }
+                cx.emit(GitPanelEvent::Changed);
+                this.refresh(cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Asked in place of the changes, where the repository's settings name programs.
+    fn trust_question(&self, cx: &mut Context<Self>) -> AnyElement {
+        let program = |p: &Program| {
+            div()
+                .flex()
+                .flex_col()
+                .child(div().text_color(c(theme::MUTED)).child(p.key.clone()))
+                .child(div().font_family("Menlo").text_size(px(11.)).text_color(c(theme::TEXT)).child(p.shown()))
+        };
+        div()
+            .id("git-trust-question")
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .p(px(12.))
+            .text_size(px(12.))
+            .child(div().font_weight(FontWeight::MEDIUM).text_color(c(theme::TEXT)).child("Trust this repository?"))
+            .child(div().text_color(c(theme::MUTED)).child(
+                "Its own git settings name programs, which git runs on your Mac to show changes. If you didn't set them up, or don't know who did, don't trust it.",
+            ))
+            .children(self.held.iter().map(program))
+            .child(
+                div().flex().pt(px(2.)).child(
+                    div()
+                        .id("git-trust")
+                        .flex_none()
+                        .h(px(24.))
+                        .px(px(9.))
+                        .flex()
+                        .items_center()
+                        .rounded(px(6.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .border_1()
+                        .border_color(c(theme::LINE_STRONG))
+                        .bg(c(theme::RAISED))
+                        .text_color(c(theme::TEXT))
+                        .hover(|s| s.border_color(c(theme::BORDER_HOVER)))
+                        .on_click(cx.listener(|this, _, _, cx| this.trust(cx)))
+                        .child("Trust and run them"),
+                ),
+            )
+            .into_any_element()
     }
 
     /// The Refresh button: reads the status, and fetches so the commits to pull and to push are
@@ -965,7 +1037,7 @@ impl GitPanel {
                     HistoryRow::Commit(i) => {
                         let commit = &h.commits[i];
                         let open = self.open_commit.as_ref().is_some_and(|(hash, _)| *hash == commit.hash);
-                        let short = &commit.hash[..commit.hash.len().min(7)];
+                        let short = git::short(&commit.hash);
                         let tip = format!(
                             "{}\n{} · {} · {}",
                             commit.subject,
@@ -1425,6 +1497,7 @@ impl GitPanel {
                 (banner.is_some() || line.is_some()).then(|| div().flex().flex_col().children(banner).children(line).into_any_element())
             }
             None if !self.loaded => Some(quiet("Reading git status…")),
+            None if !self.held.is_empty() => Some(self.trust_question(cx)),
             None => Some(quiet("Not in a git repository.")),
             Some(s) => Some(match self.commit_box(s, cx) {
                 // Nothing to commit or push.
@@ -1704,6 +1777,7 @@ impl GitPanel {
         });
         serde_json::json!({
             "message": self.message.read(cx).value().to_string(), "busy": self.busy,
+            "held": self.held.iter().map(|p| &p.key).collect::<Vec<_>>(),
             "error": self.problem.as_ref().map(|p| &p.text).or(self.fetch_failed.as_ref()),
             "why": why, "output": self.problem.as_ref().and_then(|p| p.output.clone()), "outputShown": self.show_output,
             "done": self.done, "fetching": self.is_fetching(),
@@ -1722,7 +1796,8 @@ impl GitPanel {
     /// "message" (text), "commit_changes" (true to push too), "push", "pull", "refresh" (as the Refresh
     /// button: fetch too); a merge or rebase that stopped: "view_conflicts", "go_on", "abort" (aborting
     /// does not ask), "stage_dir" (a folder of the tree, as its + button), "output" (show or hide
-    /// git's own words for the last failure). "stage" on a conflicted file does not ask either.
+    /// git's own words for the last failure), "trust" (agree to the programs its settings name). "stage" on a
+    /// conflicted file does not ask either.
     pub fn test_op(&mut self, op: &str, arg: &serde_json::Value, window: &mut Window, cx: &mut Context<Self>) {
         let file = || self.status.as_ref().and_then(|s| s.files.iter().find(|f| Some(f.path.as_str()) == arg.as_str()).cloned());
         match op {
@@ -1752,6 +1827,7 @@ impl GitPanel {
                 cx.notify();
             }
             "refresh" => self.refresh_and_fetch(cx),
+            "trust" => self.trust(cx),
             "stage_all" => self.stage_all(window, cx),
             "unstage_all" => self.unstage_all(window, cx),
             "message" => {
@@ -1953,6 +2029,7 @@ impl Render for GitPanel {
         let banner = self.status.as_ref().and_then(|s| self.stopped_banner(s, cx));
         let body: AnyElement = match (&self.status, self.tab) {
             (None, _) if !self.loaded => note(&["Reading git status…"]),
+            (None, _) if !self.held.is_empty() => div().id("git-held").flex_1().min_h_0().overflow_y_scroll().child(self.trust_question(cx)).into_any_element(),
             (None, _) => note(&["This folder is not in a git repository.", "Run git init in the terminal to start one."]),
             (Some(_), Tab::History) => {
                 let list = match &self.history {

@@ -836,7 +836,7 @@ impl EditorArea {
     /// What `commit` changed in `file`, compared with the commit's first parent.
     pub fn open_commit_diff(&mut self, root: PathBuf, commit: &crate::git::Commit, file: FileStatus, cx: &mut Context<Self>) {
         let patch = crate::git::commit_diff(&root, &commit.hash, commit.parents.first().map(String::as_str), &file).unwrap_or_default();
-        let info = (commit.hash[..commit.hash.len().min(7)].to_string(), commit.subject.clone());
+        let info = (crate::git::short(&commit.hash), commit.subject.clone());
         self.show_diff(root, file, DiffBase::Unstaged, Some(info), patch, cx);
     }
 

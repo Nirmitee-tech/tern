@@ -1,9 +1,15 @@
 #!/bin/sh
 # Removes an AI tool's attribution ("Co-authored-by: Claude …", "Generated with …", 🤖) from every commit message:
 # commits to Tern carry the names of the people who made them (AGENTS.md). Install it once in your clone:
-#   git config core.hooksPath .githooks
+#   node scripts/install-hooks.mjs
+# That copies it into .git/hooks, with the scripts it runs beside it: a branch you check out can't change them there.
+scripts="$(dirname "$0")/tern"
+if [ ! -f "$scripts/check-commits.mjs" ]; then
+  echo "commit-msg: AI attribution was not removed. Install the hook again: node scripts/install-hooks.mjs" >&2
+  exit 0
+fi
 if ! command -v node > /dev/null 2>&1; then
   echo "commit-msg: node not found, so AI attribution was not removed (CI will refuse it)" >&2
   exit 0
 fi
-exec node "$(git rev-parse --show-toplevel)/scripts/check-commits.mjs" --strip "$1"
+exec node "$scripts/check-commits.mjs" --strip "$1"

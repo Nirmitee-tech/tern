@@ -84,6 +84,16 @@ try {
   await send({ cmd: 'type', text: '\x15' }); // Ctrl+U
   await sleep(300);
 
+  // What a web page can put in the clipboard: an end-of-paste marker inside another one, so that taking out the inner
+  // one leaves one. The shell would then take the rest as typed, Return and all.
+  copyText('echo one\x1b[20\x1b[201~1~\recho typed-by-paste\r');
+  await pasteKey();
+  await sleep(600);
+  t = await term();
+  check(!/^typed-by-paste$/m.test(t.screen), `a paste can't end itself and run what follows (${JSON.stringify(line(t))})`);
+  await send({ cmd: 'type', text: '\x03' }); // Ctrl+C
+  await sleep(300);
+
   // An image at the prompt sends nothing. Had it sent Ctrl+V, zsh would insert the next Return literally (^M)
   // and the command after it would not run.
   copyImage(path.join(root, 'assets/icon.png'));

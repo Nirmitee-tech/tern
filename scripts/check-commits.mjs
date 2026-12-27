@@ -6,7 +6,8 @@
 //   node scripts/check-commits.mjs main..HEAD      another range
 //   node scripts/check-commits.mjs --strip FILE    remove those lines from a commit message (the commit-msg hook)
 //
-// .githooks/commit-msg strips the lines from every commit once installed (git config core.hooksPath .githooks).
+// .githooks/commit-msg strips the lines from every commit once installed (node scripts/install-hooks.mjs), which copies
+// this file and ai-attribution.mjs beside it: the hook must not need anything else from the checked-out branch.
 // GitHub Actions checks every pull request (.github/workflows/pr-rules.yml): with PR_NUMBER set it reads the pull
 // request's commits from GitHub's API, and with PR_BODY set it checks the description too.
 import { execFileSync } from 'node:child_process';
@@ -79,7 +80,7 @@ if (!problems.length) {
 }
 const fix = [
   'Commits carry the names of the people who made them, not an AI tool\'s. To fix the commits on your branch:',
-  '  git config core.hooksPath .githooks                          # once: strips these lines from every commit',
+  '  node scripts/install-hooks.mjs                               # once: strips these lines from every commit',
   '  git rebase --exec "git commit --amend --no-edit" origin/main  # passes each commit through it again',
   '  git push --force-with-lease',
   'Set an author yourself with git config user.name and user.email. Edit the pull request description by hand.',

@@ -32,7 +32,8 @@ rule and offer to write the issue.
    never yours or another AI tool's: no `Co-authored-by: Claude …` (or Codex, Copilot, Cursor, Gemini, Aider…)
    trailer, no "Generated with …" line, no 🤖, and no AI tool as a commit's author. Leave them out even when your tool adds
    them by default. Install the hook that removes them, once per clone:
-   `git config core.hooksPath .githooks`. `node scripts/check-commits.mjs` checks the commits on your branch.
+   `node scripts/install-hooks.mjs`. `node scripts/check-commits.mjs` checks the commits on your branch. Never point
+   `core.hooksPath` at `.githooks`: git would run the hooks of any branch you check out.
 5. **Run the checks below** before you push.
 6. **Open a pull request** with `.github/pull_request_template.md`. Its description must close the branch's issue
    (`Closes #42`) and give the benchmark numbers.
