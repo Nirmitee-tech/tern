@@ -79,7 +79,7 @@ checksums, and `--universal` to build one app for Apple silicon and Intel Macs, 
 | `src/workspace/focus.rs` | Focus Mode: tasks in place of the projects, the card that adds one, switching between them |
 | `src/splits.rs`, `src/workspace/panes.rs` | Tabs that hold several terminals: which ones, their sizes and names, moving between them, and drawing them with the list on the right |
 | `src/arrange.rs` | The order of terminals: keeping sections and projects together, moving dragged ones |
-| `src/terminal/mod.rs` | Starting a shell in a pseudo-terminal (alacritty_terminal) |
+| `src/terminal/mod.rs`, `src/terminal/shell/` | Starting a shell in a pseudo-terminal (alacritty_terminal), and on each system which one, its folder and what it runs |
 | `src/terminal/view.rs` | Drawing a terminal, selection, scrolling, ⌘-click, dropped files |
 | `src/terminal/keys.rs`, `src/terminal/mouse.rs` | Keystrokes and mouse wheel to bytes for the program |
 | `src/terminal/links.rs` | Finding the web address, hyperlink or path under the pointer, over wrapped rows |
@@ -112,11 +112,12 @@ checksums, and `--universal` to build one app for Apple silicon and Intel Macs, 
 | `src/update.rs` | Updates from GitHub releases: checking, downloading, checking the download, replacing the app |
 | `src/about.rs` | What Settings → About Tern says: what's new in this version (`assets/whats-new.md`, compiled in), the details for a bug report, reporting an issue |
 | `src/remote.rs`, `src/tether.rs` | Remote Access: its button and panel with the QR code; installing, starting and stopping Tether, and reading its state |
-| `src/procinfo.rs`, `src/paths.rs`, `src/ui.rs` | Helpers |
+| `src/system.rs`, `src/menubar.rs`, `src/launch.rs` | What each system has its own words, menus and way of starting for (see Windows and Linux) |
+| `src/procinfo.rs`, `src/process.rs`, `src/paths.rs`, `src/ui.rs` | Helpers |
 | `bin/tern` | The `tern <file>` shell command |
 | `scripts/` | `bundle.sh` builds Tern.app, `release.sh` publishes a version, `install.sh` installs the latest release |
 | `Casks/tern.rb` | The Homebrew cask: this repository is also its tap |
-| `packaging/chocolatey/` | The Chocolatey package for Windows, not published until Tern builds there |
+| `packaging/chocolatey/` | The Chocolatey package for Windows |
 | `tests/` | End-to-end tests and benchmarks (Node scripts) |
 | `docs/history.md` | The decision log: what was built, why, and what was tried |
 
@@ -167,6 +168,7 @@ node tests/welcome.mjs                       # the welcome window: a recent work
 node tests/agents.mjs                        # the dots for agents working, waiting and finished: hidden projects, kill -9, closing, quitting
 node tests/chat.mjs                          # Claude Code as a chat, with a stand-in: what it reads, what it types and when it must not, questions, copying, /clear, a long conversation (uses your clipboard)
 node tests/chat-codex.mjs                    # Codex as a chat, with a stand-in: which conversation it is in, what it types and when it must not, its menus
+node tests/windows.mjs                       # on Windows: PowerShell, cmd and Git's bash, an agent in each, paths, shortcuts, starting again
 node tests/bench-projects.mjs                # five projects at once: memory and CPU against tests/bench-budget.json (release build)
 ```
 
@@ -232,7 +234,7 @@ colours people set in `settings.json` reach every part of the app.
   the data so the case cannot happen (a field rather than a lookup that may fail), or handle it.
 - Comments say why, not what.
 - Text people see is plain and short, in sentence case, and names things the way a user would.
-- Keep macOS-only code in the places listed under Windows and Linux below, so porting stays possible.
+- Keep code for one system in the places listed under Windows and Linux below.
 
 ## Pull requests
 
@@ -305,24 +307,41 @@ macOS 13 and 14, right-click → **Open**). Signing with a Developer ID and nota
 
 ## Windows and Linux
 
-Tern is macOS-only today, but most of it isn't. GPUI and alacritty_terminal run on Windows and Linux. The
-macOS-specific parts are:
+Tern runs on macOS and on 64-bit Windows 10 (version 1809 or later) and 11. What a system does its own way is kept
+in these places, so the rest is written once:
 
-- `src/procinfo.rs`: reading a terminal's folder and running program (`proc_pidinfo`, `tcgetpgrp`), and the macOS
-  version and chip for a bug report (`sysctlbyname`). Linux can read `/proc`; Windows needs the shell to report its
-  folder.
-- `src/control.rs`: a Unix socket for the `tern` command and tests (a named pipe on Windows).
-- `src/terminal/mod.rs`: the shell runs on a Unix pty, `$SHELL` with `-l`, and `PATH` is joined with `:`.
-- `src/update.rs`: the updater runs `curl`, `ditto`, `shasum`, `plutil` and `codesign`, and reopens the app with `open`.
-- `src/tether.rs`: Tether is installed with Homebrew, started through your login shell and asked about itself with
-  `curl`. Tether itself runs on Windows and Linux too.
-- `src/browser.rs`: Chrome is started with `open -b`; where that fails, the default browser opens the link.
-- `src/bindings.rs`: shortcuts are `cmd-…` (`secondary-…` would be ⌘ on macOS and Ctrl elsewhere).
-- `scripts/bundle.sh`: the `.app` bundle.
+| Where | macOS | Windows |
+| --- | --- | --- |
+| `src/terminal/shell/` | `$SHELL -l` on a pty | PowerShell, cmd or Git's bash on a pseudoconsole (ConPTY), whose prompt also says its folder (OSC 9;9) |
+| `src/procinfo.rs`, `src/procinfo/windows.rs` | `proc_pidinfo`, `tcgetpgrp`, `sysctlbyname` | the list of processes, and how each was started, from its own memory |
+| `src/control.rs`, `src/control/pipe.rs` | a Unix socket only you can open | a named pipe only you can open |
+| `src/launch.rs` | macOS does it | started again, Tern hands its files to the one that runs |
+| `src/update.rs`, `src/update/windows.rs` | `ditto`, `codesign`, `open` | Windows' own `curl` and `tar`; the running `Tern.exe` is renamed, not overwritten |
+| `src/bindings.rs`, `src/bindings/windows.rs` | ⌘ | a table of its own: Ctrl+Shift, as Ctrl with a letter belongs to the shell |
+| `src/menubar.rs` | the system's menu bar | the menus in the title bar |
+| `src/system.rs` | the words and fonts of a Mac | the words and fonts of Windows |
+| `src/process.rs`, `src/paths.rs` | plain | no console window flashes up; `\` and `/`, drives |
+| `src/browser.rs`, `src/tether.rs` | Chrome with `open -b`; Tether | Chrome from its folder; no Remote Access yet |
+| `scripts/bundle.sh`, `scripts/bundle.ps1`, `build.rs` | `Tern.app` | `Tern.exe` with its icon and version, and its zip |
 
-The Windows port is tracked in [issue #5](https://github.com/Nirmitee-tech/tern/issues/5), which lists these in
-more detail. Its Chocolatey package is ready in `packaging/chocolatey`; see its README for what it expects from a
-release. If you want to work on a port, comment there or open an issue so we can plan it together.
+Keep a difference in one of these, as a small function or constant with a version for each system, rather than a
+`cfg` in the middle of a view. Paths from git have `/` on every system: join them with `paths::in_root`.
+
+To build on Windows you need [Rust](https://rustup.rs), which offers to install Microsoft's C++ build tools, and Git:
+
+```powershell
+$env:TERN_USER_DATA = "$env:TEMP\tern-dev"; cargo run
+cargo test
+cargo build --features test-support; node tests/windows.mjs    # what Tern does its own way there
+cargo build --release; node tests/bench-projects.mjs           # five projects: memory and CPU
+.\scripts\bundle.ps1                                            # target\windows\Tern.exe and its zip
+```
+
+CI runs the unit tests, `tests/windows.mjs` and the release build on Windows for every pull request, and keeps the
+`Tern.exe` it made with the run, to try a change without building it.
+
+Linux is not started. Most of what it needs is the macOS side of the table: the shell and the socket are the same, and
+`/proc` tells about processes. If you want to work on it, open an issue so we can plan it together.
 
 ## Code of conduct
 

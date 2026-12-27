@@ -15,6 +15,12 @@ use gpui_kit::*;
 
 use crate::actions::*;
 use crate::settings::Settings;
+use crate::system;
+
+#[cfg(any(windows, test))]
+mod windows;
+#[cfg(windows)]
+use windows::SYSTEM_KEYS;
 
 /// Commands' bindings as settings.json has them: by the command's id, such as `"nextProject": ["mouse5"]`.
 pub type Chosen = BTreeMap<String, Vec<String>>;
@@ -144,6 +150,7 @@ const SHIFTED: [(&str, &str); 21] = [
 ];
 
 /// Shortcuts macOS takes for itself, as it is set up at first.
+#[cfg(not(windows))]
 const SYSTEM_KEYS: [(&str, &str); 14] = [
     ("cmd-space", "Spotlight"),
     ("cmd-tab", "switching apps"),
@@ -206,14 +213,15 @@ impl Input {
         matches!(self, Input::Mouse { .. })
     }
 
-    /// As it is shown: "⇧⌘P", "⌘ Middle click", "Mouse 5".
+    /// As it is shown: "⇧⌘P", "⌘ Middle click", "Mouse 5"; on Windows "Ctrl+Shift+P", "Ctrl+Middle click".
     pub fn label(&self) -> String {
         match self {
             Input::Key { mods, key } => Kbd::format(&Keystroke { modifiers: *mods, key: key.clone(), key_char: None }),
             Input::Mouse { mods, button } => {
                 let name = BUTTONS.iter().find(|(_, _, b)| b == button).map(|(_, name, _)| *name).unwrap_or("Mouse");
                 let held = Kbd::format(&Keystroke { modifiers: *mods, key: String::new(), key_char: None });
-                if held.is_empty() { name.to_string() } else { format!("{held} {name}") }
+                let gap = if held.is_empty() || held.ends_with('+') { "" } else { " " };
+                format!("{held}{gap}{name}")
             }
         }
     }
@@ -235,14 +243,14 @@ impl Input {
     }
 
     /// Why this can't be bound, if it can't: Tern could not be used, or put right again, with it.
-    pub fn refusal(&self) -> Option<&'static str> {
+    pub fn refusal(&self) -> Option<String> {
         let m = self.mods();
         match self {
             Input::Key { key, .. } if !(m.control || m.alt || m.platform) && !is_function_key(key) => {
-                Some("This key is needed for typing. Hold ⌘, ⌃ or ⌥ with it.")
+                Some(format!("This key is needed for typing. Hold {} with it.", system::MODIFIERS))
             }
             Input::Mouse { button: MouseButton::Left, .. } if !(m.control || m.alt || m.platform || m.shift) => {
-                Some("A plain click is how everything in Tern is used. Hold ⌘, ⌃, ⌥ or ⇧ with it.")
+                Some(format!("A plain click is how everything in Tern is used. Hold {} with it.", system::MODIFIERS_AND_SHIFT))
             }
             _ => None,
         }
@@ -319,8 +327,28 @@ impl Command {
 const CLOSE_TAB: &str = "closeTab";
 
 /// Every command, the palette's in the order it lists them. A command added here can be given a key or a mouse
-/// button on the Settings page, and shows what it has in the palette.
+/// button on the Settings page, and shows what it has in the palette. One with a key here needs one in
+/// bindings/windows.rs too.
+#[cfg(not(windows))]
 pub fn commands() -> Vec<Command> {
+    on_macos()
+}
+
+#[cfg(windows)]
+pub fn commands() -> Vec<Command> {
+    on_windows()
+}
+
+#[cfg(any(windows, test))]
+fn on_windows() -> Vec<Command> {
+    let mut list = on_macos();
+    list.retain(|c| !windows::ABSENT.contains(&c.id.as_str()));
+    list.iter_mut().for_each(|c| c.defaults = windows::keys(&c.id).iter().filter_map(|k| Binding::parse(k)).collect());
+    list
+}
+
+/// With the keys they have on macOS.
+fn on_macos() -> Vec<Command> {
     use Category::*;
     let cmd = |id: &str, label: &str, category: Category, defaults: &[&str], action: Box<dyn Action>| Command {
         id: id.into(),
@@ -509,7 +537,8 @@ pub fn problems(chosen: &Chosen) -> Vec<String> {
         };
         for text in list {
             match Binding::parse(text) {
-                None => out.push(format!("bindings.{id}: \"{text}\" is not a binding like \"cmd-p\", \"mouse5\" or \"middle-click in editorTabs\".")),
+                None => out
+                    .push(format!("bindings.{id}: \"{text}\" is not a binding like \"{}\", \"mouse5\" or \"middle-click in editorTabs\".", system::EXAMPLE.1)),
                 Some(b) => match b.input.refusal() {
                     Some(why) => out.push(format!("bindings.{id}: \"{text}\" can't be used. {why}")),
                     None => {
@@ -639,27 +668,31 @@ pub fn warnings(binding: &Binding, cx: &App) -> Vec<String> {
     let (input, m) = (&binding.input, binding.input.mods());
     let mut out = vec![];
     if let Some((_, what)) = SYSTEM_KEYS.iter().find(|(k, _)| Input::parse(k).is_some_and(|k| k.same(input))) {
-        out.push(format!("macOS uses {} for {what}, so it may not reach Tern.", input.label()));
+        out.push(format!("{} uses {} for {what}, so it may not reach Tern.", system::NAME, input.label()));
     }
+    // Ctrl and Alt together are what AltGr sends.
+    let types = if cfg!(windows) { m.alt && m.control } else { m.alt && !m.control };
+    // They get the same from Ctrl+Shift with a letter as from Ctrl with it.
+    let for_programs = m.control && !(cfg!(windows) && m.shift);
     if let Some(what) = text_editing_use(binding, cx) {
         out.push(format!("While you edit text, {} is \"{what}\". This takes its place.", input.label()));
     }
     let in_terminal = Scope::Terminal.overlaps(binding.scope);
-    if matches!(input, Input::Mouse { button: MouseButton::Left, .. }) && Scope::Editor.overlaps(binding.scope) && *m == Modifiers::command() {
-        out.push("In the editor, ⌘ click goes to a definition. This takes its place.".into());
+    if matches!(input, Input::Mouse { button: MouseButton::Left, .. }) && Scope::Editor.overlaps(binding.scope) && *m == Modifiers::secondary_key(cx) {
+        out.push(format!("In the editor, {} goes to a definition. This takes its place.", system::CLICK));
     }
     match input {
-        Input::Key { .. } if in_terminal && m.control && !m.platform => {
+        Input::Key { .. } if in_terminal && for_programs && !m.platform => {
             out.push(format!("Programs in a terminal no longer get {}.", input.label()));
         }
-        Input::Key { key, .. } if m.alt && !m.control && !m.platform && key.chars().count() == 1 => {
+        Input::Key { key, .. } if types && !m.platform && key.chars().count() == 1 => {
             out.push(format!("{} types a character on many keyboards. It no longer will.", input.label()));
         }
-        Input::Mouse { button: MouseButton::Left, .. } if in_terminal && m.platform => {
-            out.push("In a terminal, ⌘ click opens links and files. This takes its place.".into());
+        Input::Mouse { button: MouseButton::Left, .. } if in_terminal && m.secondary(cx) => {
+            out.push(format!("In a terminal, {} opens links and files. This takes its place.", system::CLICK));
         }
         Input::Mouse { button: MouseButton::Left, .. } if m.shift && !(m.control || m.alt || m.platform) => {
-            out.push("⇧ click extends a selection. This takes its place.".into());
+            out.push(format!("{} extends a selection. This takes its place.", input.label()));
         }
         Input::Mouse { button: MouseButton::Right, .. } if !(m.control || m.alt || m.platform || m.shift) => {
             out.push("A right click opens menus. This takes its place.".into());
@@ -706,7 +739,7 @@ mod tests {
     // Not `super::*`: that brings in GPUI's `test` macro in place of the standard one.
     use gpui_kit::{KeyBindingContextPredicate, KeyContext};
 
-    use super::{Binding, Chosen, Command, Input, Scope, bind, clashes, commands, of, problems, reset, unbind};
+    use super::{Binding, Chosen, Command, Input, Scope, bind, clashes, of, on_macos as commands, on_windows, problems, reset, unbind, windows};
 
     fn b(text: &str) -> Binding {
         Binding::parse(text).unwrap_or_else(|| panic!("{text} should parse"))
@@ -718,14 +751,37 @@ mod tests {
 
     #[test]
     fn every_default_is_valid_and_unique() {
-        let commands = commands();
-        // `commands` leaves out a default that doesn't parse, so the ones with a shortcut are counted.
-        assert_eq!(commands.iter().map(|c| c.defaults.len()).sum::<usize>(), 58);
-        for (i, c) in commands.iter().enumerate() {
-            assert!(commands[..i].iter().all(|o| o.id != c.id), "{} twice", c.id);
-            for d in &c.defaults {
-                assert!(d.input.refusal().is_none(), "{}: {d}", c.id);
-                assert!(clashes(&commands, &Chosen::new(), &c.id, d).is_empty(), "{}: {d} is another's too", c.id);
+        // A default that doesn't parse is left out, so the ones with a shortcut are counted.
+        for (commands, defaults) in [(commands(), 58), (on_windows(), 58)] {
+            assert_eq!(commands.iter().map(|c| c.defaults.len()).sum::<usize>(), defaults);
+            for (i, c) in commands.iter().enumerate() {
+                assert!(commands[..i].iter().all(|o| o.id != c.id), "{} twice", c.id);
+                for d in &c.defaults {
+                    assert!(d.input.refusal().is_none(), "{}: {d}", c.id);
+                    assert!(clashes(&commands, &Chosen::new(), &c.id, d).is_empty(), "{}: {d} is another's too", c.id);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn windows_has_a_key_wherever_macos_does() {
+        let named = |id: &str| windows::KEYS.iter().any(|(known, _)| *known == id.trim_end_matches(|c: char| c.is_ascii_digit()));
+        for c in commands().iter().filter(|c| !windows::ABSENT.contains(&c.id.as_str())) {
+            assert_eq!(named(&c.id), !c.defaults.is_empty(), "{}", c.id);
+        }
+        assert_eq!(windows::keys("project3"), ["ctrl-shift-3"]);
+        assert_eq!(windows::keys("tab9"), ["ctrl-alt-9"]);
+    }
+
+    #[test]
+    fn windows_leaves_programs_their_keys() {
+        // Typed at a prompt, in an editor or by an agent. Pasting is the one Windows Terminal takes too.
+        for c in on_windows().iter().filter(|c| c.id != "paste") {
+            for d in c.defaults.iter().filter(|d| d.scope.overlaps(Scope::Terminal)) {
+                let (m, Input::Key { key, .. }) = (d.input.mods(), &d.input) else { continue };
+                let letter = key.chars().all(|ch| ch.is_ascii_alphabetic()) && key.len() == 1;
+                assert!(!letter || (m.control && (m.shift || m.alt)) || (m.alt && m.shift), "{}: {d}", c.id);
             }
         }
     }
@@ -754,6 +810,15 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
+    fn shown_as_windows_does() {
+        for (text, label) in [("ctrl-shift-p", "Ctrl+Shift+P"), ("mouse4", "Mouse 4"), ("ctrl-click", "Ctrl+Click"), ("ctrl-,", "Ctrl+,")] {
+            assert_eq!(b(text).input.label(), label);
+        }
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
     fn shown_as_macos_does() {
         for (text, label) in
             [("shift-cmd-p", "⇧⌘P"), ("ctrl-cmd-s", "⌃⌘S"), ("mouse4", "Mouse 4"), ("cmd-click", "⌘ Click"), ("alt-shift-middle-click", "⌥⇧ Middle click")]
@@ -825,11 +890,12 @@ mod tests {
         let file = |json: &str| serde_json::from_str::<Chosen>(json).unwrap();
         assert!(problems(&Chosen::new()).is_empty());
         assert!(problems(&file(r#"{"nextProject": ["mouse5", "cmd-k in editor"], "quickOpen": []}"#)).is_empty());
-        let bad = file(r#"{"nextProject": ["cmd-hello", "x", "mouse5"], "nope": ["cmd-u"], "newWindow": ["cmd-p"]}"#);
+        let taken = if cfg!(windows) { "alt-shift-p" } else { "cmd-p" };
+        let bad = file(&r#"{"nextProject": ["cmd-hello", "x", "mouse5"], "nope": ["cmd-u"], "newWindow": ["KEY"]}"#.replace("KEY", taken));
         let found = problems(&bad);
         assert_eq!(found.len(), 4, "{found:?}");
         assert!(found.iter().any(|p| p.contains("\"nope\"")));
-        assert!(found.iter().any(|p| p.contains("⌘P is set for both \"New window\" and \"Go to file or terminal…\"")), "{found:?}");
+        assert!(found.iter().any(|p| p.contains(" is set for both \"New window\" and ")), "{found:?}");
         assert_eq!(shown(&commands(), &bad, "nextProject"), ["mouse5"]);
         let both = file(r#"{"nextProject": ["mouse5"], "previousProject": ["mouse5"]}"#);
         assert_eq!(problems(&both).len(), 1, "told once, not once for each");

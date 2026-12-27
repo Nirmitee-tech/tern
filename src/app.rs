@@ -28,7 +28,10 @@ pub struct AppState {
     save_pending: bool,
     /// Under tests, the windows in the order Tern brought them forward, the latest last: macOS doesn't
     /// reorder the windows of an app that isn't the active one, so its list can't say which is in front.
+    /// On Windows always, and in the order anyone did: GPUI has no such list there.
     raised: Vec<AnyWindowHandle>,
+    /// On Windows, the workspace of the last window, once that is closed: closing it is how people leave Tern there.
+    left_with: Option<String>,
     /// Workspace files being read to open a window each. Started with one, Tern waits for its window
     /// rather than showing the welcome window first.
     pub opening: usize,
@@ -37,13 +40,29 @@ pub struct AppState {
 impl Global for AppState {}
 
 impl AppState {
+    /// The workspaces to open next time.
+    pub fn open_workspaces(&self) -> Vec<String> {
+        let open: Vec<String> = self.windows.iter().filter_map(|(_, id)| id.clone()).collect();
+        if self.windows.is_empty() { self.left_with.iter().cloned().collect() } else { open }
+    }
+
     pub fn new() -> Self {
-        AppState { store: Store::open_default(), windows: vec![], views: vec![], cli_dir: find_cli_dir(), save_pending: false, raised: vec![], opening: 0 }
+        AppState {
+            store: Store::open_default(),
+            windows: vec![],
+            views: vec![],
+            cli_dir: find_cli_dir(),
+            save_pending: false,
+            raised: vec![],
+            left_with: None,
+            opening: 0,
+        }
     }
 }
 
 /// `Tern.app/Contents/Resources/bin` when packaged; in development, the project's `bin/`, found by
 /// walking up from the executable (target/debug/tern), so moving the project does not break it.
+#[cfg(not(windows))]
 fn find_cli_dir() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let packaged = exe.parent()?.parent()?.join("Resources/bin");
@@ -51,6 +70,12 @@ fn find_cli_dir() -> Option<PathBuf> {
         return Some(packaged);
     }
     exe.ancestors().take(6).find(|dir| dir.join("Cargo.toml").exists() && dir.join("bin/tern").exists()).map(|dir| dir.join("bin"))
+}
+
+/// On Windows Tern.exe is the command itself (src/launch.rs).
+#[cfg(windows)]
+fn find_cli_dir() -> Option<PathBuf> {
+    Some(std::env::current_exe().ok()?.parent()?.to_path_buf())
 }
 
 /// Write workspaces to disk soon, batching changes made close together.
@@ -127,9 +152,9 @@ pub fn raise(window: &mut Window, cx: &mut App) {
     raised(window.window_handle(), cx);
 }
 
-/// Note that Tern brought `handle` forward (see `AppState::raised`).
-fn raised(handle: AnyWindowHandle, cx: &mut App) {
-    if crate::control::testing() {
+/// Note that `handle` came forward (see `AppState::raised`).
+pub fn raised(handle: AnyWindowHandle, cx: &mut App) {
+    if cfg!(windows) || crate::control::testing() {
         let r = &mut cx.global_mut::<AppState>().raised;
         r.retain(|h| *h != handle);
         r.push(handle);
@@ -168,7 +193,7 @@ pub fn open_workspace(id: &str, replace: Option<AnyWindowHandle>, cx: &mut App) 
 fn front_workspace(cx: &App) -> Option<(AnyWindowHandle, Entity<WorkspaceView>)> {
     let state = cx.global::<AppState>();
     let views = &state.views;
-    let stack = if crate::control::testing() { state.raised.iter().rev().copied().collect() } else { cx.window_stack().unwrap_or_default() };
+    let stack = if cfg!(windows) || crate::control::testing() { state.raised.iter().rev().copied().collect() } else { cx.window_stack().unwrap_or_default() };
     let (handle, view) = stack.iter().find_map(|w| views.iter().find(|(h, _)| h == w)).or(views.first())?;
     Some((*handle, view.upgrade()?))
 }
@@ -181,7 +206,32 @@ fn welcome(cx: &App) -> Option<AnyWindowHandle> {
 /// Open what macOS hands Tern: files and folders dropped on its Dock icon, opened with Finder's Open
 /// With or `open -a Tern`.
 pub fn open_urls(urls: &[String], cx: &mut App) {
-    let mut dropped: Vec<PathBuf> = urls.iter().filter_map(|u| paths::from_url(u)).filter(|p| p.exists()).collect();
+    let dropped: Vec<PathBuf> = urls.iter().filter_map(|u| paths::from_url(u)).filter(|p| p.exists()).collect();
+    open_all(dropped, cx);
+}
+
+/// Tern was started, maybe while it ran, with these files and folders. A file that isn't there yet opens empty.
+#[cfg(windows)]
+pub fn started_again(paths: Vec<PathBuf>, cx: &mut App) {
+    let (there, new): (Vec<_>, Vec<_>) = paths.into_iter().partition(|p| p.exists());
+    if there.is_empty() && new.is_empty() {
+        match front_workspace(cx).map(|(handle, _)| handle).or_else(|| welcome(cx)) {
+            Some(handle) => drop(handle.update(cx, |_, window, cx| raise(window, cx))),
+            None => open_welcome(cx),
+        }
+    }
+    if !there.is_empty() {
+        open_all(there, cx);
+    }
+    let Some(first) = new.first() else { return };
+    let Some((handle, view)) = workspace_for(paths::project_of(first), cx) else { return };
+    let _ = handle.update(cx, |_, window, cx| {
+        raise(window, cx);
+        view.update(cx, |v, cx| new.into_iter().for_each(|path| v.open_path(path, None, window, cx)));
+    });
+}
+
+fn open_all(mut dropped: Vec<PathBuf>, cx: &mut App) {
     // A VS Code workspace file that is open in a window behind the one in front is shown there.
     dropped.retain(|file| {
         let Some((handle, view)) = window_with(file, cx) else { return true };
@@ -207,19 +257,25 @@ pub fn open_urls(urls: &[String], cx: &mut App) {
 /// else the project the first file is in, in place of the welcome window if that is showing.
 fn open_paths(dropped: &[PathBuf], cx: &mut App) {
     let Some(first) = dropped.first() else { return };
+    let folder = dropped.iter().find(|p| p.is_dir()).map(PathBuf::as_path).or_else(|| paths::project_of(first));
+    let Some((handle, view)) = workspace_for(folder, cx) else { return };
+    let _ = handle.update(cx, |_, window, cx| {
+        raise(window, cx);
+        view.update(cx, |v, cx| v.open_dropped(dropped, window, cx));
+    });
+}
+
+/// The workspace in front. With none open, one opens on `folder`, in place of the welcome window.
+fn workspace_for(folder: Option<&Path>, cx: &mut App) -> Option<(AnyWindowHandle, Entity<WorkspaceView>)> {
     if front_workspace(cx).is_none() {
-        let Some(folder) = dropped.iter().find(|p| p.is_dir()).map(PathBuf::as_path).or_else(|| paths::project_of(first)) else { return };
+        let folder = folder?;
         let welcome = welcome(cx);
         let ws = cx.global::<AppState>().store.with_folder(folder).cloned().unwrap_or_else(|| Workspace::new(folder));
         let id = ws.id.clone();
         put_workspace(ws, cx);
         open_workspace(&id, welcome, cx);
     }
-    let Some((handle, view)) = front_workspace(cx) else { return };
-    let _ = handle.update(cx, |_, window, cx| {
-        raise(window, cx);
-        view.update(cx, |v, cx| v.open_dropped(dropped, window, cx));
-    });
+    front_workspace(cx)
 }
 
 /// The open window that has this workspace file, when the one in front doesn't.
@@ -314,7 +370,10 @@ pub fn close_window(handle: AnyWindowHandle, cx: &mut App) {
 
 pub fn forget_window(handle: AnyWindowHandle, cx: &mut App) {
     let state = cx.global_mut::<AppState>();
-    state.windows.retain(|(h, _)| *h != handle);
+    let shown = state.windows.iter().position(|(h, _)| *h == handle).and_then(|ix| state.windows.remove(ix).1);
+    if cfg!(windows) && state.windows.is_empty() && shown.is_some() {
+        state.left_with = shown;
+    }
     state.views.retain(|(h, _)| *h != handle);
     state.raised.retain(|h| *h != handle);
 }
@@ -417,7 +476,7 @@ pub fn set_menus(cx: &mut App) {
         editor_item("Above the terminal", EditorPosition::Above),
         editor_item("Below the terminal", EditorPosition::Below),
     ];
-    let view = vec![
+    let mut view = vec![
         MenuItem::action("Command palette…", CommandPalette),
         MenuItem::action("Go to file or terminal…", QuickOpen),
         MenuItem::separator(),
@@ -451,19 +510,23 @@ pub fn set_menus(cx: &mut App) {
         MenuItem::submenu(Menu::new("Show the editor").items(editor_places)),
         MenuItem::submenu(Menu::new("Each project shows").items(details)),
     ];
-    cx.set_menus([
-        Menu::new("Tern").items([
-            MenuItem::action("Settings…", OpenSettings),
-            MenuItem::action("Check for Updates…", CheckForUpdates),
-            MenuItem::separator(),
+    if !crate::tether::AVAILABLE {
+        view.retain(|item| !matches!(item, MenuItem::Action { action, .. } if action.partial_eq(&ToggleRemote)));
+    }
+    let mut tern = vec![MenuItem::action("Settings…", OpenSettings), MenuItem::action("Check for Updates…", CheckForUpdates), MenuItem::separator()];
+    if cfg!(not(windows)) {
+        tern.extend([
             MenuItem::os_submenu("Services", SystemMenuType::Services),
             MenuItem::separator(),
             MenuItem::action("Hide Tern", Hide),
             MenuItem::action("Hide others", HideOthers),
             MenuItem::action("Show all", ShowAll),
             MenuItem::separator(),
-            MenuItem::action("Quit Tern", Quit),
-        ]),
+        ]);
+    }
+    tern.push(MenuItem::action("Quit Tern", Quit));
+    cx.set_menus([
+        Menu::new("Tern").items(tern),
         Menu::new("File").items([
             MenuItem::action("New terminal", NewTerminal),
             MenuItem::action("New terminal in folder…", NewTerminalInFolder),
@@ -494,13 +557,17 @@ pub fn set_menus(cx: &mut App) {
         Menu::new("Window").items([MenuItem::action("Minimize", Minimize), MenuItem::action("Zoom", Zoom)]),
         Menu::new("Help").items([MenuItem::action("Report an issue", ReportIssue)]),
     ]);
+    crate::menubar::menus_changed(cx);
 }
 
 pub fn register_global_actions(cx: &mut App) {
     cx.on_action(|_: &Quit, cx| quit(cx));
-    cx.on_action(|_: &Hide, cx| cx.hide());
-    cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
-    cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
+    // Only macOS hides apps; GPUI has nothing behind these elsewhere.
+    if cfg!(target_os = "macos") {
+        cx.on_action(|_: &Hide, cx| cx.hide());
+        cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
+        cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
+    }
     cx.on_action(|_: &NewWindow, cx| open_welcome(cx));
     cx.on_action(|_: &OpenFolder, cx| open_folder(None, cx));
     // A workspace window adds the project to itself; anywhere else it opens in a new window.

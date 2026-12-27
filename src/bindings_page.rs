@@ -10,6 +10,7 @@ use gpui_kit::*;
 use crate::bindings::{self, Binding, Bindings, Category, Chosen, Command, Input, Scope};
 use crate::settings::{self, Settings};
 use crate::settings_page::{Segment, group, segmented};
+use crate::system;
 use crate::theme::{self, c};
 use crate::ui;
 
@@ -75,7 +76,7 @@ pub struct BindingsPage {
 
 impl BindingsPage {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let query = cx.new(|cx| InputState::new(window, cx).placeholder("Find an action, or a shortcut such as ⌘P"));
+        let query = cx.new(|cx| InputState::new(window, cx).placeholder(format!("Find an action, or a shortcut such as {}", system::EXAMPLE.0)));
         let changed = cx.subscribe(&query, |_, _, e: &InputEvent, cx| {
             if matches!(e, InputEvent::Change) {
                 cx.notify();
@@ -176,7 +177,7 @@ impl BindingsPage {
     fn review(choice: &Choice, cx: &App) -> Review {
         let Some(binding) = choice.binding() else { return Review::default() };
         if let Some(why) = binding.input.refusal() {
-            return Review { refusal: Some(why.into()), ..Default::default() };
+            return Review { refusal: Some(why), ..Default::default() };
         }
         let keys = binding.input.label();
         let mut review = Review::default();
@@ -240,9 +241,9 @@ impl BindingsPage {
         let scopes =
             kind.scopes().iter().map(|&s| -> Segment { (s.title(), s.title(), scope == s, on_page(&me, move |this, cx| this.set_scope(s, cx))) }).collect();
         let ask = match kind {
-            Kind::Keyboard => "Press the keys",
-            Kind::Mouse => "Press a mouse button here",
-            Kind::Both => "Hold ⌘, ⌃, ⌥ or ⇧ and press a mouse button here",
+            Kind::Keyboard => "Press the keys".to_string(),
+            Kind::Mouse => "Press a mouse button here".to_string(),
+            Kind::Both => format!("Hold {} and press a mouse button here", system::MODIFIERS_AND_SHIFT),
         };
         // GPUI passes on five buttons, whatever the mouse has.
         let limits: &[&'static str] = match kind {

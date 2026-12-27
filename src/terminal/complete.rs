@@ -11,8 +11,8 @@ use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::term::Term;
 use alacritty_terminal::term::cell::Flags;
 
-/// Commands whose argument is a folder: only folders are suggested for them.
-const FOLDER_COMMANDS: &[&str] = &["cd", "pushd", "rmdir"];
+/// Commands whose argument is a folder: only folders are suggested for them. The last ones are Windows'.
+const FOLDER_COMMANDS: &[&str] = &["cd", "pushd", "rmdir", "chdir", "rd", "sl", "set-location", "push-location"];
 
 /// How many entries of one folder are read. Bigger folders are rare at a prompt.
 const MAX_READ: usize = 20_000;
@@ -35,7 +35,7 @@ pub struct Word {
 
 impl Word {
     pub fn folders_only(&self) -> bool {
-        FOLDER_COMMANDS.contains(&self.command.as_str())
+        FOLDER_COMMANDS.iter().any(|command| self.command.eq_ignore_ascii_case(command))
     }
 
     /// Worth listing: something was typed, or the command takes a folder (`cd ` lists them all).
@@ -69,7 +69,12 @@ pub struct Entry {
 /// last word and the command it belongs to. None when the word cannot be a path to complete: a
 /// flag, a variable or glob, an open quote, or a command name (unless it has a slash, like `./run`).
 pub fn parse(line: &str) -> Option<Word> {
-    let mut lx = Lexer::default();
+    parse_as(line, super::takes_backslashes())
+}
+
+/// PowerShell and cmd, on `windows`, take a backslash for a slash; other shells escape with it.
+fn parse_as(line: &str, windows: bool) -> Option<Word> {
+    let mut lx = Lexer { windows, ..Lexer::default() };
     for ch in line.chars() {
         if lx.escaped {
             lx.escaped = false;
@@ -77,7 +82,7 @@ pub fn parse(line: &str) -> Option<Word> {
             lx.raw.push(ch);
             if ch == q {
                 lx.quote = None;
-            } else if q == '"' && ch == '\\' {
+            } else if q == '"' && ch == '\\' && !windows {
                 lx.escaped = true;
             } else {
                 lx.push_value(ch);
@@ -85,7 +90,7 @@ pub fn parse(line: &str) -> Option<Word> {
             continue;
         } else {
             match ch {
-                '\\' => {
+                '\\' if !windows => {
                     lx.raw.push(ch);
                     lx.escaped = true;
                     lx.in_word = true;
@@ -124,14 +129,14 @@ pub fn parse(line: &str) -> Option<Word> {
     if lx.escaped || lx.quote.is_some() {
         return None; // the word is unfinished in a way that is not worth guessing
     }
-    let value = lx.value;
-    if lx.index == 0 && !value.contains('/') {
+    let value = std::mem::take(&mut lx.value);
+    if lx.index == 0 && !value.contains(|c| lx.is_slash(c)) {
         return None; // a command name, not a path
     }
-    if value.starts_with('-') || value.contains(['$', '`', '*', '?', '{']) || (value.starts_with('~') && !value.starts_with("~/")) {
+    if value.starts_with('-') || value.contains(['$', '`', '*', '?', '{']) || (value.starts_with('~') && !value[1..].starts_with(|c| lx.is_slash(c))) {
         return None;
     }
-    let (dir, prefix) = match value.rfind('/') {
+    let (dir, prefix) = match value.rfind(|c| lx.is_slash(c)) {
         Some(i) => (value[..=i].to_string(), value[i + 1..].to_string()),
         None => (String::new(), value),
     };
@@ -154,12 +159,17 @@ struct Lexer {
     in_word: bool,
     quote: Option<char>,
     escaped: bool,
+    windows: bool,
 }
 
 impl Lexer {
+    fn is_slash(&self, ch: char) -> bool {
+        ch == '/' || (self.windows && ch == '\\')
+    }
+
     fn push_value(&mut self, ch: char) {
         self.value.push(ch);
-        if ch == '/' {
+        if self.is_slash(ch) {
             self.raw_before_prefix = self.raw.chars().count();
         }
     }
@@ -242,12 +252,29 @@ pub fn escape(name: &str) -> String {
     out
 }
 
+/// A name as PowerShell and cmd must read it. In PowerShell a quote that starts a word ends it too, and the folder's
+/// slash comes after it, so then the word starts with `.\`.
+fn quote(word: &Word, name: &str) -> String {
+    let special = |ch: char| matches!(ch, ' ' | '\t' | '\'' | ',' | ';' | '&' | '(' | ')' | '[' | ']' | '{' | '}' | '$' | '`' | '^' | '%' | '!' | '=');
+    if !name.contains(special) && !name.starts_with(['@', '#', '~']) {
+        return name.into();
+    }
+    let start = if word.dir.is_empty() { r".\" } else { "" };
+    format!("{start}\"{name}\"")
+}
+
 /// The keys that turn the typed prefix into `entry`: what is missing when the name starts with what
 /// was typed, otherwise backspaces and the whole name. Folders end in a slash (so their contents
 /// are suggested next), files in a space.
 pub fn completion(word: &Word, entry: &Entry) -> Vec<u8> {
-    let mut name = escape(&entry.name);
-    name.push(if entry.dir { '/' } else { ' ' });
+    completion_as(word, entry, super::takes_backslashes())
+}
+
+fn completion_as(word: &Word, entry: &Entry, windows: bool) -> Vec<u8> {
+    let mut name = if windows { quote(word, &entry.name) } else { escape(&entry.name) };
+    // A path goes on with the slashes it has.
+    let slash = if windows && !word.dir.contains('/') { '\\' } else { '/' };
+    name.push(if entry.dir { slash } else { ' ' });
     if let Some(rest) = name.strip_prefix(word.typed.as_str()) {
         return rest.as_bytes().to_vec();
     }
@@ -299,7 +326,15 @@ pub fn cursor_mark<T>(term: &Term<T>) -> (i32, usize) {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{Entry, Word, completion_as, escape, matching, parse_as};
+
+    fn parse(line: &str) -> Option<Word> {
+        parse_as(line, false)
+    }
+
+    fn completion(word: &Word, entry: &Entry) -> Vec<u8> {
+        completion_as(word, entry, false)
+    }
 
     fn word(line: &str) -> Option<(String, String, String, String)> {
         parse(line).map(|w| (w.command, w.dir, w.prefix, w.typed))
@@ -401,6 +436,35 @@ mod tests {
         assert_eq!(completion(&parse("cat se").unwrap(), &file), b"rver.rs ".to_vec());
         // Different case: erase what was typed and type the name.
         assert_eq!(completion(&parse("cat SE").unwrap(), &file), [&[0x7f, 0x7f][..], b"server.rs "].concat());
+    }
+
+    #[test]
+    fn windows_shells_take_both_slashes() {
+        let word = |line: &str| parse_as(line, true).map(|w| (w.command, w.dir, w.prefix, w.typed));
+        assert_eq!(word(r"cd src\te"), w("cd", r"src\", "te", "te"));
+        assert_eq!(word(r"cat C:\Users/me\no"), w("cat", r"C:\Users/me\", "no", "no"));
+        assert_eq!(word(r"cd ~\Doc"), w("cd", r"~\", "Doc", "Doc"));
+        assert_eq!(word(r".\scr"), w("", r".\", "scr", "scr"));
+        assert_eq!(word("scr"), None, "a command name");
+        assert_eq!(word(r#"cd .\"My Folder"\sr"#), w("cd", r".\My Folder\", "sr", "sr"));
+        assert_eq!(word("Set-Location sr"), w("Set-Location", "", "sr", "sr"));
+        assert!(parse_as("Set-Location sr", true).unwrap().folders_only());
+    }
+
+    #[test]
+    fn completion_keys_on_windows() {
+        let typed = |line: &str, name: &str, dir: bool| {
+            let entry = Entry { name: name.into(), dir };
+            let keys = String::from_utf8(completion_as(&parse_as(line, true).unwrap(), &entry, true)).unwrap();
+            let erased = keys.chars().take_while(|c| *c == '\x7f').count();
+            format!("{}{}", &line[..line.len() - erased], &keys[erased..])
+        };
+        assert_eq!(typed("cd sr", "src", true), r"cd src\");
+        assert_eq!(typed("cd app/sr", "src", true), "cd app/src/");
+        assert_eq!(typed("cat SE", "server.rs", false), "cat server.rs ");
+        assert_eq!(typed("cd My", "My Folder", true), r#"cd .\"My Folder"\"#);
+        assert_eq!(typed(r"cd C:\Pro", "Program Files", true), r#"cd C:\"Program Files"\"#);
+        assert_eq!(typed(r#"cd C:\"Program Files"\No"#, "NodeJS", true), r#"cd C:\"Program Files"\NodeJS\"#);
     }
 
     #[test]

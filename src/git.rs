@@ -4,6 +4,8 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use crate::process;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Code {
     Unchanged,
@@ -281,7 +283,7 @@ pub fn parse_porcelain_v2(output: &str, root: &Path) -> Status {
 }
 
 fn git(dir: &Path) -> Command {
-    let mut c = Command::new("git");
+    let mut c = process::command("git");
     c.arg("-C").arg(dir).env("GIT_OPTIONAL_LOCKS", "0").env("LC_ALL", "C");
     c
 }
@@ -293,7 +295,7 @@ pub fn head(dir: &Path) -> (Option<PathBuf>, Option<String>) {
     };
     let text = String::from_utf8_lossy(&out.stdout);
     let mut lines = text.lines();
-    let root = lines.next().filter(|l| l.starts_with('/')).map(PathBuf::from);
+    let root = lines.next().map(PathBuf::from).filter(|l| l.is_absolute()).map(crate::paths::native);
     let Some(root) = root else { return (None, None) };
     if !out.status.success() {
         return (Some(root), None); // a new repository has no commits yet
@@ -467,8 +469,8 @@ struct Said {
 /// message (continuing a rebase) keeps the message it has.
 fn run_whole(root: &Path, args: &[&str], paths: &[&str]) -> Result<String, Said> {
     let _one_at_a_time = CHANGING.lock().unwrap_or_else(|e| e.into_inner());
-    let mut c = Command::new("git");
-    c.arg("-C").arg(root).env("LC_ALL", "C").env("GIT_TERMINAL_PROMPT", "0").env("GIT_EDITOR", "true").args(args);
+    let mut c = process::command("git");
+    c.arg("-C").arg(root).env("LC_ALL", "C").env("GIT_TERMINAL_PROMPT", "0").env("GIT_EDITOR", ":").args(args);
     if !paths.is_empty() {
         c.arg("--").args(paths);
     }
@@ -872,7 +874,7 @@ pub fn fetch(root: &Path) -> Result<bool, String> {
     use std::io::Read;
     use std::process::Stdio;
     let _turn = RemoteTurn::wait(root);
-    let mut child = Command::new("git")
+    let mut child = process::command("git")
         .arg("-C")
         .arg(root)
         .env("LC_ALL", "C")
@@ -897,16 +899,14 @@ pub fn fetch(root: &Path) -> Result<bool, String> {
     let text = match reader {
         Ok(_) => rx.recv_timeout(FETCH_TIMEOUT).ok(),
         Err(e) => {
-            let _ = child.kill();
-            let _ = child.wait();
+            process::stop(&mut child);
             return Err(format!("Couldn't run git: {e}"));
         }
     };
     let Some(text) = text else {
         // Still running: stop it. Already ended (something it started kept stderr open): go by how.
         if !matches!(child.try_wait(), Ok(Some(s)) if s.success()) {
-            let _ = child.kill();
-            let _ = child.wait();
+            process::stop(&mut child);
             return Err(format!("The remote didn't answer within {} seconds.", FETCH_TIMEOUT.as_secs()));
         }
         return Ok(true);
@@ -1210,7 +1210,7 @@ fn parse_branches(out: &str) -> Vec<Branch> {
 /// Switches to a branch; a remote branch gets a local branch that tracks it. On failure, git's
 /// message.
 pub fn switch(root: &Path, branch: &Branch) -> Result<(), String> {
-    let mut c = Command::new("git");
+    let mut c = process::command("git");
     c.arg("-C").arg(root).env("LC_ALL", "C");
     if branch.remote {
         let local = branch.name.split_once('/').map_or(branch.name.as_str(), |(_, b)| b);
@@ -1383,6 +1383,7 @@ mod tests {
         let sh = |args: &[&str]| assert!(Command::new("git").arg("-C").arg(&dir).args(args).output().unwrap().status.success(), "git {args:?}");
         let write = |name: &str, text: &str| std::fs::write(dir.join(name), text).unwrap();
         sh(&["init", "-q", "-b", "main"]);
+        sh(&["config", "core.autocrlf", "false"]);
         sh(&["config", "user.email", "t@t"]);
         sh(&["config", "user.name", "T"]);
         write("a.txt", "one\n");
@@ -1442,6 +1443,7 @@ mod tests {
             std::fs::write(at.join(name), text).unwrap()
         };
         sh(&dir, &["init", "-q", "-b", "main"]);
+        sh(&dir, &["config", "core.autocrlf", "false"]);
         sh(&dir, &["config", "user.email", "t@t"]);
         sh(&dir, &["config", "user.name", "T"]);
         write(&dir, "src/a.txt", "a\n");
@@ -1519,6 +1521,7 @@ mod tests {
             assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
         };
         sh(&dir, &["init", "-q", "-b", "main"]);
+        sh(&dir, &["config", "core.autocrlf", "false"]);
         sh(&dir, &["commit", "-q", "--allow-empty", "-m", "first"]);
         sh(&base, &["clone", "-q", "--bare", dir.to_str().unwrap(), origin.to_str().unwrap()]);
         sh(&dir, &["remote", "add", "origin", origin.to_str().unwrap()]);
@@ -1629,10 +1632,10 @@ mod tests {
         let sh = move |args: &[&str]| {
             let mut c = Command::new("git");
             c.arg("-C").arg(&at).args(["-c", "user.email=t@t", "-c", "user.name=T", "-c", "commit.gpgsign=false"]).args(args);
-            c.env("GIT_EDITOR", "true").output().unwrap().status.success()
+            c.env("GIT_EDITOR", ":").output().unwrap().status.success()
         };
         let write = |name: &str, text: &[u8]| std::fs::write(dir.join(name), text).unwrap();
-        assert!(sh(&["init", "-q", "-b", "main"]));
+        assert!(sh(&["init", "-q", "-b", "main"]) && sh(&["config", "core.autocrlf", "false"]));
         for (key, value) in [("user.email", "t@t"), ("user.name", "T"), ("commit.gpgsign", "false")] {
             assert!(sh(&["config", key, value]));
         }
@@ -1784,6 +1787,7 @@ mod tests {
             assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
         };
         sh(&dir, &["init", "-q", "-b", "main"]);
+        sh(&dir, &["config", "core.autocrlf", "false"]);
         for (key, value) in [("user.email", "t@t"), ("user.name", "T"), ("pull.rebase", "false"), ("commit.gpgsign", "false")] {
             sh(&dir, &["config", key, value]);
         }

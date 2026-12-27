@@ -194,6 +194,7 @@ pub struct TerminalView {
     armed: bool,
     suggest: Option<Suggest>,
     _events: Option<Task<()>>,
+    _altgr: Option<Subscription>,
     _check: Option<Task<()>>,
     _autoscroll: Option<Task<()>>,
 }
@@ -252,6 +253,7 @@ impl TerminalView {
             armed: false,
             suggest: None,
             _events: None,
+            _altgr: Self::take_altgr(cx),
             _check: None,
             _autoscroll: None,
         };
@@ -430,9 +432,8 @@ impl TerminalView {
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.forget_prompt(cx);
         if let Some(s) = &self.session {
-            // Ctrl+L redraws the prompt at the top; the scrollback is cleared too.
-            s.term.lock().grid_mut().clear_history();
-            s.write(&b"\x0c"[..]);
+            // The shell draws its prompt at the top again; the scrollback is cleared too.
+            s.clear();
         }
         cx.notify();
     }
@@ -824,11 +825,39 @@ impl TerminalView {
 
     // ---------- input ----------
 
+    /// Characters typed with AltGr, such as { on a German keyboard, come before shortcuts: Windows says Ctrl and Alt are
+    /// held, as they are for Ctrl+Alt+7. GPUI does this by itself where text is edited.
+    fn take_altgr(cx: &mut Context<Self>) -> Option<Subscription> {
+        if cfg!(not(windows)) {
+            return None;
+        }
+        let view = cx.weak_entity();
+        Some(cx.intercept_keystrokes(move |event, window, cx| {
+            let k = &event.keystroke;
+            if !(k.modifiers.control && k.modifiers.alt && k.key_char.is_some()) {
+                return;
+            }
+            let _ = view.update(cx, |this, cx| {
+                if this.focus.is_focused(window) {
+                    this.on_key_down(&KeyDownEvent { keystroke: k.clone(), is_held: false, prefer_character_input: true }, window, cx);
+                    cx.stop_propagation();
+                }
+            });
+        }))
+    }
+
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &event.keystroke;
-        // GPUI leaves Caps Lock out of the character a key types (only Shift and Option count), so
+        // AltGr counts as Ctrl and Alt held, but only types a character, such as @ on a German keyboard.
+        let types = event.prefer_character_input && k.key_char.is_some();
+        // GPUI leaves Caps Lock out of the character a key types on macOS (only Shift and Option count), so
         // the terminal applies it; the editor gets its text from macOS, which does.
-        let m = Mods { ctrl: k.modifiers.control, alt: k.modifiers.alt, shift: k.modifiers.shift, cmd: k.modifiers.platform, caps_lock: window.capslock().on };
+        let caps_lock = cfg!(not(windows)) && window.capslock().on;
+        let m = Mods { ctrl: k.modifiers.control && !types, alt: k.modifiers.alt && !types, shift: k.modifiers.shift, cmd: k.modifiers.platform, caps_lock };
+        if cfg!(windows) && k.key == "c" && k.modifiers == Modifiers::control() && self.copy_selected(cx) {
+            cx.stop_propagation();
+            return;
+        }
         if self.suggest.is_some() && self.suggestion_key(&k.key, m, cx) {
             cx.stop_propagation();
             return;
@@ -1077,6 +1106,17 @@ impl TerminalView {
         }
     }
 
+    /// What Ctrl+C does first on Windows: with nothing selected, it goes to the program.
+    fn copy_selected(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(session) = &self.session else { return false };
+        let mut term = session.term.lock();
+        let Some(text) = term.selection_to_string().filter(|text| !text.is_empty()) else { return false };
+        term.selection = None;
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        cx.notify();
+        true
+    }
+
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
         let Some(item) = cx.read_from_clipboard() else { return };
         // Files copied in Finder come with their names as text, which lead nowhere: their paths are typed, as
@@ -1089,8 +1129,8 @@ impl TerminalView {
         let bytes = match item.text() {
             Some(text) => keys::paste_bytes(&text, session.term.lock().mode().contains(TermMode::BRACKETED_PASTE)),
             // An image (a screenshot) has no text to type. Claude Code, Codex and other agents take an
-            // image from the clipboard on Ctrl+V, so ⌘V sends that to a program; at the shell's prompt
-            // Ctrl+V would only wait for a key to insert literally, so it sends nothing there.
+            // image from the clipboard on a key, so ⌘V sends that to a program; at the shell's prompt
+            // it would only wait for a key to insert literally, so it sends nothing there.
             None if item.entries().iter().any(|e| matches!(e, ClipboardEntry::Image(_))) && session.runs_program() => keys::IMAGE_PASTE.to_vec(),
             None => return,
         };
@@ -1104,7 +1144,9 @@ impl TerminalView {
         let Some(session) = &self.session else { return };
         let bracketed = session.term.lock().mode().contains(TermMode::BRACKETED_PASTE);
         session.term.lock().scroll_display(Scroll::Bottom);
-        self.write(keys::paste_bytes(&paths::drop_text(dropped), bracketed));
+        // On Windows a program takes paths as Windows writes them, also in Git's bash.
+        let as_windows = cfg!(windows) && (super::takes_backslashes() || session.runs_program());
+        self.write(keys::paste_bytes(&paths::drop_text(dropped, as_windows), bracketed));
         window.focus(&self.focus, cx);
         cx.emit(TerminalEvent::TookKeyboard);
         cx.notify();
@@ -1186,7 +1228,7 @@ impl TerminalView {
             MouseButton::Right => mouse::Button::Right,
             _ => return,
         };
-        if e.modifiers.platform && button == mouse::Button::Left {
+        if e.modifiers.secondary(cx) && button == mouse::Button::Left {
             if let Some((point, _)) = self.grid_point(e.position) {
                 self.open_at(point, cx);
             }
@@ -1228,8 +1270,8 @@ impl TerminalView {
     /// The pointer moved over the terminal with no drag going on: programs that asked for all
     /// motion (Claude Code highlights what is under the pointer) are told about it. With ⌘ held the
     /// pointer is Tern's, for links, as the click is.
-    fn hover_move(&mut self, e: &MouseMoveEvent, _: &mut Window, _: &mut Context<Self>) {
-        if self.selecting || self.reported.is_some() || e.pressed_button.is_some() || e.modifiers.platform || !self.reports_mouse(&e.modifiers) {
+    fn hover_move(&mut self, e: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.selecting || self.reported.is_some() || e.pressed_button.is_some() || e.modifiers.secondary(cx) || !self.reports_mouse(&e.modifiers) {
             return;
         }
         if self.screen_cell(e.position) != self.report_cell {
@@ -1802,7 +1844,7 @@ impl TerminalView {
                         if phase == DispatchPhase::Bubble {
                             let _ = moved.update(cx, |this, cx| {
                                 this.drag_move(e, window, cx);
-                                this.hover_links(e.modifiers.platform, window, cx);
+                                this.hover_links(e.modifiers.secondary(cx), window, cx);
                             });
                         }
                     });

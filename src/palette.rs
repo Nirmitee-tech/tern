@@ -14,6 +14,7 @@ use gpui_kit::*;
 
 use crate::actions::ToggleRendered;
 use crate::bindings::Bindings;
+use crate::paths;
 use crate::theme::{self, c};
 
 /// File names read for quick open at most; a bigger folder (a home folder) is cut there.
@@ -190,7 +191,7 @@ impl Palette {
     fn path_of(&self, i: usize) -> Option<PathBuf> {
         let at = self.starts.iter().rposition(|start| *start <= i)?;
         let ((name, folder), file) = (self.folders.get(at)?, self.files.get(i)?);
-        Some(folder.join(if name.is_empty() { file } else { file.get(name.len() + 1..)? }))
+        Some(paths::in_root(folder, if name.is_empty() { file } else { file.get(name.len() + 1..)? }))
     }
 
     fn pick(&mut self, ix: IndexPath, cx: &mut Context<Self>) {
@@ -295,7 +296,7 @@ fn list_files(root: &Path) -> Vec<String> {
         if entry.file_type().is_some_and(|t| t.is_file())
             && let Ok(rel) = entry.path().strip_prefix(root)
         {
-            out.push(rel.to_string_lossy().into_owned());
+            out.push(paths::slashed(rel));
             if out.len() >= MAX_FILES {
                 break;
             }

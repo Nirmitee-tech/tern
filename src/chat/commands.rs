@@ -3,7 +3,6 @@
 
 use std::cmp::Reverse;
 use std::path::Path;
-use std::process::Command as Process;
 use std::time::Duration;
 
 use serde_json::Value;
@@ -11,7 +10,7 @@ use serde_json::Value;
 use super::codex;
 use super::find::Agent;
 use crate::format::run_with_timeout;
-use crate::procinfo;
+use crate::{process, procinfo};
 
 /// Without the user's hooks and MCP servers, which would be started for nothing, and without saving a conversation.
 const ASKED: [&str; 10] = [
@@ -175,9 +174,9 @@ fn fit(typed: &str, command: &Command) -> Option<u8> {
 /// so only once someone wants to know. None when it can't be asked, as with an old version.
 pub fn ask(pid: u32, folder: &Path) -> Option<Offer> {
     let start = procinfo::start(pid)?;
-    let mut claude = Process::new(start.program.is_absolute().then_some(&start.program)?);
+    let mut claude = process::command(start.program.is_absolute().then_some(&start.program)?);
     // As a script, it is what Node.js was given to run.
-    if start.program.file_name().is_some_and(|name| ["node", "bun"].iter().any(|runs| name == *runs)) {
+    if start.program.file_stem().is_some_and(|name| ["node", "bun"].iter().any(|runs| name == *runs)) {
         claude.arg(start.args.get(1)?);
     }
     claude.args(ASKED).current_dir(folder).env_clear().envs(start.vars);

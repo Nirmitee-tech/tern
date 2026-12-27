@@ -24,6 +24,7 @@ use crate::marks::Marks;
 use crate::minimap::Minimap;
 use crate::paths;
 use crate::settings::Settings;
+use crate::system;
 use crate::theme::{self, c, ca};
 use crate::ui;
 
@@ -557,6 +558,7 @@ impl EditorArea {
     }
 
     fn open_tab(&mut self, path: PathBuf, preview: bool, line: Option<(u32, u32)>, focus: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let path = paths::native(path);
         let ix = match self.tabs.iter().position(|t| t.path == path && !t.untitled && t.is_file()) {
             Some(ix) => {
                 self.tabs[ix].preview &= preview;
@@ -841,7 +843,7 @@ impl EditorArea {
     }
 
     fn show_diff(&mut self, root: PathBuf, file: FileStatus, base: DiffBase, commit: Option<(String, String)>, patch: String, cx: &mut Context<Self>) {
-        let path = root.join(&file.path);
+        let path = paths::in_root(&root, &file.path);
         let key = match &commit {
             Some((hash, _)) => format!("diff:{}:{}", hash, path.display()),
             None => format!("diff:{:?}:{}", base, path.display()),
@@ -881,7 +883,7 @@ impl EditorArea {
     /// Show a file git couldn't merge: its conflicts with a choice for each, or what to do about a
     /// file with no lines to choose between. Opening it changes nothing in the file or in git.
     pub fn open_conflict(&mut self, root: PathBuf, file: String, cx: &mut Context<Self>) {
-        let path = root.join(&file);
+        let path = paths::in_root(&root, &file);
         let key = conflict_key(&path);
         let read = conflict::read(&root, &file);
         let ix = match self.tabs.iter().position(|t| t.key() == key) {
@@ -1678,7 +1680,7 @@ impl EditorArea {
         }
         if !tab.untitled {
             let reveal = tab.path.clone();
-            actions = actions.child(ui::icon_button("reveal", "icons/external-link.svg", "Show in Finder").on_click(move |_, _, cx| cx.reveal_path(&reveal)));
+            actions = actions.child(ui::icon_button("reveal", "icons/external-link.svg", system::SHOW_FILE).on_click(move |_, _, cx| cx.reveal_path(&reveal)));
         }
         div()
             .flex()
@@ -1812,7 +1814,7 @@ impl EditorArea {
                                     .flex()
                                     .gap(px(8.))
                                     .child(ui::text_button("open-default", "Open with default app").on_click(move |_, _, cx| cx.open_with_system(&path)))
-                                    .child(ui::text_button("show-finder", "Show in Finder").on_click(move |_, _, cx| cx.reveal_path(&path2))),
+                                    .child(ui::text_button("show-finder", system::SHOW_FILE).on_click(move |_, _, cx| cx.reveal_path(&path2))),
                             ),
                     )
                     .into_any_element()
@@ -1902,7 +1904,7 @@ fn tab_menu(editor: WeakEntity<EditorArea>, ix: usize) -> impl Fn(PopupMenu, &mu
             let on_disk = tab.path.is_file();
             let in_project = paths::relative(&tab.path, &ed.folders.borrow()).is_some();
             menu = menu
-                .item(item("Show in Finder", |_, _, path, _, cx| cx.reveal_path(path)).disabled(!on_disk))
+                .item(item(system::SHOW_FILE, |_, _, path, _, cx| cx.reveal_path(path)).disabled(!on_disk))
                 .item(item("Show in Files", |_, _, path, _, cx| cx.emit(EditorEvent::ShowInFiles(path.to_path_buf()))).disabled(!on_disk || !in_project))
                 .separator()
                 .item(item("Copy path", |_, _, path, _, cx| copy_path(path, cx)))

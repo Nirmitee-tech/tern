@@ -415,7 +415,6 @@ fn one_line(text: &str) -> Option<String> {
 mod tests {
     use super::*;
     use serde_json::json;
-    use std::os::unix::fs::FileExt;
 
     const A: &str = "01a2ac3d-15f1-7951-a707-15d5f7094a8b";
     const B: &str = "01a2ac3e-01cb-7663-8856-4b3da2dda7f4";
@@ -573,7 +572,7 @@ mod tests {
         // Only what is added is read again.
         let mut looked = Looked::default();
         assert_eq!(looked.last(&file).map(|last| last.said.as_str()), Some("printitall"));
-        std::fs::File::options().write(true).open(&file).unwrap().write_all_at(b"{}", 0).unwrap();
+        std::io::Write::write_all(&mut std::fs::File::options().write(true).open(&file).unwrap(), b"{}").unwrap();
         let said = json!({"type": "event_msg", "payload": {"type": "agent_message", "message": "There it is, all of it"}}).to_string();
         add(said[..20].into());
         assert_eq!(looked.last(&file).map(|last| last.answers.len()), Some(0), "half a line");

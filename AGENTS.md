@@ -4,7 +4,7 @@ For any coding agent working in this repository: Claude Code, Codex, Cursor, Git
 Zed, Aider or another. People follow the same rules, in [CONTRIBUTING.md](CONTRIBUTING.md); this is the short version.
 CI enforces them whichever tool wrote the change, so a pull request that skips one can't be merged.
 
-Tern is a native macOS terminal with the parts of an IDE people really use (files, an editor, git), in Rust on GPUI.
+Tern is a native terminal for macOS and Windows with the parts of an IDE people really use (files, an editor, git), in Rust on GPUI.
 Its point is to stay small and fast: one process, about 85 MB and 0% CPU when idle. Judge every change on that first.
 
 ## The workflow, every time
@@ -64,6 +64,7 @@ Build and run a development copy without touching your own Tern: `TERN_USER_DATA
 | --- | --- | --- |
 | PR rules / Issue, branch and commits | GitHub Actions | the branch isn't `<type>/<issue>-…`, the issue is missing or closed, the description doesn't close it, or a commit or the description carries AI attribution |
 | CI / check | GitHub Actions | `cargo fmt --check`, `cargo test` or the release build fails |
+| CI / windows | GitHub Actions | on Windows, `cargo test`, `tests/windows.mjs` or the release build fails |
 | ci/circleci: five-projects | CircleCI (an M4 Pro Mac) | memory or CPU with five projects open goes over `tests/bench-budget.json` |
 
 A pull request's branch can't be renamed. If the name is wrong, rename the branch (`git branch -m <new-name>`), push
@@ -75,7 +76,7 @@ it and open a new pull request.
   the case can't happen (a field rather than a lookup that may fail), or handle it.
 - Work on a timer runs only while its result can be seen. Prefer an event or a system call to polling.
 - Colours come from `theme.rs` tokens (`c(theme::TEXT)`), never hex values in views.
-- macOS-only code stays in the files listed under "Windows and Linux" in CONTRIBUTING.md.
+- Code for one system stays in the files listed under "Windows and Linux" in CONTRIBUTING.md.
 - Comments say why, not what. Text people see is short, plain and in sentence case.
 - A feature comes with an end-to-end test in `tests/` (driven through the control socket, `src/control.rs`), and new
   logic with unit tests.

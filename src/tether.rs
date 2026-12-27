@@ -7,8 +7,6 @@
 
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, PipeReader};
-use std::os::unix::fs::PermissionsExt;
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -22,8 +20,10 @@ use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher as _};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::paths;
+use crate::{paths, process};
 
+/// Tern installs it with Homebrew, which Windows doesn't have.
+pub const AVAILABLE: bool = cfg!(not(windows));
 /// In full, so Homebrew finds its tap and trusts it without asking.
 const FORMULA: &str = "Nirmitee-tech/tap/tether";
 /// Where Homebrew puts programs (Apple silicon, Intel): an app opened from Finder doesn't have them on its PATH.
@@ -245,8 +245,35 @@ pub fn cancel(cx: &mut App) {
     let Some(job) = cx.global_mut::<Tether>().job.as_mut().filter(|j| j.pairing.is_some()) else { return };
     let Some(group) = job.group else { return };
     job.cancelled = true;
+    stop(group);
+}
+
+#[cfg(unix)]
+fn stop(group: i32) {
     // SAFETY: a plain system call; the group is the running command's own.
     unsafe { libc::kill(-group, libc::SIGTERM) };
+}
+
+#[cfg(unix)]
+fn in_own_group(command: &mut Command) {
+    std::os::unix::process::CommandExt::process_group(command, 0);
+}
+
+#[cfg(unix)]
+fn runs(pid: i32) -> bool {
+    // SAFETY: a plain system call; signal 0 only asks whether the process is there. 0 and below mean groups.
+    pid > 0 && unsafe { libc::kill(pid, 0) } == 0
+}
+
+#[cfg(windows)]
+fn stop(_: i32) {}
+
+#[cfg(windows)]
+fn in_own_group(_: &mut Command) {}
+
+#[cfg(windows)]
+fn runs(_: i32) -> bool {
+    false
 }
 
 fn command(task: Task, fresh: bool) -> Result<Command, String> {
@@ -263,7 +290,8 @@ fn command(task: Task, fresh: bool) -> Result<Command, String> {
         Task::Start { account: false } => in_login_shell(&tether()?, &["start"]),
         Task::Stop => in_login_shell(&tether()?, &["stop"]),
     };
-    command.stdin(Stdio::null()).process_group(0);
+    command.stdin(Stdio::null());
+    in_own_group(&mut command);
     Ok(command)
 }
 
@@ -389,8 +417,7 @@ fn search_path() -> String {
 }
 
 fn tool(name: &str) -> Option<PathBuf> {
-    let runs = |p: &PathBuf| p.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0);
-    search_path().split(':').filter(|d| d.starts_with('/')).map(|d| Path::new(d).join(name)).find(runs)
+    process::find(name, search_path().split(':').filter(|d| d.starts_with('/')))
 }
 
 fn find() -> Phase {
@@ -416,8 +443,7 @@ struct Saved {
 /// The state file, when the Tether that wrote it still runs.
 fn saved(home: &Path) -> Option<Saved> {
     let saved: Saved = serde_json::from_slice(&std::fs::read(run_dir(home).join("state.json")).ok()?).ok()?;
-    // SAFETY: a plain system call; signal 0 only asks whether the process is there. 0 and below mean groups.
-    (saved.pid > 0 && unsafe { libc::kill(saved.pid, 0) } == 0).then_some(saved)
+    runs(saved.pid).then_some(saved)
 }
 
 fn run_dir(home: &Path) -> PathBuf {
@@ -529,7 +555,7 @@ pub fn test_state(cx: &App) -> Value {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: that brings in GPUI's `test` macro in place of the standard one.
-    use super::{Pairing, address, local, pairing, quoted, read_lines, reason, saved};
+    use super::{Pairing, address, local, pairing, quoted, read_lines, reason};
     use std::io::Write;
 
     fn lines(text: &str) -> Vec<String> {
@@ -593,7 +619,9 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_state_file_counts_only_while_its_tether_runs() {
+        use super::saved;
         let home = std::env::temp_dir().join(format!("tern-tether-{}", std::process::id()));
         std::fs::create_dir_all(home.join("run")).unwrap();
         let write = |pid: i64| {

@@ -9,6 +9,8 @@ use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
+use crate::process;
+
 /// Longest a formatter may run before it is stopped.
 const TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -85,17 +87,7 @@ fn search_dirs(file: &Path) -> Vec<PathBuf> {
 fn user_path() -> &'static Vec<PathBuf> {
     static PATH: OnceLock<Vec<PathBuf>> = OnceLock::new();
     PATH.get_or_init(|| {
-        let mut dirs: Vec<PathBuf> = vec![];
-        let shell = std::env::var("SHELL").ok().filter(|s| Path::new(s).exists()).unwrap_or_else(|| "/bin/zsh".into());
-        let marker = "__TERN_PATH__";
-        // The marker skips anything the shell's startup files print first.
-        let out = run_with_timeout(Command::new(shell).args(["-l", "-c", &format!("printf '{marker}%s' \"$PATH\"")]), b"", Duration::from_secs(3))
-            .ok()
-            .and_then(|(ok, out, _)| ok.then_some(out))
-            .unwrap_or_default();
-        if let Some((_, path)) = out.rsplit_once(marker) {
-            dirs.extend(std::env::split_paths(path.trim()));
-        }
+        let mut dirs = shell_path();
         if let Some(path) = std::env::var_os("PATH") {
             dirs.extend(std::env::split_paths(&path));
         }
@@ -103,16 +95,33 @@ fn user_path() -> &'static Vec<PathBuf> {
         for d in [".cargo/bin", ".local/bin", "go/bin", ".bun/bin", ".deno/bin"] {
             dirs.push(home.join(d));
         }
+        #[cfg(unix)]
         dirs.extend(["/opt/homebrew/bin", "/opt/homebrew/opt/rustup/bin", "/usr/local/bin", "/usr/local/go/bin"].map(PathBuf::from));
+        #[cfg(windows)]
+        dirs.push(home.join(r"AppData\Roaming\npm"));
         let mut seen = std::collections::HashSet::new();
         dirs.retain(|d| seen.insert(d.clone()));
         dirs
     })
 }
 
-fn find_program(name: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
-    use std::os::unix::fs::PermissionsExt;
-    dirs.iter().map(|d| d.join(name)).find(|p| std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0))
+/// An app opened from the Dock has a shorter PATH than your login shell.
+#[cfg(unix)]
+fn shell_path() -> Vec<PathBuf> {
+    let shell = std::env::var("SHELL").ok().filter(|s| Path::new(s).exists()).unwrap_or_else(|| "/bin/zsh".into());
+    let marker = "__TERN_PATH__";
+    // The marker skips anything the shell's startup files print first.
+    let out = run_with_timeout(Command::new(shell).args(["-l", "-c", &format!("printf '{marker}%s' \"$PATH\"")]), b"", Duration::from_secs(3))
+        .ok()
+        .and_then(|(ok, out, _)| ok.then_some(out))
+        .unwrap_or_default();
+    out.rsplit_once(marker).map(|(_, path)| std::env::split_paths(path.trim()).collect()).unwrap_or_default()
+}
+
+/// On Windows every program has the whole PATH.
+#[cfg(windows)]
+fn shell_path() -> Vec<PathBuf> {
+    vec![]
 }
 
 /// Runs a program with `input` on its stdin: whether it succeeded, its stdout and its stderr. Stopped
@@ -144,8 +153,7 @@ pub fn run_with_timeout(cmd: &mut Command, input: &[u8], timeout: Duration) -> R
             break status;
         }
         if start.elapsed() > timeout {
-            let _ = child.kill();
-            let _ = child.wait();
+            process::stop(&mut child);
             return Err(format!("it took longer than {} seconds", timeout.as_secs()));
         }
         std::thread::sleep(Duration::from_millis(20));
@@ -163,13 +171,13 @@ pub fn format(file: &Path, text: &str) -> Result<(String, &'static str), String>
         return Err(format!("Tern can't format {name}: Format Document works on {SUPPORTED}."));
     }
     let dirs = search_dirs(file);
-    let Some((tool, program)) = tools.iter().find_map(|t| find_program(t.name, &dirs).map(|p| (t, p))) else {
+    let Some((tool, program)) = tools.iter().find_map(|t| process::find(t.name, &dirs).map(|p| (t, p))) else {
         let t = &tools[0];
         return Err(format!("{name} is formatted with {}, which isn't installed. Install it with: {}", t.name, t.install));
     };
     let path = std::env::join_paths(user_path()).unwrap_or_default();
     let dir = file.parent().filter(|d| d.is_dir()).map(Path::to_path_buf).unwrap_or_else(crate::paths::home);
-    let mut cmd = Command::new(&program);
+    let mut cmd = process::command(&program);
     cmd.args(&tool.args).current_dir(dir).env("PATH", path);
     let (ok, out, err) = run_with_timeout(&mut cmd, text.as_bytes(), TIMEOUT).map_err(|e| format!("{} couldn't format {name}: {e}", tool.name))?;
     if !ok || (out.is_empty() && !text.is_empty()) {

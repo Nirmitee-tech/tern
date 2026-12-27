@@ -81,6 +81,12 @@ pub fn titlebar_button(id: &'static str, icon: &'static str, label: &'static str
         .child(label)
 }
 
+/// Things to click in the title bar. Windows drags the window by all that is in it, unless this is around them.
+pub fn titlebar_group(cx: &App) -> Div {
+    // Files dragged over are for the whole bar.
+    div().flex().items_center().when(cfg!(windows) && !cx.has_active_drag(), |d| d.occlude())
+}
+
 /// The header row at the top of the Files and Git panels.
 pub fn panel_header(title: impl IntoElement, actions: impl IntoElement) -> Div {
     div()

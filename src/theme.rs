@@ -395,7 +395,7 @@ pub fn apply(syntax: Option<&Syntax>, cx: &mut App) {
         t.cursor_blink = gpui_kit::component::input::CursorBlink::steady();
         t.radius = px(6.);
         t.font_size = px(13.);
-        t.mono_font_family = "Menlo".into();
+        t.mono_font_family = crate::system::MONO.into();
         t.mono_font_size = px(13.);
         // The project colour the window in front gave the accent, if any.
         let code = COMPONENT_ACCENT.load(Relaxed);

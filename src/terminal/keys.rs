@@ -25,7 +25,7 @@ pub fn to_bytes(key: &str, text: Option<&str>, m: Mods, app_cursor: bool) -> Opt
             _ => None,
         };
     }
-    if m.alt && !m.ctrl && !m.cmd {
+    if cfg!(not(windows)) && m.alt && !m.ctrl && !m.cmd {
         match key {
             "left" => return s("\x1bb"),     // word left
             "right" => return s("\x1bf"),    // word right
@@ -111,6 +111,10 @@ pub fn to_bytes(key: &str, text: Option<&str>, m: Mods, app_cursor: bool) -> Opt
     {
         return Some(capital.into_bytes());
     }
+    if cfg!(windows) && m.alt && !m.ctrl {
+        // Alt types nothing by itself; programs know it by an Escape before the key.
+        return Some([b"\x1b", text.as_bytes()].concat());
+    }
     if m.alt && !m.ctrl {
         // Option types special characters on Mac layouts (#, @, €, …); send what it typed.
         return Some(text.as_bytes().to_vec());
@@ -129,7 +133,11 @@ fn capital(text: &str) -> Option<String> {
 }
 
 /// Ctrl+V: the key terminal agents (Claude Code, Codex) read an image from the clipboard on.
+#[cfg(not(windows))]
 pub const IMAGE_PASTE: &[u8] = b"\x16";
+/// Alt+V there: terminals on Windows paste text on Ctrl+V.
+#[cfg(windows)]
+pub const IMAGE_PASTE: &[u8] = b"\x1bv";
 
 /// Wrap pasted text as the program asked (bracketed paste), or turn line breaks into returns.
 pub fn paste_bytes(text: &str, bracketed: bool) -> Vec<u8> {
@@ -227,8 +235,10 @@ mod tests {
         let alt = Mods { alt: true, ..Default::default() };
         assert_eq!(k("left", None, cmd), Some(vec![1]));
         assert_eq!(k("backspace", None, cmd), Some(vec![0x15]));
-        assert_eq!(k("left", None, alt), Some(b"\x1bb".to_vec()));
-        assert_eq!(k("backspace", None, alt), Some(vec![0x17]));
+        if cfg!(not(windows)) {
+            assert_eq!(k("left", None, alt), Some(b"\x1bb".to_vec()));
+            assert_eq!(k("backspace", None, alt), Some(vec![0x17]));
+        }
         assert_eq!(k("t", Some("t"), cmd), None, "⌘ shortcuts are not typed");
         let shift = Mods { shift: true, ..Default::default() };
         assert_eq!(k("enter", None, shift), Some(b"\x1b\r".to_vec()));

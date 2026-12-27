@@ -254,6 +254,8 @@ fn python_roots(from: &Path, folders: &[PathBuf]) -> Vec<PathBuf> {
         for env in [".venv", "venv"] {
             let versions = std::fs::read_dir(top.join(env).join("lib")).into_iter().flatten().flatten();
             roots.extend(versions.map(|v| v.path().join("site-packages")));
+            // On Windows there is no folder for the version.
+            roots.extend(cfg!(windows).then(|| top.join(env).join(r"Lib\site-packages")));
         }
     }
     roots
@@ -437,7 +439,8 @@ pub fn go_package(from: &Path, import: &str) -> Option<PathBuf> {
     let library = || {
         let set = std::env::var_os("GOROOT").map(PathBuf::from);
         let usual = ["/usr/local/go", "/opt/homebrew/opt/go/libexec", "/usr/local/opt/go/libexec", "/usr/lib/go"].map(PathBuf::from);
-        set.into_iter().chain(usual).map(|root| root.join("src").join(import)).find(|p| p.is_dir())
+        let windows = std::env::var_os("ProgramFiles").map(|dir| Path::new(&dir).join("Go"));
+        set.into_iter().chain(usual).chain(windows).map(|root| root.join("src").join(import)).find(|p| p.is_dir())
     };
     found.filter(|dir| dir.is_dir()).or_else(library)
 }
@@ -462,6 +465,7 @@ pub fn go_front(dir: &Path) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::paths::slashed;
     use std::fs;
 
     /// A folder of files to look in: each `(path, text)` is written under it.
@@ -488,7 +492,7 @@ mod tests {
             ("src/types.d.ts", ""),
         ]);
         let from = dir.join("src/app.ts");
-        let to = |spec: &str| script(&from, spec, std::slice::from_ref(&dir)).map(|p| p.strip_prefix(&dir).unwrap().to_string_lossy().into_owned());
+        let to = |spec: &str| script(&from, spec, std::slice::from_ref(&dir)).map(|p| slashed(p.strip_prefix(&dir).unwrap()));
         assert_eq!(to("./utils/format").as_deref(), Some("src/utils/format.ts"));
         assert_eq!(to("./utils/format.js").as_deref(), Some("src/utils/format.ts"), "written as the build names it");
         assert_eq!(to("./utils").as_deref(), Some("src/utils/index.ts"), "a folder's index");
@@ -519,7 +523,7 @@ mod tests {
             ("vendor/thing.ts", ""),
         ]);
         let from = dir.join("src/pages/home.tsx");
-        let to = |spec: &str| script(&from, spec, std::slice::from_ref(&dir)).map(|p| p.strip_prefix(&dir).unwrap().to_string_lossy().into_owned());
+        let to = |spec: &str| script(&from, spec, std::slice::from_ref(&dir)).map(|p| slashed(p.strip_prefix(&dir).unwrap()));
         assert_eq!(to("@/components/button").as_deref(), Some("src/components/button.tsx"));
         assert_eq!(to("@/lib/date").as_deref(), Some("lib/date.ts"), "the longer pattern wins");
         assert_eq!(to("shared").as_deref(), Some("shared/main.ts"), "from the file it extends");
@@ -550,7 +554,7 @@ mod tests {
         ]);
         std::os::unix::fs::symlink("../packages/ui", dir.join("node_modules/ui")).unwrap();
         let from = dir.join("app/src/main.ts");
-        let to = |spec: &str| script(&from, spec, std::slice::from_ref(&dir)).map(|p| p.strip_prefix(&dir).unwrap().to_string_lossy().into_owned());
+        let to = |spec: &str| script(&from, spec, std::slice::from_ref(&dir)).map(|p| slashed(p.strip_prefix(&dir).unwrap()));
         assert_eq!(to("plain").as_deref(), Some("node_modules/plain/lib/main.js"));
         assert_eq!(to("plain/lib/extra").as_deref(), Some("node_modules/plain/lib/extra.js"));
         assert_eq!(to("typed").as_deref(), Some("node_modules/typed/index.d.ts"), "types say more than the built file");
@@ -575,7 +579,7 @@ mod tests {
             (".venv/lib/python3.13/site-packages/requests/__init__.py", ""),
         ]);
         let folders = [dir.clone()];
-        let to = |from: &str, spec: &str| python(&dir.join(from), spec, &folders).map(|p| p.strip_prefix(&dir).unwrap().to_string_lossy().into_owned());
+        let to = |from: &str, spec: &str| python(&dir.join(from), spec, &folders).map(|p| slashed(p.strip_prefix(&dir).unwrap()));
         assert_eq!(to("app/main.py", ".models").as_deref(), Some("app/models/__init__.py"));
         assert_eq!(to("app/main.py", ".models.user").as_deref(), Some("app/models/user.py"));
         assert_eq!(to("app/models/user.py", "..services.billing").as_deref(), Some("app/services/billing.py"));
@@ -610,7 +614,7 @@ mod tests {
             ("crates/other/Cargo.toml", "[package]\nname = \"other-one\"\n"),
             ("crates/other/src/lib.rs", ""),
         ]);
-        let rel = |p: Option<PathBuf>| p.map(|p| p.strip_prefix(&dir).unwrap().to_string_lossy().into_owned());
+        let rel = |p: Option<PathBuf>| p.map(|p| slashed(p.strip_prefix(&dir).unwrap()));
         let child = |module: &str, name: &str| rel(rust_child(&dir.join(module), name));
         assert_eq!(child("src/lib.rs", "git").as_deref(), Some("src/git.rs"));
         assert_eq!(child("src/lib.rs", "terminal").as_deref(), Some("src/terminal/mod.rs"));
@@ -654,7 +658,7 @@ mod tests {
         assert_eq!(locked_version(&fs::read_to_string(&lock).unwrap(), "serde_json").as_deref(), Some("1.0.2"));
         // From inside one downloaded crate, another is the newest of the ones beside it.
         let from = dir.join("registry/src/index-1/user-0.1.0/src/lib.rs");
-        let krate = |name: &str| rust_crate(&from, name).map(|p| p.strip_prefix(&dir).unwrap().to_string_lossy().into_owned());
+        let krate = |name: &str| rust_crate(&from, name).map(|p| slashed(p.strip_prefix(&dir).unwrap()));
         assert_eq!(krate("serde").as_deref(), Some("registry/src/index-1/serde-1.0.30/src/lib.rs"), "1.0.30 is newer than 1.0.5");
         assert_eq!(krate("json").as_deref(), Some("registry/src/index-1/serde-json-1.0.9/src/lib.rs"), "under the package's own name");
         assert_eq!(krate("nothing"), None);
@@ -674,7 +678,7 @@ mod tests {
             ("vendor/github.com/lib/pq/conn.go", ""),
         ]);
         let from = dir.join("main.go");
-        let to = |import: &str| go_package(&from, import).map(|p| p.strip_prefix(&dir).unwrap().to_string_lossy().into_owned());
+        let to = |import: &str| go_package(&from, import).map(|p| slashed(p.strip_prefix(&dir).unwrap()));
         assert_eq!(to("example.com/shop/store").as_deref(), Some("store"));
         assert_eq!(to("example.com/shop").as_deref(), Some(""));
         assert_eq!(to("github.com/lib/pq").as_deref(), Some("vendor/github.com/lib/pq"));

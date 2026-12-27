@@ -429,7 +429,7 @@ impl Workspace {
         if self.name.trim().is_empty() {
             self.name = crate::paths::file_name(&self.folder);
         }
-        self.terminals.retain(|t| !t.id.is_empty() && t.cwd.is_absolute());
+        self.terminals.retain(|t| !t.id.is_empty() && t.cwd.has_root());
         let valid_color = |c: &mut Option<String>| {
             if c.as_deref().is_some_and(|c| !TAB_COLORS.contains(&c)) {
                 *c = None;
@@ -448,7 +448,7 @@ impl Workspace {
                 t.title = None;
             }
             valid_color(&mut t.color);
-            if !t.project.is_absolute() {
+            if !t.project.has_root() {
                 t.project = t.cwd.clone();
             }
             if t.group.as_ref().is_some_and(|g| !self.groups.iter().any(|x| &x.id == g)) {
@@ -456,15 +456,15 @@ impl Workspace {
             }
         }
         // A project keeps its folder; an older file's is the folder of its first terminal.
-        for g in self.groups.iter_mut().filter(|g| !g.folder.is_absolute()) {
+        for g in self.groups.iter_mut().filter(|g| !g.folder.has_root()) {
             let first = self.terminals.iter().find(|t| t.group.as_ref() == Some(&g.id));
             g.folder = first.map(|t| t.project.clone()).unwrap_or_default();
         }
         for g in &mut self.groups {
-            g.root = g.root.take().filter(|r| r.is_absolute());
+            g.root = g.root.take().filter(|r| r.has_root());
         }
         // A group with neither a folder nor a terminal is gone, and so is a section with no groups left.
-        self.groups.retain(|g| g.folder.is_absolute());
+        self.groups.retain(|g| g.folder.has_root());
         let mut seen = std::collections::HashSet::new();
         self.sections.retain(|s| !s.id.is_empty() && seen.insert(s.id.clone()));
         for g in &mut self.groups {
@@ -488,7 +488,7 @@ impl Workspace {
         } else if !self.active_terminal_id.as_ref().is_some_and(|id| self.terminals.iter().any(|t| &t.id == id)) {
             self.active_terminal_id = self.terminals.first().map(|t| t.id.clone());
         }
-        self.open_files.retain(|f| f.is_absolute());
+        self.open_files.retain(|f| f.has_root());
         if !self.active_file.as_ref().is_some_and(|f| self.open_files.contains(f)) {
             self.active_file = self.open_files.first().cloned();
         }
@@ -512,7 +512,7 @@ impl Workspace {
         // Each project's, and each workspace's.
         self.projects.retain(|k, _| live.contains(k));
         for v in self.projects.values_mut() {
-            v.open_files.retain(|f| f.is_absolute());
+            v.open_files.retain(|f| f.has_root());
             if !v.active_file.as_ref().is_some_and(|f| v.open_files.contains(f)) {
                 v.active_file = v.open_files.first().cloned();
             }

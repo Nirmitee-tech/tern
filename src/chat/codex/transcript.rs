@@ -449,9 +449,13 @@ mod tests {
 
     #[test]
     fn what_was_done() {
-        let ran = |command: &str, parsed: Value, code: i32| json!({"type": "CommandExecution", "id": "c", "command": ["/bin/zsh", "-lc", command], "cwd": "file:///my%20app", "parsed_cmd": parsed, "status": if code == 0 { "completed" } else { "failed" }, "exit_code": code});
+        let (url, folder) = if cfg!(windows) { ("file:///C:/my%20app", r"C:\my app\") } else { ("file:///my%20app", "/my app/") };
+        let ran = |command: &str, parsed: Value, code: i32| json!({"type": "CommandExecution", "id": "c", "command": ["/bin/zsh", "-lc", command], "cwd": url, "parsed_cmd": parsed, "status": if code == 0 { "completed" } else { "failed" }, "exit_code": code});
         let unknown = json!([{"type": "unknown", "cmd": "x"}]);
-        assert_eq!(told(&whole(ran("cargo test\ncargo run", unknown.clone(), 0))), ["Ran cargo test", "/my app/cargo test\ncargo run:7 (0, 0) Changed"]);
+        assert_eq!(
+            told(&whole(ran("cargo test\ncargo run", unknown.clone(), 0))),
+            ["Ran cargo test".to_string(), format!("{folder}cargo test\ncargo run:7 (0, 0) Changed")]
+        );
         assert!(told(&whole(ran("false", unknown, 1)))[1].starts_with("failed "));
         let by_user =
             json!({"type": "CommandExecution", "id": "c", "command": ["/bin/zsh", "-lc", "ls"], "source": "user_shell", "status": "completed", "exit_code": 0});

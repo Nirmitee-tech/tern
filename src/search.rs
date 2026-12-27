@@ -136,6 +136,7 @@ fn preview(path: &Path, line: u32, raw: &[u8], at: usize, len: usize) -> LineHit
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::paths::slashed;
     use std::fs;
 
     fn project() -> PathBuf {
@@ -158,9 +159,9 @@ mod tests {
     fn finds_names_and_lines_ignoring_case_and_ignored_files() {
         let dir = project();
         let f = search(&dir, "total", &AtomicBool::new(false));
-        let names: Vec<_> = f.files.iter().map(|p| p.strip_prefix(&dir).unwrap().to_string_lossy().into_owned()).collect();
+        let names: Vec<_> = f.files.iter().map(|p| slashed(p.strip_prefix(&dir).unwrap())).collect();
         assert_eq!(names, vec!["src/Totals.rs"]);
-        let lines: Vec<_> = f.lines.iter().map(|h| (h.path.strip_prefix(&dir).unwrap().to_string_lossy().into_owned(), h.line, h.text.clone())).collect();
+        let lines: Vec<_> = f.lines.iter().map(|h| (slashed(h.path.strip_prefix(&dir).unwrap()), h.line, h.text.clone())).collect();
         assert_eq!(
             lines,
             vec![

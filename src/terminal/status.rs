@@ -4,6 +4,7 @@
 //! sequence, so it is picked out of the terminal's output on its way there.
 
 use std::io::{self, Read};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use alacritty_terminal::event::{Event, EventListener, OnResize, WindowSize};
@@ -12,6 +13,8 @@ use memchr::memmem;
 use polling::{PollMode, Poller};
 
 use super::Listener;
+use super::shell::Prompt;
+use crate::paths;
 
 /// What a terminal's program last said it is doing. A running program or printed output says
 /// nothing about it, so without a report a terminal is idle.
@@ -99,6 +102,9 @@ impl News {
 // ---------- reading reports ----------
 
 const START: &[u8] = b"\x1b]7501;";
+/// How a shell's prompt says its folder: ConEmu's and Windows Terminal's way, and the way of most Unix shells.
+const FOLDER: &[u8] = b"\x1b]9;9;";
+const FOLDER_URL: &[u8] = b"\x1b]7;";
 const ESC: u8 = 0x1b;
 const BEL: u8 = 0x07;
 /// The longest sequence the protocol allows. A longer one is dropped, so output that begins like a
@@ -107,24 +113,46 @@ const LONGEST: usize = 4096;
 /// Room kept for the next report: most are under 100 bytes, and one with a message can be thousands.
 const KEPT: usize = 128;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The sequences to pick out, each by how it begins, and what those beginnings have in common.
+struct Wanted {
+    starts: &'static [&'static [u8]],
+    common: &'static [u8],
+}
+
+const STATUS: Wanted = Wanted { starts: &[START], common: START };
+const STATUS_AND_FOLDER: Wanted = Wanted { starts: &[START, FOLDER, FOLDER_URL], common: b"\x1b]" };
+/// Windows doesn't tell the folder PowerShell is in, so there its prompt has to.
+const WANTED: Wanted = if cfg!(windows) { STATUS_AND_FOLDER } else { STATUS };
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Report {
     /// The program asks whether its reports are understood. Claude Code sends none without an answer.
     Query,
     Status(Status),
+    /// A shell shows its prompt, in this folder.
+    Folder(PathBuf),
 }
 
 /// The answer to a query: these states and kinds, as the protocol lists them.
 const ANSWER: &str = "\x1b]7501;?\x1b\\";
 
+/// Windows' console drops such a sequence when it is typed, but passes on the keys that would type it.
+fn answer() -> String {
+    if cfg!(windows) { ANSWER.chars().map(|c| format!("\x1b[0;0;{};1;0;1_", c as u32)).collect() } else { ANSWER.into() }
+}
+
 /// Finds reports in a terminal's output, also when one is split between two reads.
-#[derive(Default)]
 struct Scanner {
+    wanted: Wanted,
     /// The sequence under way. Nothing is allocated for it until one begins.
     held: Vec<u8>,
 }
 
 impl Scanner {
+    fn new(wanted: Wanted) -> Self {
+        Scanner { wanted, held: vec![] }
+    }
+
     /// Every byte a terminal prints comes through here, so output with no report in it costs one
     /// search and is neither copied nor looked at byte by byte.
     fn feed(&mut self, bytes: &[u8], mut on: impl FnMut(Report)) {
@@ -132,7 +160,7 @@ impl Scanner {
         loop {
             if self.held.is_empty() {
                 // To the next report, or to the end, where one may have begun.
-                let next = memmem::find(rest, START).unwrap_or_else(|| rest.len() - begun(rest));
+                let next = memmem::find(rest, self.wanted.common).unwrap_or_else(|| rest.len() - begun(rest, self.wanted.common));
                 rest = &rest[next..];
             }
             let Some((&byte, after)) = rest.split_first() else { return };
@@ -142,9 +170,11 @@ impl Scanner {
     }
 
     fn push(&mut self, byte: u8, on: &mut impl FnMut(Report)) {
-        let goes_on = match START.get(self.held.len()) {
-            Some(&expected) => byte == expected,
-            None => byte >= b' ' && self.held.len() < LONGEST,
+        let (held, starts) = (&self.held, self.wanted.starts);
+        let start = starts.iter().find(|start| held.starts_with(start));
+        let goes_on = match start {
+            None => starts.iter().any(|start| start.starts_with(held) && start.get(held.len()) == Some(&byte)),
+            Some(_) => byte >= b' ' && held.len() < LONGEST,
         };
         if goes_on {
             self.held.push(byte);
@@ -152,9 +182,11 @@ impl Scanner {
         }
         // BEL ends it, or ESC \.
         if matches!(byte, BEL | ESC)
-            && let Some(body) = self.held.get(START.len()..)
+            && let Some(start) = start
+            && let Some(body) = held.get(start.len()..)
         {
-            parse(body).into_iter().for_each(on);
+            let report = if *start == START { parse(body) } else { folder(body).map(Report::Folder) };
+            report.into_iter().for_each(on);
         }
         self.held.clear();
         self.held.shrink_to(KEPT);
@@ -165,9 +197,15 @@ impl Scanner {
     }
 }
 
-/// How many bytes at the end of `bytes` may be the beginning of a report.
-fn begun(bytes: &[u8]) -> usize {
-    (1..START.len()).rev().find(|&n| bytes.ends_with(&START[..n])).unwrap_or(0)
+/// How many bytes at the end of `bytes` may be the beginning of `start`.
+fn begun(bytes: &[u8], start: &[u8]) -> usize {
+    (1..start.len()).rev().find(|&n| bytes.ends_with(&start[..n])).unwrap_or(0)
+}
+
+/// The folder a prompt says: a path, maybe in quotes, or a `file://` URL. None for one of another system, as in WSL.
+fn folder(body: &[u8]) -> Option<PathBuf> {
+    let said = std::str::from_utf8(body).ok()?.trim_matches('"');
+    paths::from_windows_shell(said).map(PathBuf::from)
 }
 
 /// Reads what is between `ESC ] 7501 ;` and its end: `?`, or `key=value` pairs separated by colons,
@@ -205,12 +243,13 @@ pub struct ReportingPty {
     pty: Pty,
     scanner: Scanner,
     news: News,
+    prompt: Prompt,
     listener: Listener,
 }
 
 impl ReportingPty {
-    pub fn new(pty: Pty, news: News, listener: Listener) -> Self {
-        ReportingPty { pty, scanner: Scanner::default(), news, listener }
+    pub fn new(pty: Pty, news: News, prompt: Prompt, listener: Listener) -> Self {
+        ReportingPty { pty, scanner: Scanner::new(WANTED), news, prompt, listener }
     }
 }
 
@@ -220,8 +259,9 @@ impl Read for ReportingPty {
         self.scanner.feed(&buf[..n], |report| match report {
             // Sent before the engine sees these bytes, so before it answers anything asked after
             // this: a program takes an answer to its next question (`CSI c`) as a no to this one.
-            Report::Query => self.listener.send_event(Event::PtyWrite(ANSWER.into())),
+            Report::Query => self.listener.send_event(Event::PtyWrite(answer())),
             Report::Status(status) => self.news.put(status),
+            Report::Folder(folder) => self.prompt.shown(folder),
         });
         Ok(n)
     }
@@ -269,8 +309,15 @@ impl OnResize for ReportingPty {
 mod tests {
     use super::*;
 
+    /// The same with and without looking for folders, which none of these outputs has.
     fn reports(reads: &[&[u8]]) -> Vec<Report> {
-        let mut scanner = Scanner::default();
+        let found = found(STATUS, reads);
+        assert_eq!(super::tests::found(STATUS_AND_FOLDER, reads), found);
+        found
+    }
+
+    fn found(wanted: Wanted, reads: &[&[u8]]) -> Vec<Report> {
+        let mut scanner = Scanner::new(wanted);
         let mut found = vec![];
         for read in reads {
             scanner.feed(read, |r| found.push(r));
@@ -281,7 +328,7 @@ mod tests {
     fn statuses(output: &[u8]) -> Vec<Status> {
         let status = |r| match r {
             Report::Status(s) => s,
-            Report::Query => panic!("not a status"),
+            other => panic!("{other:?} is not a status"),
         };
         reports(&[output]).into_iter().map(status).collect()
     }
@@ -334,7 +381,7 @@ mod tests {
 
     #[test]
     fn an_unfinished_report_is_dropped() {
-        let mut scanner = Scanner::default();
+        let mut scanner = Scanner::new(STATUS_AND_FOLDER);
         let mut found = vec![];
         scanner.feed(b"plain output\r\n", |r| found.push(r));
         assert_eq!(scanner.held.capacity(), 0, "nothing is kept until one begins");
@@ -368,7 +415,7 @@ mod tests {
         }
         assert_eq!(statuses(&blocked(LONGEST, b"\x07")), [Status::Waiting]);
         assert_eq!(statuses(&blocked(LONGEST + 1, b"\x07")), []);
-        let mut scanner = Scanner::default();
+        let mut scanner = Scanner::new(STATUS_AND_FOLDER);
         scanner.feed(&blocked(3300, b"\x07"), |_| ());
         assert!(scanner.held.capacity() <= KEPT, "{}", scanner.held.capacity());
     }
@@ -390,6 +437,26 @@ mod tests {
         ] {
             assert_eq!(statuses(nothing), [], "{}", nothing.escape_ascii());
         }
+    }
+
+    #[test]
+    fn a_prompt_on_windows_says_its_folder() {
+        let folder = |path: &str| Report::Folder(path.into());
+        // Titles, a progress bar and a link, which begin like it or have a folder in them, and Claude Code between two prompts.
+        let output = [
+            b"\x1b]0;C:\\Users\x07\x1b]9;4;3\x07\x1b]9;9;C:\\Users\\me\x07PS> \x1b]8;;file:///C:/x\x1b\\".as_slice(),
+            CLAUDE,
+            b"\x1b]9;9;\"D:\\My Code\"\x1b\\$ \x1b]7;file://PC/c/a%20b\x07",
+        ]
+        .concat();
+        let mut wanted = vec![folder(r"C:\Users\me")];
+        wanted.extend(reports(&[CLAUDE]));
+        wanted.extend([folder(r"D:\My Code"), folder(r"C:\a b")]);
+        assert_eq!(found(STATUS_AND_FOLDER, &[&output]), wanted);
+        let bytes: Vec<&[u8]> = output.chunks(1).collect();
+        assert_eq!(found(STATUS_AND_FOLDER, &bytes), wanted, "a byte at a time");
+        assert_eq!(found(STATUS, &[&output]), reports(&[CLAUDE]), "elsewhere the system is asked");
+        assert_eq!(found(STATUS_AND_FOLDER, &[b"\x1b]7;file://wsl/home/me\x07\x1b]9;9;\x07\x1b]9;9;/home/me\x07"]), [], "no folder of Windows");
     }
 
     #[test]

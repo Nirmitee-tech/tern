@@ -2,8 +2,9 @@ name: Release
 
 # Pushing a version tag (scripts/release.sh does it) builds Tern.app for Apple silicon and Intel Macs
 # (one universal app) and publishes it as a GitHub release: a zip for the updater, the install script and
-# Homebrew, and a disk image for the website's download button. Installed copies of Tern find it within
-# six hours, or at once from Check for Updates…
+# Homebrew, and a disk image for the website's download button. Tern.exe for Windows is built first, so a release
+# has every system's files from the start. Installed copies of Tern find it within six hours, or at once from
+# Check for Updates…
 on:
   push:
     tags: ['v*']
@@ -12,7 +13,26 @@ permissions:
   contents: write
 
 jobs:
+  windows:
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Unit tests
+        run: cargo test --locked
+      - name: Build Tern.exe and its zip
+        run: scripts\bundle.ps1 --locked
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: target/windows/Tern-windows-x64.zip*
+          if-no-files-found: error
+
   release:
+    needs: windows
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -36,6 +56,10 @@ jobs:
           archs=$(lipo -archs target/app.noindex/Tern.app/Contents/MacOS/Tern)
           echo "Architectures: $archs"
           case "$archs" in *x86_64*arm64*|*arm64*x86_64*) ;; *) echo "Not a universal app" >&2; exit 1 ;; esac
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows
+          path: target/windows
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -43,4 +67,5 @@ jobs:
           gh release create "$GITHUB_REF_NAME" \
             target/app.noindex/Tern-macos.zip target/app.noindex/Tern-macos.zip.sha256 \
             target/app.noindex/Tern.dmg target/app.noindex/Tern.dmg.sha256 \
+            target/windows/Tern-windows-x64.zip target/windows/Tern-windows-x64.zip.sha256 \
             --title "Tern ${GITHUB_REF_NAME#v}" --generate-notes

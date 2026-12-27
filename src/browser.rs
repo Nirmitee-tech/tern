@@ -6,6 +6,8 @@ use std::process::{Command, Stdio};
 use gpui_kit::*;
 use serde_json::{Value, json};
 
+#[cfg(windows)]
+use crate::process;
 use crate::settings::{LinkBrowser, Settings};
 use crate::terminal::links::Url;
 
@@ -40,11 +42,22 @@ pub fn open_page(url: &str, cx: &mut App) {
     cx.open_url(url);
 }
 
-/// False when Chrome isn't installed. (macOS only, like the program it runs; elsewhere it is false.)
+/// False when Chrome isn't installed. (Only macOS has the program it runs.)
+#[cfg(not(windows))]
 fn in_chrome(url: &Url) -> bool {
     let mut open = Command::new("/usr/bin/open");
     open.args(["-b", "com.google.Chrome", "--", url.as_str()]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     open.status().is_ok_and(|s| s.success())
+}
+
+/// False when Chrome isn't installed. It has three places to be: for everyone, the same when it was 32-bit, and for you.
+#[cfg(windows)]
+fn in_chrome(url: &Url) -> bool {
+    let dirs = ["ProgramFiles", "ProgramFiles(x86)", "LocalAppData"].iter().filter_map(std::env::var_os);
+    let chrome = process::find("chrome", dirs.map(|dir| std::path::Path::new(&dir).join(r"Google\Chrome\Application")));
+    // Not waited for: when it is the first to start, it runs until Chrome is closed.
+    chrome
+        .is_some_and(|chrome| Command::new(chrome).args(["--", url.as_str()]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().is_ok())
 }
 
 // ---------- tests ----------

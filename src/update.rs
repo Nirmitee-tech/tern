@@ -5,11 +5,14 @@
 //! it against the release's SHA-256 file and puts the new app in place of this one; a restart then
 //! runs it.
 //!
-//! macOS only: it uses curl, ditto, shasum, plutil and codesign, which every Mac has, so Tern
-//! needs no HTTP library. Only a build running from Tern.app checks; development builds don't.
+//! It uses curl, ditto, shasum, plutil and codesign, which every Mac has, so Tern needs no HTTP
+//! library; update/windows.rs has the same for Windows. Only an installed Tern checks, such as one
+//! running from Tern.app; development builds don't.
 
-use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+#[cfg(not(windows))]
+use std::path::Path;
+use std::path::PathBuf;
+use std::process::Stdio;
 use std::time::{Duration, SystemTime};
 
 use gpui_kit::prelude::*;
@@ -17,12 +20,22 @@ use gpui_kit::*;
 use serde_json::Value;
 
 use crate::theme::{self, c};
-use crate::ui;
+use crate::{process, ui};
+
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+pub use windows::{ASSET, NOT_INSTALLED, open_after_exit};
+#[cfg(windows)]
+use windows::{download_and_replace, installed_app};
 
 /// The latest release, from GitHub's API. TERN_UPDATE_URL replaces it (tests, or a mirror).
 const LATEST: &str = "https://api.github.com/repos/Nirmitee-tech/tern/releases/latest";
 /// The release file that holds the app; its checksum is this name plus ".sha256".
+#[cfg(not(windows))]
 pub const ASSET: &str = "Tern-macos.zip";
+#[cfg(not(windows))]
+pub const NOT_INSTALLED: &str = "This is a development build, not an installed Tern.app, so it doesn't update itself.";
 /// After Tern starts or the Mac wakes: the network may still be coming up.
 const SETTLE: Duration = Duration::from_secs(5);
 const CHECK_EVERY: Duration = Duration::from_secs(60 * 60);
@@ -75,11 +88,9 @@ pub struct Updates {
 
 impl Global for Updates {}
 
-/// The app bundle this build runs from (TERN_UPDATE_APP for tests), or None for a development build.
+/// The app bundle this build runs from, or None for a development build.
+#[cfg(not(windows))]
 fn installed_app() -> Option<PathBuf> {
-    if let Some(p) = std::env::var_os("TERN_UPDATE_APP") {
-        return Some(PathBuf::from(p));
-    }
     let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
     // Tern.app/Contents/MacOS/Tern
     let app = exe.parent()?.parent()?.parent()?;
@@ -105,8 +116,10 @@ fn check_every() -> Duration {
 
 /// Start checking: soon after launch, then every hour.
 pub fn init(cx: &mut App) {
-    let app = installed_app();
+    let app = std::env::var_os("TERN_UPDATE_APP").map(PathBuf::from).or_else(installed_app);
     let active = app.is_some();
+    #[cfg(windows)]
+    app.iter().for_each(|app| windows::tidy(app));
     cx.set_global(Updates { status: Status::Idle, app, later: None, checking: false, checked: None, due: SystemTime::now(), timer: None });
     if !active {
         return;
@@ -278,8 +291,10 @@ pub fn restart(cx: &mut App) {
 }
 
 /// After this process exits, open `app` (the updated Tern).
+#[cfg(not(windows))]
 pub fn open_after_exit(app: &Path) {
     use std::os::unix::process::CommandExt;
+    use std::process::Command;
     let script = format!("while kill -0 {} 2>/dev/null; do sleep 0.2; done; exec /usr/bin/open \"$0\"", std::process::id());
     let spawned =
         Command::new("/bin/sh").arg("-c").arg(script).arg(app).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0).spawn();
@@ -292,7 +307,7 @@ pub fn open_after_exit(app: &Path) {
 
 /// Run a program; its output on success, else its error message.
 fn run(program: &str, args: &[&str]) -> Result<String, String> {
-    let out = Command::new(program).args(args).stdin(Stdio::null()).output().map_err(|e| format!("{program}: {e}"))?;
+    let out = process::command(program).args(args).stdin(Stdio::null()).output().map_err(|e| format!("{program}: {e}"))?;
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     } else {
@@ -307,10 +322,15 @@ fn user_agent() -> String {
 
 fn fetch(url: &str) -> Result<String, String> {
     let ua = user_agent();
-    run("/usr/bin/curl", &["-fsSL", "--max-time", "20", "-A", &ua, "-H", "Accept: application/vnd.github+json", url])
+    #[cfg(not(windows))]
+    let curl = "/usr/bin/curl";
+    #[cfg(windows)]
+    let curl = &windows::tool("curl");
+    run(curl, &["-fsSL", "--max-time", "20", "-A", &ua, "-H", "Accept: application/vnd.github+json", url])
         .map_err(|e| format!("Couldn't reach the release server ({e})."))
 }
 
+#[cfg(not(windows))]
 fn plist_value(app: &Path, key: &str) -> Option<String> {
     let plist = app.join("Contents/Info.plist");
     run("/usr/bin/plutil", &["-extract", key, "raw", "-o", "-", &plist.to_string_lossy()]).ok().map(|s| s.trim().to_string())
@@ -318,6 +338,7 @@ fn plist_value(app: &Path, key: &str) -> Option<String> {
 
 /// Download `release`, check it, and swap it in for `app`. The new app is unpacked next to the
 /// old one (so the swap is two renames on one disk), and the old app is deleted afterwards.
+#[cfg(not(windows))]
 fn download_and_replace(release: &Release, app: &Path) -> Result<(), String> {
     let parent = app.parent().ok_or("The app has no folder.")?;
     let stage = parent.join(format!(".tern-update-{}", std::process::id()));
@@ -535,7 +556,7 @@ pub fn banner(cx: &App) -> Option<Stateful<Div>> {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: that brings in GPUI's `test` macro in place of the standard one.
-    use super::{is_newer, parse_checksum, parse_release, until_due};
+    use super::{ASSET, is_newer, parse_checksum, parse_release, until_due};
     use std::time::{Duration, SystemTime};
 
     #[test]
@@ -562,13 +583,14 @@ mod tests {
 
     #[test]
     fn reads_the_latest_release() {
-        let text = r#"{"tag_name":"v0.3.0","html_url":"https://github.com/o/r/releases/tag/v0.3.0","draft":false,"prerelease":false,
+        let text = &r#"{"tag_name":"v0.3.0","html_url":"https://github.com/o/r/releases/tag/v0.3.0","draft":false,"prerelease":false,
             "assets":[{"name":"Tern-macos.zip.sha256","browser_download_url":"https://x/Tern-macos.zip.sha256"},
-                      {"name":"Tern-macos.zip","browser_download_url":"https://x/Tern-macos.zip"}]}"#;
+                      {"name":"Tern-macos.zip","browser_download_url":"https://x/Tern-macos.zip"}]}"#
+            .replace("Tern-macos.zip", ASSET);
         let r = parse_release(text).unwrap().unwrap();
         assert_eq!(r.version, "0.3.0");
-        assert_eq!(r.zip, "https://x/Tern-macos.zip");
-        assert_eq!(r.sha256.as_deref(), Some("https://x/Tern-macos.zip.sha256"));
+        assert_eq!(r.zip, format!("https://x/{ASSET}"));
+        assert_eq!(r.sha256, Some(format!("https://x/{ASSET}.sha256")));
         assert_eq!(parse_release(r#"{"tag_name":"v0.4.0","assets":[]}"#).unwrap(), None, "a release without the app offers nothing");
         assert_eq!(parse_release(r#"{"tag_name":"v0.4.0","prerelease":true,"assets":[]}"#).unwrap(), None);
         assert!(parse_release(r#"{"message":"Not Found"}"#).is_err());

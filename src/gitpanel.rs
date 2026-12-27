@@ -16,6 +16,7 @@ use gpui_kit::*;
 use crate::conflict;
 use crate::git::{self, Code, Commit, DiffBase, Failure, FileStatus, GraphRow, Kind, Op, RefLabel, Status, Why};
 use crate::paths;
+use crate::system;
 use crate::theme::{self, c, ca};
 use crate::ui::{self, icon_button};
 
@@ -282,7 +283,7 @@ fn has_unstaged(f: &FileStatus) -> bool {
 
 impl GitPanel {
     pub fn new(tree: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let message = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 8).placeholder("Message (⌘↵ to commit)"));
+        let message = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 8).placeholder(format!("Message ({} to commit)", system::COMMIT)));
         let subs = vec![cx.subscribe_in(&message, window, |this, _, e: &InputEvent, window, cx| match e {
             InputEvent::PressEnter { secondary: true, .. } => this.commit(false, window, cx),
             InputEvent::Change if this.problem.is_some() || this.done.is_some() => {
@@ -1081,7 +1082,7 @@ impl GitPanel {
                     div()
                         .w(px(10.))
                         .flex_none()
-                        .font_family("Menlo")
+                        .font_family(system::MONO)
                         .text_size(px(11.))
                         .font_weight(FontWeight::BOLD)
                         .text_color(code_color(code))
@@ -1120,7 +1121,7 @@ impl GitPanel {
             move |_: &mut Self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>| match file.kind {
                 Kind::Tracked => cx.emit(GitPanelEvent::OpenDiff { root: root.clone(), file: file.clone(), base: DiffBase::All }),
                 Kind::Conflict => cx.emit(GitPanelEvent::OpenConflict { root: root.clone(), file: file.path.clone() }),
-                Kind::Untracked => cx.emit(GitPanelEvent::OpenFile(root.join(&file.path))),
+                Kind::Untracked => cx.emit(GitPanelEvent::OpenFile(paths::in_root(&root, &file.path))),
             }
         };
         let action = |id: &'static str, icon: &'static str, label: &'static str| {
@@ -1187,7 +1188,7 @@ impl GitPanel {
                 div()
                     .w(px(12.))
                     .flex_none()
-                    .font_family("Menlo")
+                    .font_family(system::MONO)
                     .text_size(px(11.5))
                     .font_weight(FontWeight::BOLD)
                     .text_color(code_color(code))
@@ -1534,9 +1535,9 @@ impl GitPanel {
         };
         let buttons = if changes {
             let (label, tip) = if staged > 0 {
-                ("Commit".to_string(), format!("Commit the {staged} staged file{} (⌘↵)", if staged == 1 { "" } else { "s" }))
+                ("Commit".to_string(), format!("Commit the {staged} staged file{} ({})", if staged == 1 { "" } else { "s" }, system::COMMIT))
             } else {
-                ("Commit all".to_string(), "Nothing is staged: stage every change and commit it (⌘↵)".to_string())
+                ("Commit all".to_string(), format!("Nothing is staged: stage every change and commit it ({})", system::COMMIT))
             };
             div()
                 .flex()
@@ -1613,7 +1614,7 @@ impl GitPanel {
                 .p(px(8.))
                 .rounded(px(6.))
                 .bg(c(theme::RAISED))
-                .font_family("Menlo")
+                .font_family(system::MONO)
                 .text_size(px(11.))
                 .text_color(c(theme::TEXT_SOFT))
                 .children(text.lines().map(|l| div().child(l.to_string())))

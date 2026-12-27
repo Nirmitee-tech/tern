@@ -1,18 +1,20 @@
 //! Shown in a window with no workspace: open a folder, or reopen a recent workspace.
 
 use gpui_kit::component::TitleBar;
+use gpui_kit::component::menu::AppMenuBar;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::app::{self, AppState, Minimize, Zoom};
 use crate::bindings::{self, Scope};
-use crate::paths;
 use crate::store::{now_ms, time_ago};
 use crate::theme::{self, c};
 use crate::ui;
+use crate::{menubar, paths};
 
 pub struct WelcomeView {
     focus: FocusHandle,
+    menu_bar: Option<Entity<AppMenuBar>>,
 }
 
 impl WelcomeView {
@@ -27,7 +29,7 @@ impl WelcomeView {
         })
         .detach();
         cx.observe_window_appearance(window, |_, _, cx| crate::settings::appearance_changed(cx)).detach();
-        WelcomeView { focus }
+        WelcomeView { focus, menu_bar: menubar::new(cx) }
     }
 
     fn this_window(window: &Window) -> AnyWindowHandle {
@@ -142,7 +144,7 @@ impl Render for WelcomeView {
             .on_action(cx.listener(move |_, _: &app::NewTerminal, _, cx| app::open_folder(Some(me), cx)))
             .on_action(cx.listener(move |_, _: &app::CloseTab, _, cx| app::close_window(me, cx)))
             .on_action(cx.listener(move |_, _: &app::CloseWindow, _, cx| app::close_window(me, cx)))
-            .child(TitleBar::new().bg(c(theme::BG)).border_b_0())
+            .child(TitleBar::new().bg(c(theme::BG)).border_b_0().child(ui::titlebar_group(cx).children(menubar::draw(&self.menu_bar))))
             .child(
                 div().id("welcome-scroll").flex_1().overflow_y_scroll().child(
                     div()

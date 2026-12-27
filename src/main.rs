@@ -1,6 +1,9 @@
 //! Tern: a terminal-first workspace. Terminals with saved folders, a file browser, git status
 //! and an editor, in one small native app.
 
+// A debug build keeps its console, for what it prints.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod about;
 mod actions;
 mod app;
@@ -19,11 +22,15 @@ mod explorer;
 mod format;
 mod git;
 mod gitpanel;
+#[cfg(windows)]
+mod launch;
 mod markdown;
 mod marks;
+mod menubar;
 mod minimap;
 mod palette;
 mod paths;
+mod process;
 mod procinfo;
 mod remote;
 mod repos;
@@ -32,6 +39,7 @@ mod settings;
 mod settings_page;
 mod splits;
 mod store;
+mod system;
 mod terminal;
 mod tether;
 mod theme;
@@ -114,6 +122,8 @@ fn main() {
     if std::env::args_os().nth(1).is_some_and(|arg| arg == chat::READ) {
         return chat::read_here();
     }
+    #[cfg(windows)]
+    let Some(started_with) = launch::begin() else { return };
     let application = gpui_kit::application().with_assets(Assets);
     // Clicking the Dock icon with no windows open shows the welcome screen.
     application.on_reopen(|cx| {
@@ -140,8 +150,8 @@ fn main() {
 
         // Remember which workspaces were open, so they come back next time.
         cx.on_app_quit(|cx| {
-            let open: Vec<String> = cx.global::<app::AppState>().windows.iter().filter_map(|(_, id)| id.clone()).collect();
-            cx.global_mut::<app::AppState>().store.state.open_windows = open;
+            let state = cx.global_mut::<app::AppState>();
+            state.store.state.open_windows = state.open_workspaces();
             app::save_now(cx);
             async {}
         })
@@ -154,6 +164,10 @@ fn main() {
         // What Tern was started with: after the windows that come back, and instead of the welcome window.
         if let Ok(urls) = opened.try_recv() {
             app::open_urls(&urls, cx);
+        }
+        #[cfg(windows)]
+        if !started_with.is_empty() {
+            app::started_again(started_with, cx);
         }
         let state = cx.global::<app::AppState>();
         if state.windows.is_empty() && state.opening == 0 {

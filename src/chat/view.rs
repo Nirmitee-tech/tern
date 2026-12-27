@@ -30,6 +30,7 @@ use super::{
 use crate::explorer::DraggedPath;
 use crate::markdown::{self, Target};
 use crate::settings::Settings;
+use crate::system;
 use crate::terminal::status::Status;
 use crate::terminal::view::{TerminalEvent, TerminalView, asking};
 use crate::theme::{self, c, ca};
@@ -423,7 +424,7 @@ impl ChatView {
     fn drop_paths(&mut self, dropped: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
         let written = self.input.read(cx).value().to_string();
         let space = if written.is_empty() || written.ends_with(char::is_whitespace) { "" } else { " " };
-        let text = format!("{written}{space}{}", paths::drop_text(dropped));
+        let text = format!("{written}{space}{}", paths::drop_text(dropped, cfg!(windows)));
         self.input.update(cx, |input, cx| input.set_value(text, window, cx));
         window.focus(&self.input.focus_handle(cx), cx);
     }
@@ -798,7 +799,7 @@ impl ChatView {
                 1 => "1 picture goes with the next message".into(),
                 n => format!("{n} pictures go with the next message").into(),
             },
-            _ => self.command_hint(cx).map_or("Return sends, ⇧Return starts a new line".into(), SharedString::from),
+            _ => self.command_hint(cx).map_or(system::SENDS.into(), SharedString::from),
         };
         let doing = div().flex_1().min_w_0().truncate().text_color(c(if self.problem.is_some() { theme::RED } else { theme::MUTED })).child(doing);
         let peek = (!asked && !self.peek).then(|| {

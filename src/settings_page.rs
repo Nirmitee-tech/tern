@@ -17,6 +17,7 @@ use crate::bindings;
 use crate::bindings_page::BindingsPage;
 use crate::paths;
 use crate::settings::{self, DEFAULT_FONT_SIZE, EditorPosition, LinkBrowser, ProjectList, Settings, ThemeChoice};
+use crate::system;
 use crate::theme::{self, c, ca};
 use crate::themes::ThemeId;
 use crate::ui;
@@ -106,13 +107,15 @@ impl Section {
 }
 
 /// Monospaced fonts offered in the font menu, when installed.
-const MONO_FONTS: [&str; 12] = [
+const MONO_FONTS: [&str; 14] = [
     "JetBrains Mono",
     "SF Mono",
     "Menlo",
     "Monaco",
     "Fira Code",
     "Cascadia Code",
+    "Cascadia Mono",
+    "Consolas",
     "Hack",
     "Source Code Pro",
     "IBM Plex Mono",
@@ -267,8 +270,8 @@ impl SettingsPage {
         }
         let mut themes = vec![grid.into_any_element()];
         if theme == ThemeChoice::System {
-            themes.push(row("When macOS is light", "The theme used in light mode.", system_theme_menu("system-light", system.light)));
-            themes.push(row("When macOS is dark", "The theme used in dark mode.", system_theme_menu("system-dark", system.dark)));
+            themes.push(row(format!("When {} is light", system::NAME), "The theme used in light mode.", system_theme_menu("system-light", system.light)));
+            themes.push(row(format!("When {} is dark", system::NAME), "The theme used in dark mode.", system_theme_menu("system-dark", system.dark)));
         }
         let open = settings::path();
         vec![
@@ -314,16 +317,17 @@ impl SettingsPage {
         let open_in = |browser: LinkBrowser| Box::new(move |cx: &mut App| settings::update(cx, |f| f.open_links_in = browser));
         let links = row(
             "Open web links in",
-            "⌘-click a link in a terminal to open it. Without Chrome installed, your default browser opens it.",
+            format!("{} a link in a terminal to open it. Without Chrome installed, your default browser opens it.", system::CLICK),
             segmented(vec![
                 ("links-chrome", "Google Chrome", chrome, open_in(LinkBrowser::Chrome)),
                 ("links-system", "Default browser", !chrome, open_in(LinkBrowser::System)),
             ]),
         );
+        let preferred = system::MONO_FONTS;
         let text = group(
             "Text",
             vec![
-                row("Font", "Automatic picks JetBrains Mono when installed, else SF Mono, else Menlo.", font_menu),
+                row("Font", format!("Automatic picks {} when installed, else {}, else {}.", preferred[0], preferred[1], preferred[2]), font_menu),
                 row(
                     "Text size",
                     format!(
@@ -445,7 +449,7 @@ impl SettingsPage {
                     .flex_col()
                     .gap(px(12.))
                     .p(px(14.))
-                    .child(div().font_family("Menlo").text_size(px(12.)).text_color(c(theme::TEXT_SOFT)).child(shown))
+                    .child(div().font_family(system::MONO).text_size(px(12.)).text_color(c(theme::TEXT_SOFT)).child(shown))
                     .child(div().text_size(px(12.5)).text_color(c(theme::MUTED)).child(
                         "Your own colours, and keys Tern does not know yet, live only here. Saving the file applies it at once; a mistake in it is reported and the previous settings stay in use.",
                     ))
@@ -457,7 +461,7 @@ impl SettingsPage {
                                 settings::ensure_file(cx);
                                 cx.emit(SettingsEvent::OpenFile(open.clone()))
                             })))
-                            .child(ui::small_button("reveal-settings-file", "Show in Finder").on_click(move |_, _, cx| {
+                            .child(ui::small_button("reveal-settings-file", system::SHOW_FILE).on_click(move |_, _, cx| {
                                 settings::ensure_file(cx);
                                 cx.reveal_path(&reveal)
                             })),
@@ -472,7 +476,7 @@ impl SettingsPage {
         let u = cx.global::<Updates>();
         let installed = u.app.is_some();
         let (state, button): (String, Option<update::Action>) = match &u.status {
-            _ if !installed => ("This is a development build, not an installed Tern.app, so it doesn't update itself.".into(), None),
+            _ if !installed => (update::NOT_INSTALLED.into(), None),
             Status::Idle | Status::UpToDate => {
                 let state = match &u.checked {
                     None => "Not checked yet.".into(),
@@ -781,7 +785,7 @@ fn stepper(id: &'static str, value: String, can_down: bool, can_up: bool, step: 
         .border_color(c(theme::LINE))
         .bg(c(theme::BG))
         .child(button(false, can_down))
-        .child(div().min_w(px(42.)).flex().justify_center().text_size(px(13.)).font_family("Menlo").text_color(c(theme::TEXT)).child(value))
+        .child(div().min_w(px(42.)).flex().justify_center().text_size(px(13.)).font_family(system::MONO).text_color(c(theme::TEXT)).child(value))
         .child(button(true, can_up))
         .into_any_element()
 }

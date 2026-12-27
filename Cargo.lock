@@ -7061,6 +7061,7 @@ dependencies = [
  "alacritty_terminal",
  "anyhow",
  "dirs 6.0.0",
+ "embed-resource",
  "futures",
  "gpui-kit",
  "gpui-pre",
@@ -7079,6 +7080,7 @@ dependencies = [
  "serde_json",
  "tree-sitter",
  "url",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

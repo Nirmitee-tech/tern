@@ -14,6 +14,7 @@
 //   settled     after all of the above has finished
 // Memory is the physical footprint (what Activity Monitor shows), the median of one reading a second (the peak and
 // every reading go to --json); CPU is the share of one core. Only Tern is counted, not the shells or their programs.
+// On Windows memory is what Task Manager shows (the private working set), and there is no budget yet.
 //
 // Build first: cargo build --release
 // Usage: node tests/bench-projects.mjs [binary] [--projects left|top] [--budget file] [--json out.json] [--junit out.xml]
@@ -25,6 +26,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cleanUp } from './fixtures/cleanup.mjs';
+import { socketIn, windows } from './fixtures/socket.mjs';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const args = process.argv.slice(2);
@@ -36,7 +38,7 @@ const budgetFile = opt('--budget', path.join(root, 'tests/bench-budget.json'));
 const jsonOut = opt('--json', null);
 const junitOut = opt('--junit', null);
 const projectsAt = opt('--projects', 'left');
-const bin = path.resolve(args[0] ?? path.join(root, 'target/release/tern'));
+const bin = path.resolve(args[0] ?? path.join(root, `target/release/tern${windows ? '.exe' : ''}`));
 if (!fs.existsSync(bin)) {
   console.error(`No Tern at ${bin}. Build it first: cargo build --release`);
   process.exit(2);
@@ -64,6 +66,12 @@ const METRICS = [
   ['settled.memoryMB', 'Settled: memory', 'MB'],
   ['settled.cpu', 'Settled: CPU', '%'],
 ];
+
+// Typed into the terminals: 20 log lines a second, and 300,000 lines at once.
+const LOG = windows
+  ? 'foreach ($i in 1..100000) { "GET /api/items/$i 200 in 3ms"; Start-Sleep -Milliseconds 50 }\n'
+  : 'for i in $(seq 1 100000); do echo "GET /api/items/$i 200 in 3ms"; sleep 0.05; done\n';
+const burst = (mark) => windows ? `1..300000; New-Item '${mark}' | Out-Null\n` : `seq 1 300000; touch ${mark}\n`;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const run = (cmd, a) => execFileSync(cmd, a, { encoding: 'utf8' });
@@ -116,11 +124,14 @@ let exited = null;
 child.on('exit', (code, signal) => { exited = signal ?? code; });
 const pid = child.pid;
 
+/** Windows PowerShell's answer, in numbers. */
+const ask = (question) => Number(run('powershell', ['-NoProfile', '-Command', question]).trim().replace(',', '.'));
 const footprintMB = () => {
+  if (windows) return ask(`(Get-CimInstance Win32_PerfRawData_PerfProc_Process -Filter 'IDProcess=${pid}').WorkingSetPrivate / 1MB`);
   const m = /Footprint:\s*([\d.]+)\s*([KMG])B/.exec(run('footprint', ['-p', String(pid)]));
   return m ? Number(m[1]) * (m[2] === 'G' ? 1024 : m[2] === 'K' ? 1 / 1024 : 1) : 0;
 };
-const cpuSeconds = () => run('ps', ['-o', 'time=', '-p', String(pid)]).trim().split(':').map(Number).reduce((a, n) => a * 60 + n, 0);
+const cpuSeconds = () => windows ? ask(`(Get-Process -Id ${pid}).TotalProcessorTime.TotalSeconds`) : run('ps', ['-o', 'time=', '-p', String(pid)]).trim().split(':').map(Number).reduce((a, n) => a * 60 + n, 0);
 /** Memory sampled each second over `ms`, and the CPU share. The budget is checked against the median: a
  *  reading can spike for a second or two, which would make the check fail at random. */
 async function sample(ms) {
@@ -141,7 +152,7 @@ async function connect() {
   for (let i = 0; i < 300 && exited === null; i++) {
     await sleep(100);
     try {
-      const c = await new Promise((res, rej) => { const s = net.connect(path.join(ud, 'tern.sock'), () => res(s)); s.once('error', rej); });
+      const c = await new Promise((res, rej) => { const s = net.connect(socketIn(ud), () => res(s)); s.once('error', rej); });
       let buf = '';
       const w = [];
       c.on('data', (d) => { buf += d; let i; while ((i = buf.indexOf('\n')) >= 0) { const l = buf.slice(0, i); buf = buf.slice(i + 1); w.shift()?.res(JSON.parse(l)); } });
@@ -226,7 +237,7 @@ try {
   // Four hidden projects printing, while the first one is shown.
   for (let i = 1; i < repos.length; i++) {
     await selectTerminal(`p${i}b`);
-    await send({ cmd: 'type', text: 'for i in $(seq 1 100000); do echo "GET /api/items/$i 200 in 3ms"; sleep 0.05; done\n' });
+    await send({ cmd: 'type', text: LOG });
   }
   await selectTerminal('p0a');
   await sleep(2000);
@@ -241,7 +252,7 @@ try {
   // A burst: the CPU time Tern spends on 300,000 lines, then the memory it keeps afterwards.
   const mark = path.join(work, 'burst-done');
   const c0 = cpuSeconds();
-  await send({ cmd: 'type', text: `seq 1 300000; touch ${mark}\n` });
+  await send({ cmd: 'type', text: burst(mark) });
   if (!(await waitFile(mark, 120000))) throw new Error('the 300,000 lines did not finish within 2 minutes');
   await sleep(1500);
   results['burst.cpuSeconds'] = round(cpuSeconds() - c0, 2);
@@ -265,14 +276,14 @@ try {
 
 // ---------- report ----------
 
-const budget = fs.existsSync(budgetFile) ? JSON.parse(fs.readFileSync(budgetFile, 'utf8')) : {};
+const budget = !windows && fs.existsSync(budgetFile) ? JSON.parse(fs.readFileSync(budgetFile, 'utf8')) : {};
 const rows = METRICS.map(([key, label, unit]) => {
   const value = results[key];
   const limit = budget[key];
   const over = value === undefined || (typeof limit === 'number' && value > limit);
   return { key, label, unit, value, limit, over };
 });
-const machine = `${os.cpus()[0]?.model ?? os.arch()}, ${Math.round(os.totalmem() / 2 ** 30)} GB, macOS ${run('sw_vers', ['-productVersion']).trim()}`;
+const machine = `${os.cpus()[0]?.model ?? os.arch()}, ${Math.round(os.totalmem() / 2 ** 30)} GB, ${windows ? os.version() : `macOS ${run('sw_vers', ['-productVersion']).trim()}`}`;
 
 console.log(`\nFive projects, ten terminals: ${path.relative(process.cwd(), bin) || bin}\n${machine}\n`);
 console.log(`${''.padEnd(38)}${'value'.padStart(10)}${'budget'.padStart(10)}`);

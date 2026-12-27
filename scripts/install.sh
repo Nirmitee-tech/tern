@@ -9,7 +9,7 @@ ASSET=Tern-macos.zip
 DEST=${TERN_INSTALL_DIR:-/Applications}
 URL=${TERN_RELEASE_URL:-https://github.com/$REPO/releases/latest/download}
 
-[ "$(uname -s)" = Darwin ] || { echo "Tern runs on macOS. Windows support is coming: https://github.com/$REPO/issues/5" >&2; exit 1; }
+[ "$(uname -s)" = Darwin ] || { echo "This installs Tern for macOS. For Windows: https://github.com/$REPO#windows" >&2; exit 1; }
 [ "$(sw_vers -productVersion | cut -d. -f1)" -ge 13 ] || { echo "Tern needs macOS 13 or later." >&2; exit 1; }
 
 TMP=$(mktemp -d)

@@ -3,9 +3,7 @@
 //! The socket lives in the user's own data folder and is readable by the user only.
 
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::UnixListener;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use futures::StreamExt;
 use futures::channel::{mpsc, oneshot};
@@ -14,27 +12,50 @@ use serde_json::{Value, json};
 
 use crate::app::{self, AppState};
 
+#[cfg(windows)]
+pub mod pipe;
+
+#[cfg(unix)]
 pub fn socket_path() -> PathBuf {
     crate::store::data_dir().join("tern.sock")
+}
+
+/// A pipe's name isn't a place on disk, but may be written like one. So each data folder has its own.
+#[cfg(windows)]
+pub fn socket_path() -> PathBuf {
+    let mut name = std::ffi::OsString::from(r"\\?\pipe\");
+    name.push(crate::store::data_dir().join("tern.sock"));
+    name.into()
+}
+
+#[cfg(unix)]
+fn listen(path: &Path) -> std::io::Result<impl Iterator<Item = std::os::unix::net::UnixStream> + Send + use<>> {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = std::fs::create_dir_all(path.parent().unwrap_or(path));
+    let _ = std::fs::remove_file(path);
+    let listener = std::os::unix::net::UnixListener::bind(path)?;
+    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+    Ok(std::iter::repeat_with(move || listener.accept()).flatten().map(|(stream, _)| stream))
+}
+
+#[cfg(windows)]
+fn listen(path: &Path) -> std::io::Result<pipe::Pipe> {
+    pipe::Pipe::listen(path)
 }
 
 type Request = (Value, oneshot::Sender<Value>);
 
 pub fn start(cx: &mut App) {
-    let path = socket_path();
-    let _ = std::fs::create_dir_all(path.parent().unwrap());
-    let _ = std::fs::remove_file(&path);
-    let listener = match UnixListener::bind(&path) {
-        Ok(l) => l,
+    let streams = match listen(&socket_path()) {
+        Ok(streams) => streams,
         Err(e) => {
             eprintln!("tern: control socket unavailable: {e}");
             return;
         }
     };
-    let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
     let (tx, mut rx) = mpsc::unbounded::<Request>();
     std::thread::spawn(move || {
-        for stream in listener.incoming().flatten() {
+        for stream in streams {
             let tx = tx.clone();
             std::thread::spawn(move || {
                 let mut reader = BufReader::new(stream.try_clone().expect("socket"));
@@ -117,6 +138,12 @@ fn handle(req: &Value, testing: bool, cx: &mut App) -> Value {
                 }
                 None => json!({"error": "no workspace window open"}),
             }
+        }
+        #[cfg(windows)]
+        "launch" => {
+            let paths = req["paths"].as_array().into_iter().flatten().filter_map(Value::as_str).map(PathBuf::from).collect();
+            app::started_again(paths, cx);
+            json!({"ok": true})
         }
         _ if !testing => json!({"error": "unknown command"}),
         "state" => {

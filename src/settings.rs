@@ -12,6 +12,7 @@ use gpui_kit::{App, Global, SharedString, WindowAppearance};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error};
 use serde_json::{Map, Value};
 
+use crate::system;
 use crate::theme;
 use crate::themes::ThemeId;
 
@@ -167,7 +168,7 @@ fn no_overrides() -> ColorOverrides {
 pub struct SettingsFile {
     pub theme: ThemeChoice,
     pub system_themes: SystemThemes,
-    /// "auto": JetBrains Mono when installed, else SF Mono, else Menlo.
+    /// "auto": the first of `system::MONO_FONTS` that is installed.
     pub font_family: String,
     pub font_size: f32,
     pub terminal_list: TerminalList,
@@ -284,14 +285,14 @@ fn modified(path: &PathBuf) -> Option<SystemTime> {
     std::fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
-/// JetBrains Mono when installed, else SF Mono, else Menlo (always present on macOS).
+/// The first of `system::MONO_FONTS` that is installed.
 fn font_family(wanted: &str, cx: &App) -> SharedString {
     let names = cx.text_system().all_font_names();
     let installed = |f: &str| names.iter().any(|n| n == f);
     if wanted != "auto" && installed(wanted) {
         return wanted.to_string().into();
     }
-    ["JetBrains Mono", "SF Mono", "Menlo"].into_iter().find(|f| installed(f)).unwrap_or("Menlo").into()
+    system::MONO_FONTS.into_iter().find(|f| installed(f)).unwrap_or(system::MONO).into()
 }
 
 /// Read settings.json and apply it. Called once at start, before any window opens.

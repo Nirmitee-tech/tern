@@ -19,6 +19,7 @@ use gpui_kit::*;
 use crate::codeworkspace::{self, Names};
 use crate::paths;
 use crate::search::{self, Found};
+use crate::system;
 use crate::theme::{self, c};
 use crate::ui::{self, icon_button};
 
@@ -571,7 +572,7 @@ impl Explorer {
             let rel = p.parent().and_then(|d| d.strip_prefix(root).ok()).map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
             match &self.workspace {
                 Some(names) if rel.is_empty() => names.of(root),
-                Some(names) => format!("{}/{rel}", names.of(root)),
+                Some(names) => format!("{}{}{rel}", names.of(root), std::path::MAIN_SEPARATOR),
                 None => rel,
             }
         };
@@ -737,7 +738,7 @@ impl Explorer {
                                     let full = full.clone();
                                     move |_, _, cx| copy_path(&full, cx)
                                 }))
-                                .item(PopupMenuItem::new("Show in Finder").on_click({
+                                .item(PopupMenuItem::new(system::SHOW_FILE).on_click({
                                     let full = full.clone();
                                     move |_, _, cx| cx.reveal_path(&full)
                                 }))
@@ -839,7 +840,7 @@ impl Explorer {
                                     let full = full.clone();
                                     move |_, _, cx| copy_path(&full, cx)
                                 }))
-                                .item(PopupMenuItem::new("Show in Finder").on_click({
+                                .item(PopupMenuItem::new(system::SHOW_FILE).on_click({
                                     let full = full.clone();
                                     move |_, _, cx| cx.reveal_path(&full)
                                 }))
@@ -1028,7 +1029,7 @@ impl Render for Explorer {
                                 cx.emit(ExplorerEvent::NewTerminal(r.clone()));
                             }
                         })))
-                        .child(icon_button("ex-reveal", "icons/external-link.svg", "Show in Finder").on_click(cx.listener(
+                        .child(icon_button("ex-reveal", "icons/external-link.svg", system::SHOW_FILE).on_click(cx.listener(
                             move |_, _, _, cx| {
                                 if let Some(r) = &root2 {
                                     cx.reveal_path(r);

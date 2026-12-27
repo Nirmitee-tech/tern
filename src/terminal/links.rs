@@ -13,6 +13,8 @@ use alacritty_terminal::term::cell::Flags;
 
 use crate::paths;
 
+/// On Windows a backslash is a slash, and keeps no space in a word.
+const WINDOWS: bool = cfg!(windows);
 /// How many cells of a wrapped line are read on each side of the pointer: more than any address in use.
 const REACH: usize = 8192;
 /// The most words a path with spaces may have when it is neither quoted nor escaped.
@@ -201,7 +203,7 @@ fn quoted(text: &[char], at: usize, find: Find) -> Option<Link> {
 /// Whether the character at `i` belongs to a word: a backslash keeps a space in it, as in the shell.
 fn in_word(text: &[char], i: usize) -> bool {
     let ends = text[i].is_whitespace() || matches!(text[i], '\'' | '"' | '`' | '<' | '>' | '|' | ';');
-    !ends || (i > 0 && text[i - 1] == '\\')
+    !ends || (!WINDOWS && i > 0 && text[i - 1] == '\\')
 }
 
 /// The word at `at`, then each run of words it is in with one space between them: a path may have spaces.
@@ -269,16 +271,19 @@ fn path(text: &[char], find: Find) -> Option<(Target, usize)> {
         }
     };
     let name = unescaped(&text[..len]);
-    let slash = name.contains('/');
+    let is_slash = |c: char| c == '/' || (WINDOWS && c == '\\');
+    let slash = name.contains(is_slash);
     let extension = name.rsplit_once('.').is_some_and(|(stem, ext)| {
-        !stem.ends_with('/') && ext.starts_with(|c: char| c.is_ascii_alphabetic()) && ext.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+        !stem.ends_with(is_slash)
+            && ext.starts_with(|c: char| c.is_ascii_alphabetic())
+            && ext.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
     });
     let numbered = line.is_some() && name.contains(char::is_alphabetic);
-    let only_dots = name.chars().all(|c| matches!(c, '.' | '/' | '~'));
+    let only_dots = name.chars().all(|c| is_slash(c) || matches!(c, '.' | '~'));
     if only_dots || name.contains("://") || !(slash || extension || numbered) {
         return None;
     }
-    let found = find(&name).or_else(|| name.contains('%').then(|| find(&percent_decoded(&name))).flatten());
+    let found = find(&name).or_else(|| name.contains('%').then(|| find(&paths::percent_decoded(&name))).flatten());
     // Several words are tried together only in case such a path exists: they are not clearly one.
     let one_word = (0..len).all(|i| in_word(text, i));
     let target = match found {
@@ -329,20 +334,8 @@ fn position(text: &[char]) -> Option<Position> {
 
 /// A path as the shell reads it: the backslash before a space or a sign is not part of the name.
 fn unescaped(text: &[char]) -> String {
-    let escapes = |i: usize| text[i] == '\\' && text.get(i + 1).is_some_and(|c| !c.is_alphanumeric());
+    let escapes = |i: usize| !WINDOWS && text[i] == '\\' && text.get(i + 1).is_some_and(|c| !c.is_alphanumeric());
     (0..text.len()).filter(|&i| !escapes(i)).map(|i| text[i]).collect()
-}
-
-/// `%20` as the character it stands for.
-fn percent_decoded(text: &str) -> String {
-    let mut out = Vec::with_capacity(text.len());
-    let mut rest = text.as_bytes();
-    while let Some((&b, after)) = rest.split_first() {
-        let byte = after.get(..2).filter(|_| b == b'%').and_then(|hex| u8::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok());
-        out.push(byte.unwrap_or(b));
-        rest = if byte.is_some() { &after[2..] } else { after };
-    }
-    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// Cells of a terminal next to each other, perhaps over several rows.
@@ -464,7 +457,7 @@ impl Question {
     fn answer(&self, exists: &dyn Fn(&Path) -> bool) -> Option<Link> {
         let home = paths::home();
         self.line.link(&|name| {
-            let bases = if name.starts_with(['/', '~']) { 1 } else { self.from.len() };
+            let bases = if name.starts_with(['/', '~']) || Path::new(name).is_absolute() { 1 } else { self.from.len() };
             self.from.iter().take(bases).map(|base| paths::resolve(base, name, &home)).find(|path| exists(path))
         })
     }
@@ -660,8 +653,10 @@ mod tests {
         for marked in ["open 'My Fi‸le.txt' now", "open \"My‸ File.txt\"", "wrote M‸y File.txt today", "wrote My File.tx‸t today"] {
             file(marked, "My File.txt", "My File.txt", None, None);
         }
-        file("cat My\\ Fi‸le.txt", "My\\ File.txt", "My File.txt", None, None);
-        file("cat Screen\\ Shot\\ \\(1\\).p‸ng", "Screen\\ Shot\\ \\(1\\).png", "Screen Shot (1).png", None, None);
+        if !WINDOWS {
+            file("cat My\\ Fi‸le.txt", "My\\ File.txt", "My File.txt", None, None);
+            file("cat Screen\\ Shot\\ \\(1\\).p‸ng", "Screen\\ Shot\\ \\(1\\).png", "Screen Shot (1).png", None, None);
+        }
         file("see Screen Sh‸ot (1).png", "Screen Shot (1).png", "Screen Shot (1).png", None, None);
         file("in docs/My Notes/to‸ do list.md:7 it says", "docs/My Notes/to do list.md:7", "docs/My Notes/to do list.md", Some(7), None);
         let shot = "/tmp/Screenshot 2026-12-15 at 10.30.12\u{202f}AM.png";
@@ -847,5 +842,23 @@ mod tests {
         let t = term(10, "src/app.ts");
         assert!(under(&t, -50, 3).is_some());
         assert!(under(&t, 50, 300).is_none());
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn windows_paths() {
+        let find = |name: &str| [r"C:\src\app.ts", r"src\my.rs", r".\a b\c.rs", "src/my.rs"].contains(&name).then(|| PathBuf::from(name));
+        let at = |marked: &str| {
+            let at = marked.chars().position(|c| c == '‸').unwrap();
+            let text: Vec<char> = marked.chars().filter(|c| *c != '‸').collect();
+            let link = link_at(&text, at, &find)?;
+            Some((text[link.range].iter().collect::<String>(), link.target))
+        };
+        let path = |path: &str, line, column| Target::Path { path: path.into(), line, column };
+        assert_eq!(at(r"error in C:\s‸rc\app.ts:12:5: no"), Some((r"C:\src\app.ts:12:5".into(), path(r"C:\src\app.ts", Some(12), Some(5)))));
+        assert_eq!(at(r" --> src\‸my.rs:3:1"), Some((r"src\my.rs:3:1".into(), path(r"src\my.rs", Some(3), Some(1)))));
+        assert_eq!(at(r#"open ".\a b‸\c.rs" now"#), Some((r".\a b\c.rs".into(), path(r".\a b\c.rs", None, None))));
+        assert_eq!(at(r"src\g‸one.rs"), Some((r"src\gone.rs".into(), Target::Missing(r"src\gone.rs".into()))));
+        assert_eq!(at("src/m‸y.rs"), Some(("src/my.rs".into(), path("src/my.rs", None, None))));
     }
 }

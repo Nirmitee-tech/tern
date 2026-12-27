@@ -7,7 +7,7 @@
 <p align="center">
   <b>Replace your IDE with your terminal.</b><br>
   Run Claude Code, Codex or aider in a terminal for each project, with the parts of an IDE you still use beside
-  it: files, search, an editor, git changes, history and branches. One native macOS app: three projects take
+  it: files, search, an editor, git changes, history and branches. One native app for macOS and Windows: three projects take
   about 190 MB, where VS Code, Cursor and Antigravity take 2.2 to 3.6 GB. It is lighter than macOS Terminal and
   Warp too.
 </p>
@@ -293,8 +293,8 @@ their history. How both comparisons were measured, and how to run them yourself,
 
 ## Install
 
-Tern runs on macOS 13 or later, on Macs with Apple silicon and on Intel Macs: one app for both. Pick any of these
-ways; they all install the same app, and Tern then updates itself (see [Themes and settings](#themes-and-settings)).
+On a Mac, Tern runs on macOS 13 or later, with Apple silicon or Intel: one app for both. For a PC, see
+[Windows](#windows). Pick any of these ways; they all install the same app, and Tern then updates itself (see [Themes and settings](#themes-and-settings)).
 
 ### Homebrew
 
@@ -327,14 +327,16 @@ it again at any time to reinstall the latest version.
 
 ### Windows
 
-Coming soon, with Chocolatey:
+Tern runs on 64-bit Windows 10 (version 1809 or later) and Windows 11. Download
+**[Tern-windows-x64.zip](https://github.com/Nirmitee-tech/tern/releases/latest/download/Tern-windows-x64.zip)**, take
+`Tern.exe` out of it, put it in a folder of its own, such as `%LOCALAPPDATA%\Programs\Tern`, and open it. Tern then
+updates itself there. A package for Chocolatey (`choco install tern`) follows.
 
-```powershell
-choco install tern
-```
+Tern isn't signed, so the first time Windows may say it protected your PC: choose **More info**, then **Run anyway**.
 
-Tern doesn't build for Windows yet, so this doesn't work today. The port is tracked in
-[issue #5](https://github.com/Nirmitee-tech/tern/issues/5).
+Terminals run PowerShell 7 if you have it, else the PowerShell that comes with Windows. For another shell, such as
+Git's bash, set the environment variable `SHELL` to its program. Files and git need
+[Git for Windows](https://git-scm.com/download/win). Remote Access isn't there on Windows yet.
 
 ### Build from source
 
@@ -350,7 +352,7 @@ cd tern
 ```
 
 Open Tern from Applications or Spotlight. A build you make yourself is signed for your Mac only, so macOS opens it
-without warnings.
+without warnings. To build on Windows, see [CONTRIBUTING.md](CONTRIBUTING.md#windows-and-linux).
 
 ## Keyboard shortcuts
 
@@ -386,6 +388,25 @@ without warnings.
 | ⌘, | Settings |
 | ⌘↵ | Commit (in the Git panel's message box) |
 
+On Windows, Ctrl with a letter belongs to the shell, so Tern's keys are the ones above with Ctrl+Shift for ⌘ and
+Ctrl+Alt for ⌥⌘, as in Windows Terminal: Ctrl+Shift+T for a new tab, Ctrl+Shift+1 for the first project, Ctrl+Alt+1
+for its first tab. A character typed with AltGr comes before a shortcut. Closing the last window ends Tern, and its
+projects are there again the next time. These are different:
+
+| Shortcut on Windows | Action |
+| --- | --- |
+| Alt+Shift+T | New terminal in a folder you choose |
+| Alt+Shift+P | Go to a file or a terminal by name; in the editor also Ctrl+P |
+| Alt+Shift+N | Add a folder as a project |
+| Ctrl+Tab / Ctrl+Shift+Tab | Next / previous tab |
+| Ctrl+C / Ctrl+Shift+C | Copy what is selected; with nothing selected, Ctrl+C goes to the program |
+| Ctrl+V / Ctrl+Shift+V | Paste; Alt+V gives Claude Code or Codex an image |
+| Ctrl+S | Save, in the editor; anywhere Ctrl+Shift+S |
+| Ctrl+= / Ctrl+- / Ctrl+0 | Text size bigger / smaller / reset |
+| Ctrl+Alt+S | Collapse the project list on the left to squares, or expand it |
+| Ctrl+, | Settings |
+| Alt+F4 | Close the window |
+
 These are the keys Tern comes with. Change them, or use a mouse button, in **Settings → Input bindings**: find the
 action, select what it has (or **+** to add another), then press the keys or the button. A binding can work anywhere or
 only in one part of the window, such as a middle click that closes a tab in the editor's tab bar. Left, right, middle
@@ -393,7 +414,8 @@ and the two side buttons (Mouse 4 and 5) can be used, alone or with ⌘, ⌃, �
 
 ## Settings
 
-Settings live in one JSON file, `~/Library/Application Support/Tern/settings.json`. Change them on the Settings
+Settings live in one JSON file, `~/Library/Application Support/Tern/settings.json` (on Windows
+`%APPDATA%\Tern\settings.json`). Change them on the Settings
 page (⌘,), or open the file from the page's **Settings file** section to edit it in Tern's editor. Changes apply when
 you save, with no restart. Changing a setting on the page or from a menu rewrites the file with every option at its
 current value, so the file always shows what you can set.
@@ -431,8 +453,8 @@ current value, so the file always shows what you can set.
 | Setting | Values |
 | --- | --- |
 | `theme` | `"dark"`, `"light"`, `"midnight"`, `"high-contrast-dark"`, `"high-contrast-light"`, `"one-dark"`, `"dracula"`, `"monokai"`, `"nord"`, `"gruvbox-dark"`, `"solarized-dark"`, `"github-light"`, `"solarized-light"` or `"system"` (follows macOS) |
-| `systemThemes` | The themes `"system"` uses: `dark` while macOS is dark, `light` while it is light |
-| `fontFamily` | A font installed on your Mac, or `"auto"` (JetBrains Mono, else SF Mono, else Menlo) |
+| `systemThemes` | The themes `"system"` uses: `dark` while macOS or Windows is dark, `light` while it is light |
+| `fontFamily` | An installed font, or `"auto"` (JetBrains Mono, else SF Mono, else Menlo; on Windows else Cascadia Mono, else Consolas) |
 | `fontSize` | The terminal's text size, 6–40. ⌘= and ⌘- change it until you quit; ⌘0 returns to this |
 | `terminalList` | `projects`: `"left"` (a list on the left) or `"top"` (a bar under the title bar). Also which lines each project shows under its name, and how strongly a terminal's colour tints its tab (0–1). |
 | `editor` | `minimap`: `true` for an outline of the open file beside its text. `position`: where open files go, `"beside"` the terminal, or across the window `"above"` or `"below"` it |
@@ -519,8 +541,8 @@ Tern started as an Electron app. With one window and three terminals (`node test
 - The terminal engine is [alacritty_terminal](https://crates.io/crates/alacritty_terminal). Hidden terminals keep
   their output but aren't drawn.
 - A terminal's folder and running program are read with macOS system calls (`proc_pidinfo`, `tcgetpgrp`) instead
-  of polling `lsof`. The git branch is looked up only after a command finishes.
-- The Git panel watches the repository with FSEvents instead of polling. Changes in ignored folders are dropped on
+  of polling `lsof`; on Windows the prompt says the folder. The git branch is looked up only after a command finishes.
+- The Git panel watches the repository with the system's own events (FSEvents on macOS) instead of polling. Changes in ignored folders are dropped on
   the watcher's thread, and a burst of changes is read once, at most about once a second.
 - Cursors don't blink: a blinking editor cursor kept about 100 MB of graphics memory.
 - File search runs on the same parallel, gitignore-aware walker as ripgrep.
@@ -529,10 +551,9 @@ Every change is measured before and after; [docs/history.md](docs/history.md) re
 
 ## Roadmap
 
-- **Windows**, installed with Chocolatey ([issue #5](https://github.com/Nirmitee-tech/tern/issues/5)), then
-  **Linux**. GPUI and the terminal engine already run there. The macOS-only parts are listed in
-  [CONTRIBUTING.md](CONTRIBUTING.md#windows-and-linux), and the Chocolatey package is ready in
-  `packaging/chocolatey`. Help is very welcome.
+- **On Windows**: the Chocolatey package (ready in `packaging/chocolatey`), a signed `Tern.exe`, and Remote Access.
+- **Linux**. GPUI and the terminal engine already run there. What each system does its own way is listed in
+  [CONTRIBUTING.md](CONTRIBUTING.md#windows-and-linux). Help is very welcome.
 - **Notarized downloads** (an Apple Developer ID), so the disk image opens without the Open Anyway step.
 - Ideas that keep the IDE closed without making Tern heavy: open an issue.
 

@@ -16,7 +16,7 @@ use futures::StreamExt as _;
 use gpui_kit::component::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState, TextareaState};
-use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem};
+use gpui_kit::component::menu::{AppMenuBar, ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{Sizable, TitleBar};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -30,6 +30,7 @@ use crate::editor::{DISK_CHECK, EditorArea, EditorEvent};
 use crate::explorer::{Explorer, ExplorerEvent};
 use crate::git::{self, DiffBase};
 use crate::gitpanel::GitPanelEvent;
+use crate::menubar;
 use crate::palette::{Mode as PaletteMode, Palette, PaletteEvent, Place, TerminalEntry};
 use crate::paths;
 use crate::remote::{self, RemoteEvent, RemotePanel};
@@ -40,8 +41,10 @@ use crate::splits;
 use crate::store::{
     FocusTask, Group, Panel, ProjectView, SUBTABS_WIDTH, Section, TAB_COLORS, TerminalState, WORKSPACE_KEY, Workspace, new_id, project_key, workspace_key,
 };
+use crate::system;
 use crate::terminal::status::Tally;
 use crate::terminal::view::{TerminalEvent, TerminalView};
+use crate::tether;
 use crate::theme::{self, c};
 use crate::ui;
 use crate::watch::{self, RepoWatcher};
@@ -300,6 +303,7 @@ pub struct WorkspaceView {
     palette: Option<OpenPalette>,
     /// The Remote Access panel, while shown.
     remote: Option<(Entity<RemotePanel>, Subscription)>,
+    menu_bar: Option<Entity<AppMenuBar>>,
     /// A short message at the bottom of the window, such as what Format document did.
     notice: Option<Notice>,
     notice_seq: u64,
@@ -385,6 +389,9 @@ impl WorkspaceView {
             cx.observe_window_appearance(window, |_, _, cx| settings::appearance_changed(cx)),
             cx.observe_window_activation(window, |this, window, cx| {
                 this.window_active = window.is_window_active();
+                if cfg!(windows) && this.window_active {
+                    app::raised(window.window_handle(), cx);
+                }
                 // ⌘ let go in another app (a link opened it, or ⌘Tab) is not heard here.
                 this.hover_links(false, window, cx);
                 if this.window_active {
@@ -460,6 +467,7 @@ impl WorkspaceView {
             _watch: None,
             palette: None,
             remote: None,
+            menu_bar: menubar::new(cx),
             notice: None,
             notice_seq: 0,
             _subs: vec![],
@@ -601,7 +609,7 @@ impl WorkspaceView {
                 let root = git::head(path.parent()?).0?;
                 // Git names the folder as it is on the disk.
                 let file = path.canonicalize().ok()?;
-                let name = file.strip_prefix(root.canonicalize().ok()?).ok()?.to_str()?.to_string();
+                let name = paths::slashed(file.strip_prefix(root.canonicalize().ok()?).ok()?);
                 let file = git::status_of(&root, &name)?.files.into_iter().find(|f| f.path == name && f.kind == git::Kind::Tracked)?;
                 Some((root, file))
             }
@@ -3578,20 +3586,17 @@ impl WorkspaceView {
             .border_color(c(theme::LINE))
             .when(window.is_fullscreen(), |bar| bar.pl(px(FULL_SCREEN_TITLE_INSET)))
             .child(
-                div()
-                    .flex()
-                    .items_center()
+                ui::titlebar_group(cx)
                     .gap(px(2.))
                     .min_w_0()
                     .pl(px(4.))
+                    .children(menubar::draw(&self.menu_bar))
                     // On top, the projects have no list on the left to collapse.
                     .when(!self.projects_on_top(cx), |d| d.child(self.sidebar_button(cx)))
                     .child(name),
             )
             .child(
-                div()
-                    .flex()
-                    .items_center()
+                ui::titlebar_group(cx)
                     .gap(px(4.))
                     .pr(px(10.))
                     .child(self.branch.clone())
@@ -3630,7 +3635,9 @@ impl WorkspaceView {
                             }))
                             .on_click(cx.listener(|this, _, window, cx| this.toggle_panel(Panel::Git, window, cx))),
                     )
-                    .child(remote::button(self.remote.is_some(), cx).on_click(cx.listener(|this, _, window, cx| this.toggle_remote(window, cx)))),
+                    .when(tether::AVAILABLE, |d| {
+                        d.child(remote::button(self.remote.is_some(), cx).on_click(cx.listener(|this, _, window, cx| this.toggle_remote(window, cx))))
+                    }),
             );
         // Files dropped from Finder on the title bar open in the editor.
         div()
@@ -4767,7 +4774,7 @@ impl Render for WorkspaceView {
             .on_action(cx.listener(|_, _: &Zoom, window, _| window.zoom_window()))
             // Here rather than in the terminal, which hears of keys only while it has focus: a ⌘-clicked file
             // opens in the editor and takes it, with ⌘ still down.
-            .on_modifiers_changed(cx.listener(|this, e: &ModifiersChangedEvent, window, cx| this.hover_links(e.modifiers.platform, window, cx)))
+            .on_modifiers_changed(cx.listener(|this, e: &ModifiersChangedEvent, window, cx| this.hover_links(e.modifiers.secondary(cx), window, cx)))
             .on_mouse_move(cx.listener(Self::drag_move))
             .on_drag_move(|e: &DragMoveEvent<ExternalPaths>, window, cx| ui::notice_pointer(&e.event, window, cx))
             .on_mouse_up(
@@ -4987,7 +4994,7 @@ fn terminal_menu(ws: WeakEntity<WorkspaceView>, id: String, menu: PopupMenu, win
     let i = id.clone();
     menu = menu.item(PopupMenuItem::new("Copy path").on_click(on_ws(&ws, move |v, _, cx| v.copy_path(&i, cx))));
     let i = id.clone();
-    menu = menu.item(PopupMenuItem::new("Show in Finder").on_click(on_ws(&ws, move |v, _, cx| v.reveal_terminal(&i, cx)))).separator();
+    menu = menu.item(PopupMenuItem::new(system::SHOW_FILE).on_click(on_ws(&ws, move |v, _, cx| v.reveal_terminal(&i, cx)))).separator();
     let i = id.clone();
     menu = match place {
         // One of the terminals in a tab.

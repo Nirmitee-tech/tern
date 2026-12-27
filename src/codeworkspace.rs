@@ -277,7 +277,7 @@ mod tests {
     const FILE: &str = "/w/app.code-workspace";
 
     fn on_disk(p: &Path) -> bool {
-        ["/w/frontend", "/shared/backend"].contains(&p.to_str().unwrap_or(""))
+        ["/w/frontend", "/shared/backend"].map(Path::new).contains(&p)
     }
 
     #[test]
@@ -362,7 +362,7 @@ mod tests {
     }
 
     fn listed(ws: &Workspace, sid: &str) -> Vec<String> {
-        ws.groups.iter().filter(|g| g.section.as_deref() == Some(sid)).map(|g| format!("{}={}", g.name, g.folder.display())).collect()
+        ws.groups.iter().filter(|g| g.section.as_deref() == Some(sid)).map(|g| format!("{}={}", g.name, crate::paths::slashed(&g.folder))).collect()
     }
 
     #[test]
@@ -383,11 +383,14 @@ mod tests {
     fn terminals_start_where_the_file_says() {
         let start = |settings: &str| {
             let text = format!(r#"{{"folders":[{{"name":"Frontend","path":"frontend"}},{{"path":"/shared/backend"}}],"settings":{{{settings}}}}}"#);
-            let there = |p: &Path| on_disk(p) || ["/w", "/shared/backend/api"].contains(&p.to_str().unwrap_or(""));
+            let there = |p: &Path| on_disk(p) || ["/w", "/shared/backend/api"].map(Path::new).contains(&p);
             parse(&text, Path::new(FILE), &there).unwrap().terminals
         };
         let cwd = |written: &str| start(&format!(r#""terminal.integrated.cwd":"{written}""#)).folder;
-        assert_eq!(cwd("/w"), Some("/w".into()), "the folder the file is in, which is none of its folders");
+        // Windows takes /w for drive W, as Git's bash writes it.
+        if cfg!(not(windows)) {
+            assert_eq!(cwd("/w"), Some("/w".into()), "the folder the file is in, which is none of its folders");
+        }
         assert_eq!(cwd("${workspaceFolder:backend}/api"), Some("/shared/backend/api".into()));
         assert_eq!(cwd("${workspaceFolder:Frontend}/.."), Some("/w".into()));
         // Another place for each folder, one that isn't there, and what Tern can't fill in: ask.

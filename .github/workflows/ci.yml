@@ -20,3 +20,28 @@ jobs:
         run: cargo test --locked
       - name: Release build
         run: cargo build --release --locked
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Unit tests
+        run: cargo test --locked
+      - name: Test build
+        run: cargo build --features test-support --locked
+      - name: End-to-end test
+        run: node tests/windows.mjs
+        env:
+          TERN_SHOTS: ${{ github.workspace }}\target\shots
+      - name: Release build
+        run: scripts\bundle.ps1 --locked
+      # To try a pull request on a PC without building it.
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: Tern-windows-x64
+          path: |
+            target/windows/Tern.exe
+            target/shots/*.png

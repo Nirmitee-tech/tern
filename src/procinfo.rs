@@ -3,6 +3,11 @@
 
 use std::path::PathBuf;
 
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+pub use windows::*;
+
 #[cfg(target_os = "macos")]
 pub fn cwd(pid: u32) -> Option<PathBuf> {
     use std::ffi::CStr;
@@ -17,9 +22,8 @@ pub fn cwd(pid: u32) -> Option<PathBuf> {
     path.is_absolute().then_some(path)
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 pub fn cwd(pid: u32) -> Option<PathBuf> {
-    // Linux; Windows terminals report their folder through the shell instead (OSC 7).
     std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
 }
 
@@ -88,7 +92,7 @@ pub fn open_files(pid: u32) -> Vec<PathBuf> {
     open.iter().filter(|fd| fd.proc_fdtype == libc::PROX_FDTYPE_VNODE as u32).filter_map(path).collect()
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 pub fn open_files(pid: u32) -> Vec<PathBuf> {
     let open = std::fs::read_dir(format!("/proc/{pid}/fd")).into_iter().flatten().flatten();
     open.filter_map(|fd| std::fs::read_link(fd.path()).ok()).filter(|path| path.is_absolute()).collect()
@@ -132,11 +136,12 @@ fn start_in(started: &[u8]) -> Option<Start> {
     Some(Start { program: PathBuf::from(std::str::from_utf8(program).ok()?), args, vars })
 }
 
+#[cfg(unix)]
 fn variable(text: &[u8]) -> Option<(String, String)> {
     std::str::from_utf8(text).ok()?.split_once('=').map(|(name, value)| (name.into(), value.into()))
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 pub fn start(pid: u32) -> Option<Start> {
     let read = |what: &str| std::fs::read(format!("/proc/{pid}/{what}")).ok();
     let args = read("cmdline")?.split(|b| *b == 0).filter(|text| !text.is_empty()).map(|text| String::from_utf8_lossy(text).into_owned()).collect();
@@ -151,7 +156,7 @@ pub fn system() -> String {
     [Some(version), sysctl(c"machdep.cpu.brand_string")].into_iter().flatten().collect::<Vec<_>>().join(", ")
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 pub fn system() -> String {
     format!("{} ({})", std::env::consts::OS, std::env::consts::ARCH)
 }
@@ -175,6 +180,7 @@ mod tests {
         assert!(super::process_name(me).is_some());
     }
 
+    #[cfg(unix)]
     #[test]
     fn reads_the_files_a_process_has_open() {
         let path = std::env::temp_dir().canonicalize().unwrap().join(format!("tern-open-{}", std::process::id()));
@@ -187,6 +193,7 @@ mod tests {
         assert!(super::open_files(u32::MAX).is_empty());
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn reads_a_variable_of_a_process() {
         let me = std::process::id();
@@ -201,6 +208,7 @@ mod tests {
         assert_eq!((own.args.len(), own.program.is_file()), (std::env::args().count(), true));
     }
 
+    #[cfg(unix)]
     #[test]
     fn reads_the_programs_in_a_group() {
         use std::os::unix::process::CommandExt;

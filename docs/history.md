@@ -439,6 +439,32 @@ Scope rule: few features. A new feature has to serve one of the four above.
     82–120 MB after (the swing described under item 27), settled 112–115 MB before and 94–111 MB after; 0–0.6% CPU
     before and 0–0.1% after in those three; four hidden projects printing 0.6–0.7% before and 0.6–1.1% after; the burst
     0.83–0.92 s before and 0.87–0.94 s after; startup 0.52–0.99 s before and 0.51–1.59 s after.
+45. **Windows** (2026-12-27, issue #5). Asked for since the start: item 4 chose GPUI and alacritty_terminal because both
+    run there. Tern is one program on both systems: what each does its own way is a small function or table with a version
+    for each (the list is under "Windows and Linux" in CONTRIBUTING.md), and nothing changes on a Mac. The parts that
+    took thought:
+    - **The folder.** PowerShell doesn't move its process when you `cd`, so asking Windows, as `proc_pidinfo` does on a
+      Mac, always answers the folder it started in. The prompt says it instead, in the sequence Windows Terminal reads
+      (OSC 9;9): PowerShell's own prompt is wrapped after your profile has run, cmd has it in `PROMPT` and bash in
+      `PROMPT_COMMAND`. Your prompt looks as it did.
+    - **The program in front.** Windows has no foreground group for a terminal. The prompt also says that the shell waits,
+      so while it does Tern looks at nothing; after a Return it finds what the shell started in the list of processes.
+      cmd prints its prompt before each line of a batch file too, so there the list always decides.
+    - **Git's bash** starts programs from copies of itself, and may leave one without its parent. So its copies are looked
+      past, and a program with no parent counts when Windows says the same process runs its console and the shell's.
+    - **An agent's status.** Windows' console drops the answer to an agent's question (OSC 7501), so it is sent as the keys
+      that would type it. Windows still answers the agent's next question first, and Claude Code takes that as a no: its dot
+      needs the newer console of Windows Terminal (`conpty.dll`, MIT) next to `Tern.exe`, which isn't shipped yet.
+    - **The keys.** Ctrl with a letter belongs to the shell, so ⌘ becomes Ctrl+Shift, as in Windows Terminal, and ⌥⌘
+      becomes Ctrl+Alt. Where two would be the same, the one Windows Terminal or VS Code has too keeps it. Windows gives
+      AltGr as Ctrl+Alt, so a key that types a character, such as { on a German keyboard, types it and is no shortcut.
+    - **Leaving.** On a Mac, Tern goes on without a window. On Windows closing the last one ends it, so what that window
+      showed comes back at the next start, as after Quit.
+    - **Started again**, macOS brings the running app forward and hands it the files. On Windows the new Tern does that
+      over the control pipe and ends.
+    - **The update.** Windows doesn't let a running program be overwritten, but lets it be renamed: the old `Tern.exe` moves
+      aside and is deleted at the next start.
+    - **Remote Access** is left out: Tern installs Tether with Homebrew.
 
 ## Decisions and why
 
@@ -730,6 +756,6 @@ Measure memory and CPU (`node tests/measure.mjs`) before and after changes: seve
 
 ## Still open
 
-- Windows (issue #5): reading a terminal's folder needs the shell to report it there, and the release needs a
-  Windows build for the Chocolatey package in `packaging/chocolatey` to install.
+- On Windows: publishing the Chocolatey package in `packaging/chocolatey`, signing `Tern.exe` so Windows opens it without
+  **Run anyway**, Remote Access, a build for ARM, and a benchmark budget of its own once its numbers are known.
 - Notarization with an Apple Developer ID, so the disk image opens without **Open Anyway**.

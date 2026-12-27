@@ -18,14 +18,13 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io::BufRead;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::rc::Rc;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
 use crate::format::run_with_timeout;
-use crate::markdown;
+use crate::{markdown, process};
 use find::Agent;
 use touched::Files;
 use transcript::{Edit, Elsewhere, Item, Lines, TAIL};
@@ -83,7 +82,7 @@ pub fn read_apart(agent: Agent, file: &Path, from: Option<u64>) -> Option<Batch>
     let mut batch = Batch { at: from.unwrap_or(0), ..Default::default() };
     let (known, mut from, mut plain) = (from.is_some(), from, Plain::None);
     for _ in 0..TRIES {
-        let mut reader = Command::new(std::env::current_exe().ok()?);
+        let mut reader = process::command(std::env::current_exe().ok()?);
         reader.arg(READ).arg(agent.name()).arg(file).arg(from.map_or("tail".into(), |at| at.to_string())).arg(plain.name());
         let Ok((whole, said, _)) = run_with_timeout(&mut reader, b"", TOO_LONG) else {
             if plain == Plain::All {

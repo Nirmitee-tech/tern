@@ -39,7 +39,6 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 anyhow = "1"
 dirs = "6"
-libc = "0.2"
 # File search: .gitignore-aware walking (already used by gpui-component's build) and fast byte search.
 ignore = "0.4"
 memchr = "2"
@@ -61,6 +60,32 @@ qrcodegen = "1.8"
 # The conversations Codex has packed (src/chat/codex.rs). Written in Rust, with no dependencies of its own here.
 ruzstd = { version = "0.9.1", default-features = false, features = ["std"] }
 image = { version = "0.25", default-features = false, features = ["png"], optional = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+# The version notify and polling already build.
+windows-sys = { version = "0.61", features = [
+  "Wdk_System_Threading",
+  "Win32_Foundation",
+  "Win32_Security_Authorization",
+  "Win32_Security_Cryptography",
+  "Win32_Storage_FileSystem",
+  "Win32_System_Console",
+  "Win32_System_Diagnostics_Debug",
+  "Win32_System_Diagnostics_ToolHelp",
+  "Win32_System_Kernel",
+  "Win32_System_Pipes",
+  "Win32_System_Registry",
+  "Win32_System_Threading",
+  "Win32_UI_Shell",
+  "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(windows)'.build-dependencies]
+# Tern.exe's icon and version (build.rs). GPUI already builds it, for its manifest.
+embed-resource = "3"
 
 [profile.release]
 opt-level = 3

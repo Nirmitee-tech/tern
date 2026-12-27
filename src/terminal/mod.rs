@@ -4,12 +4,12 @@ pub mod complete;
 pub mod keys;
 pub mod links;
 pub mod mouse;
+mod shell;
 pub mod status;
 pub mod view;
 
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::os::fd::{AsRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -18,7 +18,6 @@ use alacritty_terminal::event_loop::{EventLoop, EventLoopSender, Msg};
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::{Config, Term};
-use alacritty_terminal::tty;
 use alacritty_terminal::vte::ansi::{CursorShape, CursorStyle};
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 
@@ -61,17 +60,13 @@ impl GridSize {
     }
 }
 
-pub fn default_shell() -> String {
-    std::env::var("SHELL").ok().filter(|s| Path::new(s).exists()).unwrap_or_else(|| "/bin/zsh".into())
-}
+use shell::{Prompt, Shell};
+pub use shell::{default_shell, takes_backslashes};
 
 pub struct Session {
     pub term: Arc<FairMutex<Term<Listener>>>,
     sender: EventLoopSender,
-    pub shell_pid: u32,
-    /// A duplicate of the pty's controlling side, to ask which program is in the foreground.
-    controller: OwnedFd,
-    shell_name: String,
+    shell: Shell,
     pub size: GridSize,
     /// What the program last said it is doing.
     pub news: status::News,
@@ -88,30 +83,19 @@ pub struct Spawned {
 impl Session {
     pub fn spawn(cwd: &Path, size: GridSize, cli_dir: Option<&Path>) -> anyhow::Result<Spawned> {
         let (started_in, missing) = if cwd.is_dir() { (cwd.to_path_buf(), None) } else { (crate::paths::home(), Some(cwd.to_path_buf())) };
-        let shell = default_shell();
         let mut env = HashMap::new();
         env.insert("TERM".to_string(), "xterm-256color".to_string());
         env.insert("COLORTERM".to_string(), "truecolor".to_string());
         env.insert("TERM_PROGRAM".to_string(), "Tern".to_string());
         env.insert("TERM_PROGRAM_VERSION".to_string(), env!("CARGO_PKG_VERSION").to_string());
         env.insert("TERN_SOCKET".to_string(), crate::control::socket_path().display().to_string());
-        if std::env::var_os("LANG").is_none() {
-            env.insert("LANG".to_string(), "en_US.UTF-8".to_string());
-        }
         if let Some(dir) = cli_dir {
             let path = std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".into());
-            env.insert("PATH".to_string(), format!("{path}:{}", dir.display()));
+            let between = if cfg!(windows) { ';' } else { ':' };
+            env.insert("PATH".to_string(), format!("{path}{between}{}", dir.display()));
         }
-        let options = tty::Options {
-            // A login shell, like Terminal.app, so profiles and PATH are set up.
-            shell: Some(tty::Shell::new(shell.clone(), vec!["-l".to_string()])),
-            working_directory: Some(started_in.clone()),
-            drain_on_exit: false,
-            env,
-        };
-        let pty = tty::new(&options, size.window_size(), 0)?;
-        let shell_pid = pty.child().id();
-        let controller: OwnedFd = pty.file().try_clone()?.into();
+        let prompt = Prompt::default();
+        let (pty, shell) = Shell::start(&started_in, size.window_size(), env, prompt.clone())?;
         let (tx, rx) = unbounded();
         let listener = Listener(tx);
         let config = Config {
@@ -122,20 +106,25 @@ impl Session {
         };
         let term = Arc::new(FairMutex::new(Term::new(config, &size, listener.clone())));
         let news = status::News::default();
-        let pty = status::ReportingPty::new(pty, news.clone(), listener.clone());
+        let pty = status::ReportingPty::new(pty, news.clone(), prompt, listener.clone());
         let event_loop = EventLoop::new(term.clone(), listener, pty, false, false)?;
         let sender = event_loop.channel();
         // The thread ends, and the shell is hung up, when the session is dropped.
         let _ = event_loop.spawn();
-        let shell_name = crate::paths::file_name(Path::new(&shell));
-        Ok(Spawned { session: Session { term, sender, shell_pid, controller, shell_name, size, news }, events: rx, started_in, missing })
+        Ok(Spawned { session: Session { term, sender, shell, size, news }, events: rx, started_in, missing })
     }
 
     pub fn write(&self, bytes: impl Into<Cow<'static, [u8]>>) {
         let bytes = bytes.into();
         if !bytes.is_empty() {
+            self.shell.typed(&bytes);
             let _ = self.sender.send(Msg::Input(bytes));
         }
+    }
+
+    pub fn clear(&self) {
+        self.term.lock().grid_mut().clear_history();
+        self.write(self.shell.clearing());
     }
 
     pub fn resize(&mut self, size: GridSize) {
@@ -149,34 +138,66 @@ impl Session {
 
     /// The shell's current folder.
     pub fn cwd(&self) -> Option<PathBuf> {
-        crate::procinfo::cwd(self.shell_pid)
+        self.shell.cwd()
     }
 
     /// The program running in the foreground, or None when the shell is at its prompt.
     pub fn foreground(&self) -> Option<String> {
-        let name = crate::procinfo::process_name(crate::procinfo::foreground_group(self.controller.as_raw_fd())?)?;
-        let name = name.trim_start_matches('-').to_string();
-        (name != self.shell_name && name != "login").then_some(name)
+        self.shell.foreground()
     }
 
     /// The processes in the foreground, the one that leads them first. None when the shell is at its prompt.
     pub fn foreground_pids(&self) -> Vec<u32> {
-        let Some(group) = crate::procinfo::foreground_group(self.controller.as_raw_fd()).filter(|group| *group != self.shell_pid) else { return vec![] };
-        let mut pids = crate::procinfo::group_pids(group);
-        pids.sort_by_key(|pid| *pid != group);
-        pids
+        self.shell.foreground_pids()
     }
 
-    /// Whether what is typed reaches a program rather than a shell's prompt. Unlike `foreground`, this sees a
-    /// program run by a script in the shell's own language, whose group is named after the shell.
+    /// Whether what is typed reaches a program rather than a shell's prompt.
     pub fn runs_program(&self) -> bool {
-        let other = |group| group != self.shell_pid && crate::procinfo::group_names(group).iter().any(|n| n.trim_start_matches('-') != self.shell_name);
-        self.foreground().is_some() || crate::procinfo::foreground_group(self.controller.as_raw_fd()).is_some_and(other)
+        self.shell.runs_program()
     }
 }
 
 impl Drop for Session {
     fn drop(&mut self) {
         let _ = self.sender.send(Msg::Shutdown);
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn a_shell_says_its_folder_and_what_it_runs() {
+        let dir = crate::paths::temp().join(format!("tern shell-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        let size = GridSize { cols: 100, rows: 30, cell_w: 8., cell_h: 16. };
+        let Spawned { session, mut events, .. } = Session::spawn(&dir, size, None).unwrap();
+        let shown = || session.term.lock().grid().display_iter().map(|cell| cell.c).collect::<String>();
+        let mut until = |what: &str, done: &dyn Fn() -> bool| {
+            for _ in 0..600 {
+                // The pseudoconsole asks the terminal about itself, as programs do.
+                while let Ok(event) = events.try_recv() {
+                    if let Event::PtyWrite(answer) = event {
+                        session.write(answer.into_bytes());
+                    }
+                }
+                if done() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            panic!("{what}: in {:?}, running {:?}, showing {}", session.cwd(), session.foreground(), shown().trim_end());
+        };
+        until("waits at its prompt", &|| !shown().trim().is_empty() && session.cwd().as_ref() == Some(&dir) && !session.runs_program());
+        session.write(b"cd src\r".to_vec());
+        until("follows cd", &|| session.cwd() == Some(dir.join("src")) && !session.runs_program());
+        session.write(b"ping -n 60 127.0.0.1\r".to_vec());
+        until("names the program", &|| session.foreground().is_some_and(|name| name.eq_ignore_ascii_case("ping")));
+        until("shows what it prints", &|| shown().matches("127.0.0.1").count() > 1);
+        session.write(b"\x03".to_vec());
+        until("is back at its prompt", &|| !session.runs_program());
+        drop(session);
     }
 }

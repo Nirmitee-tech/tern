@@ -7,7 +7,6 @@ use std::collections::HashMap;
 use std::io::Read;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -23,6 +22,7 @@ use gpui_kit::*;
 use serde::{Deserialize, Serialize};
 
 use crate::format::run_with_timeout;
+use crate::process;
 use crate::theme::{self, c};
 
 /// Edits closer together than this are read and drawn once.
@@ -381,7 +381,7 @@ pub const READ: &str = "--read-markdown";
 /// app, and every terminal with it. So a document, and each of its blocks, is parsed here first.
 /// Parsing also leaves megabytes that macOS keeps for the process that freed them.
 fn read_apart(text: &str, folder: &Path) -> Option<Document> {
-    let mut reader = Command::new(std::env::current_exe().ok()?);
+    let mut reader = process::command(std::env::current_exe().ok()?);
     let (_, document, _) = run_with_timeout(reader.arg(READ).arg(folder), text.as_bytes(), TOO_LONG).ok()?;
     // Should it end early, what it wrote is no document.
     serde_json::from_str(&document).ok()
