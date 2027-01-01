@@ -174,8 +174,11 @@ their history. How both comparisons were measured, and how to run them yourself,
   edits, Tern asks first.
 - **Format document** (from the command palette or **File → Format document**) runs the formatter for the file's
   type on its text: rustfmt, prettier, ruff or black, gofmt, shfmt, taplo or clang-format. Tern uses the project's own
-  copy (`node_modules/.bin/prettier`) or one on your shell's PATH, and says how to install it when it is missing. The
-  result stays unsaved until ⌘S.
+  copy (`node_modules/.bin/prettier`) or one on your shell's PATH, and says how to install it when it is missing. JSON
+  and XML need nothing installed: Tern indents JSON itself when there is no prettier, and XML goes through macOS's
+  xmllint. In a new file, or one of a type Tern doesn't know, it asks what to format the text as, with the likely
+  format picked. Select part of a file to format only that, as whatever it is. ⌘Z takes it back, and the result stays
+  unsaved until ⌘S.
 - **Go to definition**: hold ⌘ over a name or an import path and it is underlined when Tern can follow it; ⌘-click
   goes there. F12 does the same from the cursor, and so does **Go to definition** in the command palette. A call or
   an imported name leads to where it is declared, in the same file or another; an import path opens its file, in the

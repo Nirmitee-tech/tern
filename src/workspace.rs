@@ -26,8 +26,9 @@ use crate::arrange::{self, Slot};
 use crate::bindings::{self, Scope};
 use crate::branches::{BranchEvent, BranchPicker};
 use crate::codeworkspace::{self, CodeWorkspace, Names};
-use crate::editor::{DISK_CHECK, EditorArea, EditorEvent};
+use crate::editor::{DISK_CHECK, EditorArea, EditorEvent, Source};
 use crate::explorer::{Explorer, ExplorerEvent};
+use crate::format::{self, Format};
 use crate::git::{self, DiffBase};
 use crate::gitpanel::GitPanelEvent;
 use crate::palette::{Mode as PaletteMode, Palette, PaletteEvent, Place, TerminalEntry};
@@ -2299,8 +2300,8 @@ impl WorkspaceView {
                 let (folders, terminals) = (self.palette_folders(cx), self.palette_terminals(cx));
                 cx.new(|cx| Palette::open(folders, terminals, window, cx))
             }
-            // Only asked for a workspace's new terminal (see `ask_folder`).
-            PaletteMode::Folder => return,
+            // Only asked for a workspace's new terminal (see `ask_folder`), and for text to format.
+            PaletteMode::Folder | PaletteMode::Format => return,
         };
         self.show_palette(view, window, cx);
     }
@@ -2345,6 +2346,7 @@ impl WorkspaceView {
                 PaletteEvent::Close => this.close_palette(window, cx),
                 PaletteEvent::OpenFile(path) => this.open_file(path.clone(), None, cx),
                 PaletteEvent::NewTerminal(gid) => this.new_terminal_in_folder(gid.clone(), cx),
+                PaletteEvent::Format(source, format) => this.format_source(source.clone(), Some(format), window, cx),
                 PaletteEvent::Terminal(id) => {
                     if let Some(ix) = this.term_ix(id, cx) {
                         this.leave_settings(cx);
@@ -2371,21 +2373,35 @@ impl WorkspaceView {
 
     // ---------- formatting ----------
 
-    /// Runs the formatter for the open file's type on its text, which stays unsaved until ⌘S.
+    /// Runs the formatter for the open file's type on its text, which stays unsaved until ⌘S. Asks what to format it
+    /// as when the type doesn't say, and when only a part is selected, which may be something else.
     fn format_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let editor = self.pane.editor.clone();
-        let (file, text) = {
-            let ed = editor.read(cx);
-            (ed.active_file(), ed.active_text(cx))
-        };
-        let (Some(file), Some(text)) = (file, text) else {
-            self.show_notice("Open a file to format it. Tern picks the formatter from the file's type, so save a new file first.", true, cx);
+        let Some(source) = self.pane.editor.read(cx).to_format(cx) else {
+            self.show_notice("Open a text file to format it.", true, cx);
             return;
         };
-        let name = paths::file_name(&file);
+        if source.part.is_none() && source.text.trim().is_empty() {
+            self.show_notice(format!("{} is empty, so there is nothing to format.", source.what), false, cx);
+        } else if source.part.is_some() || format::tools_for(&source.file).is_empty() {
+            let view = cx.new(|cx| Palette::format(source, window, cx));
+            self.show_palette(view, window, cx);
+        } else {
+            self.format_source(Rc::new(source), None, window, cx);
+        }
+    }
+
+    /// Formats `source` as the format picked for it, or else as its file's type.
+    fn format_source(&mut self, source: Rc<Source>, picked: Option<&'static Format>, window: &mut Window, cx: &mut Context<Self>) {
+        let editor = self.pane.editor.clone();
         let task = cx.background_spawn({
-            let (file, text) = (file.clone(), text.clone());
-            async move { crate::format::format(&file, &text) }
+            let file = picked.map(|f| f.path_for(&source.file)).unwrap_or_else(|| source.file.clone());
+            let (what, text, part) = (source.what.clone(), source.text.clone(), source.part.clone());
+            async move {
+                match part {
+                    Some(part) => format::format_part(&file, &what, &text, part),
+                    None => format::format(&file, &what, &text),
+                }
+            }
         });
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
@@ -2394,17 +2410,19 @@ impl WorkspaceView {
                     Ok(done) => done,
                     Err(e) => return this.show_notice(e, true, cx),
                 };
-                // Only if the file is still the one in front, unchanged since formatting began.
-                let ed = editor.read(cx);
-                if ed.active_file().as_ref() != Some(&file) || ed.active_text(cx).as_ref() != Some(&text) {
-                    return this.show_notice(format!("{name} changed while it was being formatted. Format it again."), true, cx);
+                let (what, opening) = (&source.what, format::opening(&source.what));
+                let old = source.part.clone().and_then(|part| source.text.get(part)).unwrap_or(&source.text);
+                // Only if it is still the text in front, unchanged since formatting began.
+                if !editor.read(cx).shows(&source, cx) {
+                    return this.show_notice(format!("{opening} changed while it was being formatted. Format it again."), true, cx);
                 }
-                if formatted == text {
-                    return this.show_notice(format!("{name} is already formatted ({tool})."), false, cx);
+                let (done, how) = picked.map(|f| (f.name, format!("as {}", f.name))).unwrap_or((tool, format!("with {tool}")));
+                if formatted == old {
+                    return this.show_notice(format!("{opening} is already formatted ({done})."), false, cx);
                 }
-                editor.update(cx, |ed, cx| ed.set_active_text(formatted, window, cx));
+                editor.update(cx, |ed, cx| ed.put_formatted(&source, formatted, window, cx));
                 let save = bindings::shortcut("saveFile", cx).map(|keys| format!(" Save it with {keys}.")).unwrap_or_default();
-                this.show_notice(format!("Formatted {name} with {tool}.{save}"), false, cx);
+                this.show_notice(format!("Formatted {what} {how}.{save}"), false, cx);
             });
         })
         .detach();
@@ -2994,6 +3012,7 @@ impl WorkspaceView {
         state["emptyScreen"] = self.empty_text(cx).into();
         state["focusMode"] = self.test_focus(cx);
         state["definition"] = ed.test_definition();
+        state["selectedText"] = ed.test_selected(cx).into();
         state["conflict"] = ed.test_conflict(cx).unwrap_or_default();
         let (marks, minimap) = ed.test_marks(cx);
         state["marks"] = marks.unwrap_or_default();
@@ -3192,6 +3211,15 @@ impl WorkspaceView {
                 let text = req["text"].as_str().unwrap_or("").to_string();
                 self.pane.editor.update(cx, |ed, cx| ed.set_active_text(text, window, cx));
                 ok
+            }
+            "editor_select" => {
+                // Selects the first place `text` is at in the active file.
+                let text = req["text"].as_str().unwrap_or("");
+                let at = self.pane.editor.read(cx).active_text(cx).and_then(|all| all.find(text));
+                if let Some(at) = at {
+                    self.pane.editor.update(cx, |ed, cx| ed.test_select(at..at + text.len(), cx));
+                }
+                serde_json::json!({"ok": at.is_some()})
             }
             "git_open" => {
                 let name = req["path"].as_str().unwrap_or("");

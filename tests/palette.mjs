@@ -1,6 +1,6 @@
 // Checks the command palette, quick open and project shortcuts through the control socket (TERN_TEST=1), with real
 // keys where it matters: ⇧⌘P opens the palette and Escape closes it; picking Format document formats the open file
-// (rustfmt here), says when a file is already formatted and when its type has no formatter; ⌘P finds files and
+// (rustfmt here), says when a file is already formatted and asks what to format an unknown type as; ⌘P finds files and
 // terminals by name and opens or shows the one picked; a click outside closes it; ⌘1…⌘9 show projects in the list
 // order and ⌥⌘1…⌥⌘9 the terminals. The shell is zsh without your own config.
 // Build first: cargo build --features test-support   Usage: node tests/palette.mjs [binary]
@@ -109,13 +109,15 @@ try {
   s = await waitFor((s) => s.notice?.text?.includes('already'), 15000);
   check(s.notice?.text === 'main.rs is already formatted (rustfmt).', `formatting again changes nothing (${s.notice?.text})`);
 
-  // A file type with no formatter.
+  // A file type Tern doesn't know: it asks what to format it as (tests/format.mjs has the rest).
   await send({ cmd: 'open', path: path.join(proj, 'notes.xyz') });
   await waitFor((s) => s.tabs.includes('notes.xyz'));
   await send({ cmd: 'action', name: 'format_document' });
-  s = await waitFor((s) => s.notice?.error, 5000);
-  check(s.notice?.text?.startsWith("Tern can't format notes.xyz: Format Document works on Rust"), `an unknown file type is reported (${s.notice?.text})`);
-  await shot('palette-3-unsupported.png');
+  s = await waitFor((s) => s.palette, 5000);
+  check(s.palette?.mode === 'format' && s.palette.items[0] === 'JSON', `an unknown file type asks for a format (${JSON.stringify(s.palette?.items?.slice(0, 3))}…)`);
+  await shot('palette-3-unknown-type.png');
+  await key('escape');
+  await waitFor((s) => !s.palette);
 
   // ⌘P: files and terminals by name. A file is opened, a terminal shown.
   await send({ cmd: 'action', name: 'focus_terminal' });
