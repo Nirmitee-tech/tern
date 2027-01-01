@@ -345,6 +345,13 @@ pub fn commands() -> Vec<Command> {
         // In the editor only: a program in a terminal keeps F12 for itself.
         cmd("goToDefinition", "Go to definition", Editor, &["f12 in editor"], Box::new(GoToDefinition))
             .listed("icons/corner-down-right.svg", &["jump", "declaration", "symbol", "function", "import", "source"]),
+        cmd("fold", "Fold", Editor, &["alt-cmd-[ in editor"], Box::new(Fold))
+            .listed("icons/fold-vertical.svg", &["collapse", "close", "block", "function", "object"]),
+        cmd("unfold", "Unfold", Editor, &["alt-cmd-] in editor"], Box::new(Unfold))
+            .listed("icons/unfold-vertical.svg", &["expand", "open", "block", "function", "object"]),
+        cmd("foldAll", "Fold all", Editor, &[], Box::new(FoldAll)).listed("icons/fold-vertical.svg", &["collapse", "close", "blocks", "functions", "objects"]),
+        cmd("unfoldAll", "Unfold all", Editor, &[], Box::new(UnfoldAll))
+            .listed("icons/unfold-vertical.svg", &["expand", "open", "blocks", "functions", "objects"]),
         cmd("quickOpen", "Go to file or terminal…", General, &["cmd-p"], Box::new(QuickOpen)).listed("icons/search.svg", &["open", "find", "quick", "search"]),
         cmd("newTerminal", "New terminal", Terminal, &["cmd-t"], Box::new(NewTerminal)).listed("icons/terminal.svg", &["tab", "shell"]),
         cmd("newTerminalInFolder", "New terminal in folder…", Terminal, &["shift-cmd-t"], Box::new(NewTerminalInFolder))
@@ -720,7 +727,7 @@ mod tests {
     fn every_default_is_valid_and_unique() {
         let commands = commands();
         // `commands` leaves out a default that doesn't parse, so the ones with a shortcut are counted.
-        assert_eq!(commands.iter().map(|c| c.defaults.len()).sum::<usize>(), 58);
+        assert_eq!(commands.iter().map(|c| c.defaults.len()).sum::<usize>(), 60);
         for (i, c) in commands.iter().enumerate() {
             assert!(commands[..i].iter().all(|o| o.id != c.id), "{} twice", c.id);
             for d in &c.defaults {

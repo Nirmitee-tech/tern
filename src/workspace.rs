@@ -24,6 +24,7 @@ use gpui_kit::*;
 use crate::app::{self, *};
 use crate::arrange::{self, Slot};
 use crate::bindings::{self, Scope};
+use crate::blocks::Blocks;
 use crate::branches::{BranchEvent, BranchPicker};
 use crate::codeworkspace::{self, CodeWorkspace, Names};
 use crate::editor::{DISK_CHECK, EditorArea, EditorEvent};
@@ -2998,6 +2999,7 @@ impl WorkspaceView {
         let (marks, minimap) = ed.test_marks(cx);
         state["marks"] = marks.unwrap_or_default();
         state["minimap"] = minimap.unwrap_or_default();
+        state["blocks"] = ed.test_blocks(cx).unwrap_or_default();
         state["splits"] = self.test_splits(cx);
         state
     }
@@ -3301,6 +3303,10 @@ impl WorkspaceView {
                     }
                     "format_document" => self.format_document(window, cx),
                     "go_to_definition" => self.pane.editor.update(cx, |ed, cx| ed.go_to_definition(window, cx)),
+                    "fold" => self.pane.editor.update(cx, |ed, cx| ed.fold(Blocks::fold, cx)),
+                    "unfold" => self.pane.editor.update(cx, |ed, cx| ed.fold(Blocks::unfold, cx)),
+                    "fold_all" => self.pane.editor.update(cx, |ed, cx| ed.fold(Blocks::fold_all, cx)),
+                    "unfold_all" => self.pane.editor.update(cx, |ed, cx| ed.fold(Blocks::unfold_all, cx)),
                     "toggle_sidebar" => self.toggle_sidebar(window, cx),
                     "toggle_full_screen" => window.toggle_fullscreen(),
                     // From a tab's menu: "join_tab:<terminal id>".
@@ -4740,6 +4746,10 @@ impl Render for WorkspaceView {
             .on_action(cx.listener(|this, _: &QuickOpen, window, cx| this.open_palette(PaletteMode::Open, window, cx)))
             .on_action(cx.listener(|this, _: &FormatDocument, window, cx| this.format_document(window, cx)))
             .on_action(cx.listener(|this, _: &GoToDefinition, window, cx| this.pane.editor.update(cx, |ed, cx| ed.go_to_definition(window, cx))))
+            .on_action(cx.listener(|this, _: &Fold, _, cx| this.pane.editor.update(cx, |ed, cx| ed.fold(Blocks::fold, cx))))
+            .on_action(cx.listener(|this, _: &Unfold, _, cx| this.pane.editor.update(cx, |ed, cx| ed.fold(Blocks::unfold, cx))))
+            .on_action(cx.listener(|this, _: &FoldAll, _, cx| this.pane.editor.update(cx, |ed, cx| ed.fold(Blocks::fold_all, cx))))
+            .on_action(cx.listener(|this, _: &UnfoldAll, _, cx| this.pane.editor.update(cx, |ed, cx| ed.fold(Blocks::unfold_all, cx))))
             .on_action(cx.listener(|this, _: &ToggleRendered, window, cx| this.pane.editor.update(cx, |ed, cx| ed.toggle_rendered(window, cx))))
             .on_action(cx.listener(|this, _: &ToggleSidebar, window, cx| this.toggle_sidebar(window, cx)))
             .on_action(cx.listener(|this, _: &ToggleFocusMode, window, cx| this.toggle_focus_mode(window, cx)))

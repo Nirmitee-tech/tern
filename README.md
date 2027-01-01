@@ -160,6 +160,12 @@ their history. How both comparisons were measured, and how to run them yourself,
 - **Click a word** and its other uses in the file are highlighted: whole words with the same capitals. Select part of a
   line and the same text is highlighted wherever it is in the file.
 - **Find** (⌘F) highlights every match in the file and frames the one it is at; Enter goes to the next.
+- **Fold** an object, a function or any other block with the arrow beside its first line; what closes it stays in
+  sight. The arrows show while the pointer is over the line numbers. ⌥⌘[ folds the block the cursor is in and ⌥⌘]
+  unfolds it; **Fold all** and **Unfold all** are in the command palette. Find and Go to definition open what they
+  lead into.
+- **The lines you are inside stay at the top** while you scroll: the objects around a value, or the class, the method
+  and the loop around a line of code. Click one to go to it. They take a third of the editor at most.
 - **A minimap**, off until you turn it on in **Settings → Text editor**: the whole file as an outline beside its text,
   a plain bar for each line, with marks where the highlighted words or Find's matches are. Click or drag in it to
   scroll.
@@ -380,6 +386,7 @@ without warnings.
 | ⌘S | Save the open file |
 | ⌘F | Find in the open file |
 | F12, ⌘-click | In the editor: go to the definition of the name at the cursor, or the one clicked |
+| ⌥⌘[ / ⌥⌘] | In the editor: fold / unfold the block at the cursor |
 | ⌥⌘N | New text file, untitled until saved |
 | ⌘W / ⇧⌘W | Close the tab / the window |
 | ⌘= / ⌘- / ⌘0 | Text size bigger / smaller / reset |
