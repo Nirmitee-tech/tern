@@ -2976,7 +2976,7 @@ impl WorkspaceView {
                 None => "",
             },
             "panel": self.pane.panel, "gitCount": self.git_count, "panes": 1 + self.away.len(),
-            "files": self.pane.explorer.read(cx).row_names(), "selected": self.pane.explorer.read(cx).selected(), "createIn": self.pane.explorer.read(cx).create_dir(),
+            "files": self.pane.explorer.read(cx).row_names(), "fileIcons": self.pane.explorer.read(cx).row_icons(), "selected": self.pane.explorer.read(cx).selected(), "createIn": self.pane.explorer.read(cx).create_dir(),
             "git": git.as_ref().map(|g| g.read(cx).file_names()).unwrap_or_default(),
             "gitRows": git.as_ref().map(|g| g.read(cx).test_rows()).unwrap_or_default(),
             "gitInfo": git.as_ref().map(|g| g.read(cx).test_info(cx)), "branch": self.branch.read(cx).test_state(),

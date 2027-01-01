@@ -17,6 +17,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::codeworkspace::{self, Names};
+use crate::fileicons;
 use crate::paths;
 use crate::search::{self, Found};
 use crate::theme::{self, c};
@@ -47,6 +48,8 @@ struct Entry {
     path: PathBuf,
     is_dir: bool,
     is_link: bool,
+    /// A file's, from its name. A folder's depends on whether it is open.
+    icon: fileicons::Name,
 }
 
 enum Row {
@@ -72,7 +75,7 @@ enum Row {
 /// One row of search results.
 enum Hit {
     Heading(String),
-    File { path: PathBuf, name: String, dir: String },
+    File { path: PathBuf, name: String, dir: String, icon: fileicons::Name },
     Line { path: PathBuf, line: u32, text: String, hit: Range<usize> },
     Note(String),
 }
@@ -181,7 +184,9 @@ fn read_dir(dir: &Path) -> Result<Vec<Entry>, String> {
             let ft = e.file_type().ok();
             let is_link = ft.is_some_and(|t| t.is_symlink());
             let is_dir = if is_link { path.is_dir() } else { ft.is_some_and(|t| t.is_dir()) };
-            Entry { name: e.file_name().to_string_lossy().into_owned(), path, is_dir, is_link }
+            let name = e.file_name().to_string_lossy().into_owned();
+            let icon = if is_dir { fileicons::FOLDER } else { fileicons::of(&name) };
+            Entry { name, path, is_dir, is_link, icon }
         })
         .collect();
     out.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then_with(|| natural_cmp(&a.name, &b.name)));
@@ -275,6 +280,22 @@ impl Explorer {
     /// The shown folder that `path` is in (the innermost, if one holds another).
     fn root_of(&self, path: &Path) -> Option<&PathBuf> {
         self.roots.iter().filter(|r| path.starts_with(r)).max_by_key(|r| r.components().count())
+    }
+
+    /// The icon on each row of `row_names`, or "" where there is none (for tests).
+    pub fn row_icons(&self) -> Vec<&'static str> {
+        if !self.query.is_empty() {
+            return self.hits.iter().map(|h| if let Hit::File { icon, .. } = h { icon } else { "" }).collect();
+        }
+        self.rows
+            .iter()
+            .filter_map(|r| match r {
+                Row::Item { entry, .. } if entry.is_dir && self.expanded.contains(&entry.path) => Some(fileicons::FOLDER_OPEN),
+                Row::Item { entry, .. } => Some(entry.icon),
+                Row::Root { .. } | Row::Create { .. } => Some(""),
+                Row::Note { .. } => None,
+            })
+            .collect()
     }
 
     /// Tree rows, or search results while searching (for tests).
@@ -575,7 +596,10 @@ impl Explorer {
                 None => rel,
             }
         };
-        let file = |p: &Path| Hit::File { path: p.to_path_buf(), name: paths::file_name(p), dir: rel_dir(p) };
+        let file = |p: &Path| {
+            let name = paths::file_name(p);
+            Hit::File { path: p.to_path_buf(), icon: fileicons::of(&name), name, dir: rel_dir(p) }
+        };
         let mut hits = vec![];
         if found.files.is_empty() && found.lines.is_empty() {
             hits.push(Hit::Note("No results.".into()));
@@ -766,7 +790,8 @@ impl Explorer {
                             .flex()
                             .items_center()
                             .gap(px(5.))
-                            .pl(px(10. + *depth as f32 * 14.))
+                            // As far in as the icons of the rows around it, which come after an arrow.
+                            .pl(px(29. + *depth as f32 * 14.))
                             .pr(px(8.))
                             .on_click(cx.listener(|this, _, _, _| this.row_clicked = true))
                             .capture_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
@@ -775,7 +800,7 @@ impl Explorer {
                                     cx.stop_propagation();
                                 }
                             }))
-                            .child(div().text_color(c(theme::FAINT)).child(ui::icon(if new.is_dir { "icons/folder.svg" } else { "icons/file.svg" }, 13.)))
+                            .child(fileicons::icon(if new.is_dir { fileicons::FOLDER } else { fileicons::FILE }))
                             .child(div().flex_1().min_w_0().child(Input::new(&new.input).small()))
                             .into_any_element()
                     }
@@ -852,7 +877,8 @@ impl Explorer {
                                     .text_color(c(theme::FAINT))
                                     .when(entry.is_dir, |d| d.child(ui::icon(if open { "icons/chevron-down.svg" } else { "icons/chevron-right.svg" }, 12.))),
                             )
-                            .child(div().flex_1().min_w_0().truncate().text_color(name_color).child(entry.name.clone()))
+                            .child(fileicons::icon(if open { fileicons::FOLDER_OPEN } else { entry.icon }))
+                            .child(div().flex_1().min_w_0().pl(px(3.)).truncate().text_color(name_color).child(entry.name.clone()))
                             .when(entry.is_link, |d| d.child(div().text_size(px(10.5)).text_color(c(theme::FAINT)).child("link")))
                             .when(entry.is_dir, |d| {
                                 d.child(
@@ -885,7 +911,7 @@ impl Explorer {
                         .text_color(c(theme::MUTED))
                         .child(text.clone())
                         .into_any_element(),
-                    Hit::File { path, name, dir } => {
+                    Hit::File { path, name, dir, icon } => {
                         let (open, drag) = (path.clone(), path.clone());
                         let label = name.clone();
                         div()
@@ -899,7 +925,7 @@ impl Explorer {
                             .hover(|s| s.bg(c(theme::HOVER)))
                             .on_click(cx.listener(move |_, e, _, cx| cx.emit(clicked(e, open.clone(), None))))
                             .on_drag(DraggedPath(drag), move |_, at, _, cx| cx.new(|_| ui::DragLabel::new(label.clone(), at)))
-                            .child(div().flex_none().text_color(c(theme::FAINT)).child(ui::icon("icons/file.svg", 13.)))
+                            .child(fileicons::icon(icon))
                             .child(div().flex_none().text_color(c(theme::TEXT)).child(name.clone()))
                             .child(div().flex_1().min_w_0().truncate().text_size(px(11.5)).text_color(c(theme::FAINT)).child(dir.clone()))
                             .into_any_element()
