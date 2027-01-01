@@ -1,6 +1,6 @@
-// Checks the running version and reporting an issue through the control socket (TERN_TEST=1), with real clicks: the
-// line under the project list, the same under the collapsed list and in the bar on top, Settings > About Tern with
-// what is new in this version, and Report an issue there, in the footer and in the command palette.
+// Checks the running version and reporting an issue through the control socket (TERN_TEST=1), with real clicks:
+// Settings > About Tern with what is new in this version, and Report an issue there and in the command palette. Neither
+// is under the project list, whose last button is Settings, in all three of its forms.
 // Tern notes the pages it would open instead of opening them. (tests/update.mjs checks that an installed update
 // changes none of it.)
 // Uses your clipboard (it is put back).
@@ -31,9 +31,7 @@ const REPOSITORY = 'https://github.com/Nirmitee-tech/tern';
 const NEW_ISSUE = `${REPOSITORY}/issues/new/choose`;
 
 // Where things are in the window (1400 × 880).
-const FOOTER = { version: { x: 28, y: 867 }, report: { x: 158, y: 867 }, settings: { x: 199, y: 838 } };
-const COLLAPSED = { version: { x: 26, y: 865 }, report: { x: 26, y: 810 } };
-const TOP = { version: { x: 1310, y: 60 }, report: { x: 1348, y: 60 } };
+const SETTINGS = { list: { x: 199, y: 858 }, collapsed: { x: 26, y: 859 }, top: { x: 1379, y: 60 } };
 const PAGE = { copy: { x: 862, y: 209 }, repository: { x: 862, y: 327 }, report: { x: 849, y: 395 } };
 
 const failures = [];
@@ -87,40 +85,31 @@ try {
     const got = s.opened.slice(n);
     check(got.length === 1 && got[0].url === url && got[0].browser === 'system', `${what} (${JSON.stringify(got)})`);
   };
-  // Clicks the version and checks that Settings > About Tern shows; then back to the terminals.
-  const showsAbout = async (at, what) => {
+  // Clicks the settings button and checks that Settings shows; then back to the terminals.
+  const showsSettings = async (at, what) => {
     await click(at);
-    const s = await waitFor((s) => page(s) === 'about', 3000);
-    check(page(s) === 'about', `${what} (${page(s)})`);
+    const s = await waitFor((s) => page(s) !== null, 3000);
+    check(page(s) !== null, `${what} (${page(s)})`);
     await send({ cmd: 'key', key: 'escape' });
     await waitFor((s) => page(s) === null, 3000);
   };
 
   let s = await waitFor((s) => s.workspaces[0]?.terminals.length === 1);
   check(s.about.version === version && s.update.current === version, `the running version is Cargo.toml's (${s.about.version})`);
-  await shot('about-1-footer.png');
+  await shot('about-1-list.png');
 
-  // Under the project list.
-  await opens(() => click(FOOTER.report), NEW_ISSUE, "Report an issue under the project list opens GitHub's template chooser, in the default browser");
-  await showsAbout(FOOTER.version, 'the version under the project list opens Settings > About Tern');
-  await click(FOOTER.settings);
-  s = await waitFor((s) => page(s) !== null, 3000);
-  check(page(s) !== null, `the settings button above them still opens Settings (${page(s)})`);
-  await send({ cmd: 'key', key: 'escape' });
-  await waitFor((s) => page(s) === null, 3000);
-
+  // The settings button is the last thing under the project list: no line with the version and the report under it.
+  await showsSettings(SETTINGS.list, 'the settings button is at the bottom of the project list');
   await send({ cmd: 'action', name: 'toggle_sidebar' });
   await waitFor((s) => s.workspaces[0].railCollapsed);
   await shot('about-2-collapsed.png');
-  await opens(() => click(COLLAPSED.report), NEW_ISSUE, 'so does its icon under the collapsed list');
-  await showsAbout(COLLAPSED.version, 'and the version there opens About Tern');
+  await showsSettings(SETTINGS.collapsed, 'and at the bottom of the collapsed list');
   await send({ cmd: 'action', name: 'toggle_sidebar' });
 
   await send({ cmd: 'settings', op: 'projects', value: 'top' });
   await waitFor((s) => s.workspaces[0].projectsOnTop);
   await shot('about-3-top.png');
-  await opens(() => click(TOP.report), NEW_ISSUE, 'so does its icon with the projects on top');
-  await showsAbout(TOP.version, 'and the version there opens About Tern');
+  await showsSettings(SETTINGS.top, 'and at the end of the bar on top');
   await send({ cmd: 'settings', op: 'projects', value: 'left' });
 
   await send({ cmd: 'key', key: 'p', mods: 'cmd-shift' });
@@ -129,7 +118,7 @@ try {
   s = await waitFor((s) => s.workspaces[0].palette?.query === 'feedback' && s.workspaces[0].palette.selected === 0, 3000);
   check(JSON.stringify(s.workspaces[0].palette?.items) === '["Report an issue"]', `Report an issue is in the command palette (${JSON.stringify(s.workspaces[0].palette?.items)})`);
   await shot('about-4-palette.png');
-  await opens(() => send({ cmd: 'key', key: 'enter' }), NEW_ISSUE, 'and Enter opens the same page');
+  await opens(() => send({ cmd: 'key', key: 'enter' }), NEW_ISSUE, "and Enter opens GitHub's template chooser, in the default browser");
 
   // Settings > About Tern: the notes are this version's, and its links go to GitHub.
   await send({ cmd: 'settings_page', op: 'open' });

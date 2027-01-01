@@ -1,4 +1,5 @@
-// End-to-end check of where the editor goes: beside the terminal, or across the window above or below it.
+// End-to-end check of where the editor goes: right or left of the terminal, or across the window above or below it.
+// (tests/terminal-side.mjs checks a project that has a place of its own for it.)
 // Build first: cargo build --features test-support
 // Usage: node tests/editor-position.mjs [path-to-binary]   Screenshots go to $TERN_SHOTS (default /tmp).
 import { execFileSync, spawn } from 'node:child_process';
@@ -117,6 +118,24 @@ try {
   check(beside && beside.rows === alone.rows && beside.cols < alone.cols * 0.7, `beside it, the editor takes columns from the terminal (${JSON.stringify(beside)})`);
   await shot('editor-position-1-beside.png');
 
+  // Left of the terminal: the same sizes, with the terminal moved over, and the divider pulls the other way.
+  const left = async () => (await state()).terminals[0].grid[0];
+  const leftBeside = await left();
+  check((await place('left')) === 'left', 'the editor can go left of the terminal');
+  const swapped = await terminalSize();
+  const leftSwapped = await left();
+  check(swapped && swapped.rows === beside.rows && Math.abs(swapped.cols - beside.cols) <= 1, `left of it, the terminal is the same size as with the editor right of it (${JSON.stringify(swapped)})`);
+  check(leftSwapped > leftBeside + 400, `and is on the right (from ${Math.round(leftBeside)} to ${Math.round(leftSwapped)})`);
+  await shot('editor-position-1b-left.png');
+  // The list and its divider take 225, and the editor half of what is left.
+  const middle = 225 + (1400 - 225) / 2 + 2.5;
+  await send({ cmd: 'mouse', kind: 'drag', x: middle, y: 500, to_x: middle + 120, to_y: 500 });
+  const narrower = await terminalSize();
+  check(narrower && narrower.cols < swapped.cols - 5, `dragging the divider right makes the editor wider (${JSON.stringify(narrower)})`);
+  await send({ cmd: 'mouse', kind: 'drag', x: middle + 120, y: 500, to_x: middle, to_y: 500 });
+  const back = await terminalSize();
+  check(back && Math.abs(back.cols - swapped.cols) <= 2, `and back (${JSON.stringify(back)})`);
+
   check((await place('below')) === 'below', 'the editor can go below the terminal');
   const below = await terminalSize();
   check(below && below.cols === alone.cols && below.rows < alone.rows * 0.7, `below it, the editor takes rows and the terminal keeps the window's width (${JSON.stringify(below)})`);
@@ -137,7 +156,7 @@ try {
   check(taller && taller.rows < above.rows - 3 && taller.cols === alone.cols, `dragging the divider down makes the editor taller (${JSON.stringify(taller)})`);
   await sleep(300);
   const saved = JSON.parse(fs.readFileSync(path.join(userData, 'state.json'), 'utf8')).workspaces[0].layout;
-  check(saved.editorHeight > 0.55 && saved.editorFraction === 0.5, `the editor's height is saved with the workspace, apart from its width (${saved.editorHeight}, ${saved.editorFraction})`);
+  check(saved.editorHeight > 0.55 && Math.abs(saved.editorFraction - 0.5) < 0.02, `the editor's height is saved with the workspace, apart from its width (${saved.editorHeight}, ${saved.editorFraction})`);
 
   // Closing the last file gives the terminal the whole window again.
   await send({ cmd: 'mouse', x: 900, y: 150 }); // into the editor's text, above
@@ -157,7 +176,7 @@ try {
   await send({ cmd: 'palette', op: 'open' });
   await send({ cmd: 'palette', op: 'query', value: 'editor above' });
   const listed = (await state()).palette?.items ?? [];
-  check(JSON.stringify(listed).includes('Show the editor above the terminal'), `the command palette lists it (${JSON.stringify(listed).slice(0, 120)})`);
+  check(JSON.stringify(listed) === '["Show the terminal at the bottom"]', `the command palette lists it (${JSON.stringify(listed).slice(0, 120)})`);
   await send({ cmd: 'key', key: 'enter' });
   await sleep(300);
   check(JSON.parse(fs.readFileSync(path.join(userData, 'settings.json'), 'utf8')).editor.position === 'above', 'and runs it');

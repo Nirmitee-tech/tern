@@ -152,10 +152,11 @@ node tests/empty-project.mjs                 # a project with no terminal: it st
 node tests/focus.mjs                         # Focus Mode: adding tasks, only their terminals as tabs, switching, editing, a closed terminal, a restart, leaving
 node tests/splits.mjs                        # several terminals in one tab: the list, dragging in and out, the dividers, naming, a restart
 node tests/splits-tabs.mjs                   # those tabs in Focus Mode, groups and workspaces; moved and closed whole; a dropped file and links in a pane
-node tests/editor-position.mjs               # the editor beside, above and below the terminal: its divider, a low window, the setting
+node tests/editor-position.mjs               # the editor on each side of the terminal: its divider, a low window, the setting
+node tests/terminal-side.mjs                 # the title bar's button for one project's side: its menu, other projects, a restart, back to the setting
 node tests/panes.mjs                         # each project's own files and panels over a restart, from an older state.json, and as groups change
 node tests/update.mjs                        # the updater against a release made on disk: when it checks, offer, checksum, install, restart
-node tests/about.mjs                         # the version under the project list, Settings → About Tern, Report an issue (uses your clipboard)
+node tests/about.mjs                         # Settings → About Tern: the version, what's new, Report an issue (uses your clipboard)
 node tests/remote.mjs                        # Remote Access with stand-ins for brew and tether: install, start, a Tether account, the link, stop (uses your clipboard)
 node tests/paste.mjs                         # ⌘V: text, and an image as Ctrl+V for Claude Code and Codex (uses your clipboard)
 node tests/gitpanel.mjs                      # the Git header: a long branch name, pull and push; reverting a folder

@@ -439,6 +439,23 @@ Scope rule: few features. A new feature has to serve one of the four above.
     82–120 MB after (the swing described under item 27), settled 112–115 MB before and 94–111 MB after; 0–0.6% CPU
     before and 0–0.1% after in those three; four hidden projects printing 0.6–0.7% before and 0.6–1.1% after; the burst
     0.83–0.92 s before and 0.87–0.94 s after; startup 0.52–0.99 s before and 0.51–1.59 s after.
+45. **The terminal on any side, for every project or one** (2027-01-01, issue #118). Asked for: the terminal left,
+    right, on top or at the bottom, as a setting and for one project, and the version and **Report an issue** gone from
+    under the project list. Item 43 had the editor's place as one setting, "a habit, not a property of a project"; the
+    setting is still that, and a project can now differ. Its own place is saved with its files and panel
+    (`ProjectView::editor_position`), and there is none until one is chosen, so a project follows the setting when that
+    changes. The button is in the title bar, beside the other things that belong to the project on screen, and shows the
+    side as a picture. The View menu and the command palette change the setting, not the project.
+    People are shown the terminal's side, which is what was asked for, while `editor.position` still names the
+    editor's: its values are in settings files already, so the fourth is `"left"` beside `"beside"`, which is right.
+    The four pictures are Tern's own (`assets/icons`): Lucide has panels on each side, but the one on the left is the
+    sidebar's button. The line with the version and the report (item 42) is taken out in all three forms of the list;
+    **Settings → About Tern** has both, and the Help menu and the command palette have the report.
+    Measured with `tests/bench-projects.mjs` on an M4 Pro (release builds, two runs each of `main` and this change,
+    alternating, with other builds running on the Mac): idle 80–81 MB before and 80 MB after, every project open
+    99–104 MB and 83–104 MB, settled 111–115 MB and 95–113 MB; idle CPU 0.3–0.4% and 0–0.5%, four hidden projects
+    printing 0.3% and 0.3–0.5%, the burst 0.85–0.9 s and 0.8–0.97 s; startup 0.55–1.71 s and 0.44–0.63 s. A forced frame
+    takes 0.41–0.44 ms before and 0.39–0.46 ms after. The release binary is the same size.
 
 ## Decisions and why
 

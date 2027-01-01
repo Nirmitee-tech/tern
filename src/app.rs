@@ -410,12 +410,13 @@ pub fn set_menus(cx: &mut App) {
     let place_item =
         |name: &str, value: &str, at: ProjectList| MenuItem::action(name.to_string(), SetProjectList { at: value.into() }).checked(list.projects == at);
     let places = vec![place_item("On the left", "left", ProjectList::Left), place_item("On top", "top", ProjectList::Top)];
-    let editor_item =
+    let side_item =
         |name: &str, at: EditorPosition| MenuItem::action(name.to_string(), SetEditorPosition { at: at.key().into() }).checked(file.editor.position == at);
-    let editor_places = vec![
-        editor_item("Beside the terminal", EditorPosition::Beside),
-        editor_item("Above the terminal", EditorPosition::Above),
-        editor_item("Below the terminal", EditorPosition::Below),
+    let terminal_sides = vec![
+        side_item("On the left", EditorPosition::Beside),
+        side_item("On the right", EditorPosition::Left),
+        side_item("On top", EditorPosition::Below),
+        side_item("At the bottom", EditorPosition::Above),
     ];
     let view = vec![
         MenuItem::action("Command palette…", CommandPalette),
@@ -448,7 +449,7 @@ pub fn set_menus(cx: &mut App) {
         MenuItem::separator(),
         MenuItem::submenu(Menu::new("Theme").items(themes)),
         MenuItem::submenu(Menu::new("Show projects").items(places)),
-        MenuItem::submenu(Menu::new("Show the editor").items(editor_places)),
+        MenuItem::submenu(Menu::new("Show the terminal").items(terminal_sides)),
         MenuItem::submenu(Menu::new("Each project shows").items(details)),
     ];
     cx.set_menus([
@@ -580,7 +581,7 @@ pub fn set_project_list(at: &str, cx: &mut App) {
     settings::update(cx, |f| f.terminal_list.projects = at);
 }
 
-/// Where the editor goes. An unknown place changes nothing.
+/// Where the editor goes, in the projects that have no place of their own for it. An unknown place changes nothing.
 pub fn set_editor_position(at: &str, cx: &mut App) {
     if let Some(at) = EditorPosition::from_key(at) {
         settings::update(cx, |f| f.editor.position = at);
