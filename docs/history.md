@@ -476,6 +476,25 @@ Scope rule: few features. A new feature has to serve one of the four above.
     0.30–0.36 s before and 0.86–0.90 s after, so it was measured again by itself, three launches of each in mixed order:
     0.78–0.92 s before and 0.78–0.88 s after, with a frame of 0.68–0.71 ms before and 0.63–0.68 ms after. The release
     binary is 33 KB bigger.
+47. **Folding, and the lines you are inside at the top** (2027-01-01, issue #121). Asked for: arrows that fold objects
+    and functions, as in VS Code, and while scrolling, the enclosing levels staying in sight, in any language. The editor
+    could fold already, from ranges its own highlighter gave it: whatever part of the syntax tree started on a line. In
+    Python the first statement of a function folded the rest of it, and in YAML the first key the rest of the file. That
+    highlighter keeps its tree to itself, so Tern has one of its own (`src/syntax.rs`, on the same grammars and colours):
+    one tree a file gives its colours, its folds and the lines at the top, and no text is read twice. A line folds up to
+    the one that closes what it opened, which stays. The lines at the top (`src/blocks.rs`) are worked out from the tree
+    as each frame is drawn, under 10 µs a line in a file of 9 MB, so nothing runs while nothing moves. In code, a call over
+    several lines folds but isn't one of them, and nor is a lone bracket. They are drawn in the scroll bar's place, which
+    the editor lets an app fill, as that comes after the text and the bar has to be over them.
+    An edit is read within 2 ms or, in a long file, away from the window once the typing pauses for 150 ms. That
+    reading starts from nothing, as the highlighter can't hand over the tree it has: after edits a JSON of 120,000 lines
+    holds about 27 MB more than before for a while, and one of 320,000 lines about 65 MB. Opening, scrolling and typing
+    in them cost the same as before.
+    `tests/bench-projects.mjs` on an M4 Pro, three runs each of `main` and this change in turns: startup 0.52–1.11 s before
+    and 0.45–1.11 s after; idle 80–146 MB and 58–179 MB, which is the swing described under item 27, as eight more
+    readings each of only that gave 61–62 MB for both, but for one of 88 MB before; every project open 83–99 MB and 64–100
+    MB; idle CPU 0–0.3% and 0.1%; four hidden projects printing 0.7–0.8% and 0.6–0.7%; the burst 0.82–0.93 s of CPU and
+    0.91–1.18 s; settled 95–113 MB and 76–111 MB. Release binary 67 KB larger.
 
 ## Decisions and why
 
@@ -645,6 +664,7 @@ Scope rule: few features. A new feature has to serve one of the four above.
 | The card that adds a task keeps the keyboard, whatever is shown behind it | It is an overlay, not a window. A terminal that closes, or one a new project opens, takes the keyboard for itself as it is shown, and Enter would go to a shell. |
 | The highlighted uses are the same word in the text, not the same variable | Issue #103. Telling two variables of one name apart takes a language server, or following every name in the file on each click. A word is matched whole and with the same capitals, and one with no other use is not marked. |
 | The minimap is off by default, and draws bars, never characters | Issue #103 asked for an outline to put marks on. It takes 84 px from the text, and small text would be shaped and drawn a second time for the whole file. |
+| The lines at the top have no setting | Issue #121. They take no room until you are inside something and have scrolled past its first line, a third of the editor at most, and never cover the cursor. A switch can come when someone asks for it. |
 | The selection covers less than it did, in a stronger colour that looks the same | The editor draws decorations under its selection and under a grey of its own on Find's matches. At 80% they hid the marks. Now 40%, and what goes under a match is worked out so that the two together keep the hue of the theme's `searchMatch`, a little lighter or darker (`theme::under_match`): the grey can't be cancelled altogether. The grey is drawn only while the window is in front, so behind other windows the match colour is used as it is. |
 | **+**, ⌘T and a project's **New terminal** open in the project's folder, wherever `cd` has taken the shell; **Split terminal** opens in the shell's folder | Asked for (2026-12-24, issue #109): they used to open in the active terminal's current folder, so after a `cd ..` every new tab started outside the project. The project's folder is the one it was added on, also when that is inside a repository and the panels show the whole of it. A terminal in no group, or one moved in from another project, opens more in the folder it was opened on. A split is for working beside what you are doing, so it keeps the folder. In a workspace, **+** and ⌘T follow its file instead (issue #78). |
 | The chat is a view of the Claude Code in the terminal: it reads the conversation Claude Code saves, and types into its terminal | Issue #32. Running Claude a second time through its programming interface would give replies word by word and buttons for permissions, but it would be another Claude with other settings, and the one in the terminal would not know of it. Here everything Claude Code does stays as it is, and either view can be left at any time. The price: replies come as they are saved, a paragraph or a step at a time, and the file's format is Claude Code's own and may change (written against 2.1.358). A line that isn't understood is left out, and the terminal always has it all. |

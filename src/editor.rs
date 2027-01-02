@@ -15,6 +15,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::bindings::{self, Scope};
+use crate::blocks::Blocks;
 use crate::conflict::{self, Choice};
 use crate::definition::{self, Found};
 use crate::explorer::{DraggedPath, copy_path};
@@ -24,6 +25,7 @@ use crate::marks::Marks;
 use crate::minimap::Minimap;
 use crate::paths;
 use crate::settings::Settings;
+use crate::syntax::Syntax;
 use crate::theme::{self, c, ca};
 use crate::ui;
 
@@ -62,6 +64,8 @@ enum Body {
         lookups: Option<Rc<Lookups>>,
         /// The word's other uses, or Find's matches, that stand out in it.
         marks: Entity<Marks>,
+        /// Folding it, and the lines it keeps at the top while it is scrolled.
+        blocks: Entity<Blocks>,
         _sub: Subscription,
     },
     /// The picture goes from memory with its tab: GPUI's own cache keeps every image ever shown.
@@ -662,7 +666,11 @@ impl EditorArea {
                 *rendered = None;
                 let state = state.clone();
                 let pos = Position::new(line.saturating_sub(1), column.saturating_sub(1));
-                state.update(cx, |s, cx| s.set_cursor_position(pos, window, cx));
+                state.update(cx, |s, cx| {
+                    // It would stop at the edge of a folded block.
+                    s.unfold_at(pos, cx);
+                    s.set_cursor_position(pos, window, cx);
+                });
             }
             if focus {
                 self.focus_text(ix, window, cx);
@@ -675,8 +683,10 @@ impl EditorArea {
         let language = language_for(path);
         let lookups = definition::Lang::of(path).map(|_| Rc::new(Lookups { file: path.to_path_buf(), folders: self.folders.clone(), last: Rc::default() }));
         let area = cx.weak_entity();
+        let syntax = Syntax::default();
         let state = cx.new(|cx| {
             let mut state = EditorState::new(window, cx).language(language).line_number(true).soft_wrap(wrap).default_value(text.clone());
+            state.set_highlighter_factory(syntax.factory(), cx);
             if let Some(lookups) = &lookups {
                 // Where the editor goes by itself (a click with ⌘ and another key held), it asks to be shown the
                 // place, which may be in another file.
@@ -697,8 +707,9 @@ impl EditorArea {
             state
         });
         let marks = cx.new(|cx| Marks::new(&state, cx));
+        let blocks = cx.new(|cx| Blocks::new(&state, syntax, cx));
         let sub = watch_edits(&state, cx);
-        Body::Text { state, saved: text, dirty: false, is_new, rendered: None, lookups, marks, _sub: sub }
+        Body::Text { state, saved: text, dirty: false, is_new, rendered: None, lookups, marks, blocks, _sub: sub }
     }
 
     /// A name for a new untitled file that no open tab has: Untitled-1, Untitled-2…
@@ -1218,7 +1229,7 @@ impl EditorArea {
     /// ⌘-click on a name or an import path goes to its definition. Anything else is left to the editor: a plain
     /// click, a drag, ⌘ on a blank.
     fn click_to_definition(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if e.button != MouseButton::Left || e.click_count != 1 || e.modifiers != Modifiers::secondary_key(cx) {
+        if e.button != MouseButton::Left || e.click_count != 1 || e.modifiers != Modifiers::secondary_key(cx) || self.over_pins(e.position, cx) {
             return;
         }
         let Some((id, state, _)) = self.followable() else { return };
@@ -1301,7 +1312,7 @@ impl EditorArea {
     fn modifiers_changed(&mut self, e: &ModifiersChangedEvent, window: &mut Window, cx: &mut Context<Self>) {
         let Some((_, state, _)) = self.followable() else { return };
         let position = window.mouse_position();
-        if state.read(cx).hit_test(position).is_none() {
+        if state.read(cx).hit_test(position).is_none() || self.over_pins(position, cx) {
             return;
         }
         if e.modifiers.secondary(cx) {
@@ -1353,6 +1364,28 @@ impl EditorArea {
             _ => None,
         };
         (marks, self.minimap.as_ref().map(|map| map.read(cx).test_state(cx)))
+    }
+
+    // ---------- folding ----------
+
+    /// Fold or unfold in the source on screen.
+    pub fn fold(&self, how: fn(&Blocks, &mut Context<Blocks>), cx: &mut Context<Self>) {
+        if let Some(Body::Text { blocks, rendered: None, .. }) = self.active.and_then(|i| self.tabs.get(i)).map(|t| &t.body) {
+            blocks.update(cx, |blocks, cx| how(blocks, cx));
+        }
+    }
+
+    /// Whether `at` is over the lines kept at the top of the source on screen, and not over its text.
+    fn over_pins(&self, at: Point<Pixels>, cx: &App) -> bool {
+        matches!(self.active.and_then(|i| self.tabs.get(i)).map(|t| &t.body), Some(Body::Text { blocks, .. }) if blocks.read(cx).covers(at))
+    }
+
+    /// The active file's blocks, folds and the lines kept at its top (tests).
+    pub fn test_blocks(&self, cx: &App) -> Option<serde_json::Value> {
+        match self.active.and_then(|i| self.tabs.get(i)).map(|t| &t.body) {
+            Some(Body::Text { blocks, .. }) => Some(blocks.read(cx).test_state(cx)),
+            _ => None,
+        }
     }
 
     // ---------- Markdown shown formatted ----------
@@ -1838,8 +1871,8 @@ impl EditorArea {
         match &tab.body {
             Body::Conflict { read, view, busy, .. } => self.render_conflict(ix, read, view, *busy, cx),
             Body::Text { rendered: Some((view, _)), .. } => view.clone().into_any_element(),
-            Body::Text { state, .. } => {
-                let editor = Editor::new(state).bordered(false).h_full();
+            Body::Text { state, blocks, .. } => {
+                let editor = div().relative().size_full().child(blocks.clone()).child(Editor::new(state).bordered(false).h_full());
                 match &self.minimap {
                     // After the text, whose place on screen it shows as this same frame lays it out.
                     Some(map) => div().size_full().flex().child(div().flex_1().min_w_0().h_full().child(editor)).child(map.clone()).into_any_element(),
