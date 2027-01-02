@@ -50,8 +50,8 @@ pub enum GitPanelEvent {
     },
     /// Number of changed files, or None outside a repository.
     Count(Option<usize>),
-    /// The checked-out branch ("Detached at 1a2b3c4" when detached), or None outside a repository.
-    Head(Option<String>),
+    /// The checked-out branch was read (see `head`).
+    Head,
     /// The list/tree choice changed (to save with the workspace).
     TreeView(bool),
     /// A block's History button: show this repository on its own, at its history.
@@ -422,7 +422,7 @@ impl GitPanel {
                 this.loaded = true;
                 this.held = held;
                 cx.emit(GitPanelEvent::Count(status.as_ref().map(|s| s.files.len())));
-                cx.emit(GitPanelEvent::Head(status.as_ref().map(head_label)));
+                cx.emit(GitPanelEvent::Head);
                 // Switched branches, here or in a terminal: the new branch's counts are as old as
                 // its last fetch.
                 let on = status.as_ref().and_then(|s| s.branch.clone().map(|b| (s.root.clone(), b)));

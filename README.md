@@ -86,13 +86,15 @@ their history. How both comparisons were measured, and how to run them yourself,
   project of its own. With the projects on top, drag them across the bar the same way.
 - **Workspaces: several repositories as one.** Open a VS Code workspace file (`app.code-workspace`) with ⌘O, ⌘N, a
   drop on the window or the Dock icon, Finder's **Open With** or `tern app.code-workspace`, and its folders are one
-  entry of the list: every terminal of its folders as a tab (each with its folder's colour), every folder as a row
-  of the file tree, and every repository as a block of the Git panel, with its own branch, pull and push, commit box
-  and changes. A block's clock shows that repository on its own, at its history. The branch button in the title bar
-  names the shown tab's repository, and the Git badge counts every repository's changes. The entry's chevron folds its
-  folders away. Tern follows the file when it changes and never writes it: its menu opens it as text, and **Close
-  workspace** takes the workspace out of the list. A `.code-workspace` file in the Files panel has **Open as
-  workspace** in its menu. Folders have the names the file gives them, and ⌘P finds files in all of them.
+  entry of the list, with a name, a colour and a menu like a project's: every terminal of its folders as a tab, every
+  folder as a row of the file tree, and every repository as a block of the Git panel, with its own branch, pull and
+  push, commit box and changes. A block's clock shows that repository on its own, at its history, and the Git badge
+  counts every repository's changes. Tern follows the file when it changes and never writes it: its menu opens it as
+  text, and **Close workspace** takes the workspace out of the list. A `.code-workspace` file in the Files panel has
+  **Open as workspace** in its menu. Folders have the names the file gives them, and ⌘P finds files in all of them.
+- **Pick a workspace's repository in the title bar.** The button before the branch names the repository you are in and
+  lists the others, each with its branch; pick one and the branch button is that repository's. No terminal moves and no
+  branch changes. It follows you again when you go to a terminal in another repository.
 - **A workspace's new terminals start where its file says.** With `terminal.integrated.cwd` in the file's settings, ⌘T
   and **+** open there, also when that is the folder above the workspace's own; such a terminal belongs to the
   workspace, not to one of its folders. Without it, Tern asks which folder to start in: ↑ ↓ and Enter, or type a few
@@ -106,7 +108,7 @@ their history. How both comparisons were measured, and how to run them yourself,
   Click the description to change it, double-click the title, or use the task's **⋯** to pick other terminals. The
   terminals you don't see keep running, and leaving Focus Mode brings every project and terminal back. The next session
   starts empty and offers to bring the last tasks back.
-- **Project colours.** Give a project (or group) a colour and it becomes the window's accent while that project is
+- **Project colours.** Give a project (or group, or workspace) a colour and it becomes the window's accent while that project is
   shown: the cursor, the marker on the active row and tab, the Files and Git buttons, the editor's caret and buttons.
   A project with no colour uses the theme's amber. Each window follows its own project, and each project's row in the
   list keeps its own colour.
@@ -234,6 +236,11 @@ their history. How both comparisons were measured, and how to run them yourself,
   the files it changed, as a list or a folder tree like Changes, and a file for what that commit changed in it.
 - **Branch switcher** at the top right: find a branch and switch to it. A remote branch becomes a local branch that
   tracks it. If git refuses, for example because your changes would be overwritten, you see git's reason.
+- **Branches in worktrees**: point at a branch in that list and its button opens it in a new worktree, to work on it
+  while the repository stays on its own branch. The worktree is made beside the repository
+  (`backend-worktrees/my-branch`) and opens as a project with a terminal. It starts with what is committed, so without
+  files git ignores such as `.env` or `node_modules/`. A branch that has a worktree opens that one. `git worktree
+  remove` deletes it when you are done.
 
 ![The Git panel's changes as a folder tree, with an unstaged change open as a side-by-side diff](docs/images/git-changes.png)
 

@@ -130,11 +130,15 @@ fn expand(written: &str, folder: &Folder, folders: &[Folder], home: &Path) -> Op
 /// project for each folder. Returns the section's id.
 pub fn add_to(ws: &mut Workspace, file: &Path, cw: &CodeWorkspace) -> String {
     let sid = new_id();
-    ws.sections.push(Section { id: sid.clone(), name: cw.name.clone(), collapsed: false, file: Some(file.to_path_buf()), terminals: cw.terminals.clone() });
-    for folder in &cw.folders {
-        let group = project(ws, &sid, folder);
-        ws.groups.push(group);
-    }
+    ws.sections.push(Section {
+        id: sid.clone(),
+        name: cw.name.clone(),
+        color: Some(theme::next_group_color(&ws.used_colors())),
+        collapsed: false,
+        file: Some(file.to_path_buf()),
+        terminals: cw.terminals.clone(),
+    });
+    ws.groups.extend(cw.folders.iter().map(|folder| project(&sid, folder)));
     sid
 }
 
@@ -151,12 +155,13 @@ pub fn new_window(file: &Path, cw: &CodeWorkspace) -> Workspace {
 /// Match the section's projects to the folders its file lists now, in the file's order; those listed
 /// but not there now come last. A project of the list on a folder that is new in the file joins the
 /// workspace, as one that left it does when it is back. A folder no longer listed goes; in `live` (the groups with a terminal)
-/// it stays, as a project of its own after the workspace, so nothing running is closed. Names and
-/// colours given here are kept. Returns whether anything changed.
+/// it stays, as a project of its own after the workspace, so nothing running is closed. Names given
+/// here are kept. Returns whether anything changed.
 pub fn sync(ws: &mut Workspace, sid: &str, cw: &CodeWorkspace, live: &HashSet<String>) -> bool {
     let before = (ws.groups.clone(), ws.loose_at);
     let section = ws.sections.iter_mut().find(|s| s.id == sid);
     let started = section.map(|s| std::mem::replace(&mut s.terminals, cw.terminals.clone()));
+    let mut used = ws.used_colors();
     // The list, with the terminals in no group (None) where they come.
     let mut list: Vec<Option<Group>> = std::mem::take(&mut ws.groups).into_iter().map(Some).collect();
     list.insert(ws.loose_at.min(list.len()), None);
@@ -166,7 +171,8 @@ pub fn sync(ws: &mut Workspace, sid: &str, cw: &CodeWorkspace, live: &HashSet<St
     // The workspace's own terminals are in no folder of the file.
     let mut now: Vec<Group> = old.extract_if(.., |g| g.is_own()).collect();
     for folder in &cw.folders {
-        let placed = |g: Group| Group { section: Some(sid.to_string()), root: folder.repository.clone(), ..g };
+        // Called what the file calls it: with no row of its own in the list, it can't be renamed in Tern.
+        let placed = |g: Group| Group { name: folder.name.clone(), section: Some(sid.to_string()), root: folder.repository.clone(), color: None, ..g };
         // Listed before; or it left the file and kept its terminals, or is a project of the list already.
         let free = |g: &Option<Group>| g.as_ref().is_some_and(|g| g.section.is_none() && g.folder == folder.path);
         if let Some(i) = old.iter().position(|g| g.folder == folder.path) {
@@ -175,31 +181,26 @@ pub fn sync(ws: &mut Workspace, sid: &str, cw: &CodeWorkspace, live: &HashSet<St
             now.extend(list.remove(i).map(placed));
             at -= (i < at) as usize;
         } else {
-            // Its colour differs from those in use.
-            ws.groups = list.iter().flatten().chain(&old).chain(&now).cloned().collect();
-            now.push(project(ws, sid, folder));
+            now.push(project(sid, folder));
         }
     }
     now.extend(old.extract_if(.., |g| cw.absent.contains(&g.folder)));
     old.retain(|g| live.contains(&g.id));
-    let left = old.into_iter().map(|g| Group { section: None, ..g });
+    // A project of its own has a colour of its own.
+    let left = old.into_iter().map(|g| {
+        let color = Some(theme::next_group_color(&used));
+        used.push(color.clone());
+        Group { section: None, color, ..g }
+    });
     list.splice(at..at, now.into_iter().chain(left).map(Some));
     ws.loose_at = list.iter().position(Option::is_none).unwrap_or(list.len());
     ws.groups = list.into_iter().flatten().collect();
     before != (ws.groups.clone(), ws.loose_at) || started.is_some_and(|s| s != cw.terminals)
 }
 
-/// A project of the section `sid` for one of the file's folders.
-fn project(ws: &Workspace, sid: &str, folder: &Folder) -> Group {
-    let used: Vec<Option<String>> = ws.groups.iter().map(|g| g.color.clone()).collect();
-    Group {
-        id: new_id(),
-        name: folder.name.clone(),
-        color: Some(theme::next_group_color(&used)),
-        section: Some(sid.to_string()),
-        folder: folder.path.clone(),
-        root: folder.repository.clone(),
-    }
+/// A project of the section `sid` for one of the file's folders. Its colour is the section's.
+fn project(sid: &str, folder: &Folder) -> Group {
+    Group { id: new_id(), name: folder.name.clone(), color: None, section: Some(sid.to_string()), folder: folder.path.clone(), root: folder.repository.clone() }
 }
 
 /// What to say about the folders a workspace file lists that could not be used; None when all could.
@@ -391,7 +392,7 @@ mod tests {
         assert_eq!(ws.shown, Some(workspace_key(&sid)), "on screen with no terminal");
         assert_eq!(listed(&ws, &sid), ["Frontend=/w/frontend", "backend=/w/backend"]);
         assert_eq!((ws.groups[0].root.clone(), ws.groups[1].root.clone()), (None, Some(PathBuf::from("/w"))));
-        assert!(ws.groups.iter().all(|g| g.color.is_some()) && ws.groups[0].color != ws.groups[1].color);
+        assert!(ws.sections[0].color.is_some() && ws.groups.iter().all(|g| g.color.is_none()), "one colour for all of it");
     }
 
     #[test]
@@ -448,23 +449,23 @@ mod tests {
         ws.loose_at = 3;
         let id_of = |ws: &Workspace, name: &str| ws.groups.iter().find(|g| g.name == name).map(|g| g.id.clone()).unwrap_or_default();
         let live: HashSet<String> = [id_of(&ws, "backend")].into();
-        if let Some(g) = ws.groups.iter_mut().find(|g| g.name == "frontend") {
-            g.name = "Renamed".into();
-        }
-        let now = cw(&[("/w/api", "api"), ("/w/frontend", "frontend")]);
+        let now = cw(&[("/w/api", "api"), ("/w/frontend", "Renamed")]);
         assert!(sync(&mut ws, &sid, &now, &live));
-        assert_eq!(listed(&ws, &sid), ["api=/w/api", "Renamed=/w/frontend"], "the file's folders, in its order, with the names given here");
+        assert_eq!(listed(&ws, &sid), ["api=/w/api", "Renamed=/w/frontend"], "the file's folders, in its order, with the names it gives them");
         let order: Vec<&str> = ws.groups.iter().map(|g| g.name.as_str()).collect();
         assert_eq!(order, ["api", "Renamed", "backend", "other"], "a folder with a terminal stays, as a project after the workspace; one without goes");
         assert_eq!(ws.groups[2].section, None);
+        let colors: HashSet<Option<&str>> = [&ws.groups[0], &ws.groups[2], &ws.groups[3]].into_iter().map(|g| ws.color_of(g)).collect();
+        assert!(colors.len() == 3 && !colors.contains(&None), "it gets a colour of its own, unlike both workspaces' ({colors:?})");
         assert_eq!(ws.loose_at, 3, "still before the second workspace");
         assert_eq!(listed(&ws, &last), ["other=/w/frontend"], "another workspace's project on the same folder is its own");
         assert!(!sync(&mut ws, &sid, &now, &live), "nothing to do the second time");
         // Back in the file (another branch was checked out and left), it is the project that stayed.
-        let again = cw(&[("/w/api", "api"), ("/w/frontend", "frontend"), ("/w/backend", "backend")]);
+        let again = cw(&[("/w/api", "api"), ("/w/frontend", "Renamed"), ("/w/backend", "backend")]);
         assert!(sync(&mut ws, &sid, &again, &live));
         assert_eq!(listed(&ws, &sid), ["api=/w/api", "Renamed=/w/frontend", "backend=/w/backend"]);
         assert!(live.contains(&id_of(&ws, "backend")) && ws.groups.len() == 4, "with its terminals, not a second one");
+        assert_eq!(ws.groups[2].color, None, "in the workspace's colour again");
         assert!(sync(&mut ws, &sid, &now, &live));
         // A folder still listed that isn't there, on a drive not connected now, keeps its project.
         let unplugged = CodeWorkspace { absent: vec!["/w/frontend".into()], ..cw(&[("/w/api", "api")]) };

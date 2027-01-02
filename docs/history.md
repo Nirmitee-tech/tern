@@ -456,6 +456,26 @@ Scope rule: few features. A new feature has to serve one of the four above.
     99–104 MB and 83–104 MB, settled 111–115 MB and 95–113 MB; idle CPU 0.3–0.4% and 0–0.5%, four hidden projects
     printing 0.3% and 0.3–0.5%, the burst 0.85–0.9 s and 0.8–0.97 s; startup 0.55–1.71 s and 0.44–0.63 s. A forced frame
     takes 0.41–0.44 ms before and 0.39–0.46 ms after. The release binary is the same size.
+46. **A workspace is one row, its repository is picked beside the branch, and a branch opens in a worktree**
+    (2027-01-01, issue #117). Asked for: the folders under a workspace repeated what Files and Git show, and with the
+    branch button on one repository there was no quick way to another's branches. The folder rows were also how a
+    folder's branch button was reached, so the two belong together. A workspace's row is now drawn by the code that
+    draws a project's (`project_item` and `project_chip` take an `Owner`), with its own colour instead of one for each
+    folder; an older `state.json` gives it its first folder's. What only the folder rows could do went to the workspace's
+    menu (**New terminal in**), or to the file, which names the folders.
+    The repository button is before the branch button, and only there when there is another to pick. Its list is what
+    the Git panel has read already, so it costs no git. A pick changes only what the title bar is on. It holds while the
+    terminal on screen stays in the folder it was in, and no longer: kept for good, it would have the button switch one
+    repository's branch over a terminal in another.
+    A worktree is made beside the repository, in `<repository>-worktrees/<branch>`: inside it, its files would be
+    untracked ones of the repository, and found twice by search. It opens as a project, not as a folder of the
+    workspace, whose folders are the file's (item 44). Removing one is left to git.
+    Measured with `tests/bench-projects.mjs` on an M4 Pro (release builds, two alternating runs of `main` and this
+    change; the benchmark has no workspace): idle 80 MB before and 80–81 MB after, every project open 82–83 MB before and
+    84–100 MB after, settled 95–96 MB before and 98–111 MB after, CPU at most 0.6% in all three. The burst read
+    0.30–0.36 s before and 0.86–0.90 s after, so it was measured again by itself, three launches of each in mixed order:
+    0.78–0.92 s before and 0.78–0.88 s after, with a frame of 0.68–0.71 ms before and 0.63–0.68 ms after. The release
+    binary is 33 KB bigger.
 
 ## Decisions and why
 
