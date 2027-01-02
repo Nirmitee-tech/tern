@@ -1668,11 +1668,14 @@ impl WorkspaceView {
 
     /// Where each terminal sits in the list.
     fn slots(&self, cx: &App) -> Vec<Slot> {
-        let slot = |t: &Entity<TerminalView>| {
-            let group = t.read(cx).state.group.clone();
-            Slot { section: self.section_of(&group), group }
-        };
-        self.terminals.iter().map(slot).collect()
+        self.terminals.iter().map(|t| self.slot(t.read(cx).state.group.clone())).collect()
+    }
+
+    fn slot(&self, group: Option<String>) -> Slot {
+        let owner = self.owner_of(&group);
+        let section = self.heading_of(&owner);
+        let workspace = if let Owner::Workspace(sid) = owner { Some(sid) } else { None };
+        Slot { section, workspace, group }
     }
 
     /// Put the projects in `order`: their terminals, and their groups, which hold the places of
@@ -1715,7 +1718,7 @@ impl WorkspaceView {
     }
 
     /// Drop groups with no terminals left, unless they were closed in them rather than moved away,
-    /// then sections with no groups left.
+    /// then sections with nothing left in them.
     fn prune_groups(&mut self, cx: &App) {
         let used: HashSet<String> = self.terminals.iter().filter_map(|t| t.read(cx).state.group.clone()).collect();
         // One with a task in Focus Mode stays too: the task can be given other terminals.
@@ -1730,8 +1733,7 @@ impl WorkspaceView {
         let stays = |g: &Group| used.contains(&g.id) || self.idle.contains(&g.id);
         self.ws.loose_at = self.ws.groups.iter().take(self.ws.loose_at).filter(|g| stays(g)).count();
         self.ws.groups.retain(stays);
-        let filed: HashSet<String> = self.ws.groups.iter().filter_map(|g| g.section.clone()).collect();
-        self.ws.sections.retain(|s| filed.contains(&s.id));
+        self.ws.drop_empty_sections();
     }
 
     fn group_members(&self, gid: &str, cx: &App) -> Vec<Entity<TerminalView>> {
@@ -1891,10 +1893,15 @@ impl WorkspaceView {
         }
     }
 
+    /// What the list holds, in order: its projects, and each workspace once.
+    fn entries(&self, cx: &App) -> Vec<Owner> {
+        let mut seen = HashSet::new();
+        self.projects(cx).iter().map(|p| self.owner_of(p)).filter(|o| seen.insert(o.clone())).collect()
+    }
+
     /// Projects in list order: each group, and None for the terminals in no group.
     fn projects(&self, cx: &App) -> Vec<Option<String>> {
-        let mut kept: Vec<Slot> = self.ws.groups.iter().map(|g| Slot { section: g.section.clone(), group: Some(g.id.clone()) }).collect();
-        kept.insert(self.ws.loose_at.min(kept.len()), Slot { section: None, group: None });
+        let kept: Vec<Slot> = self.saved_order().into_iter().map(|group| self.slot(group)).collect();
         arrange::projects(&self.slots(cx), &kept)
     }
 
@@ -2614,9 +2621,9 @@ impl WorkspaceView {
         Some(div().w(px(240.)).rounded(px(8.)).bg(c(theme::RAISED)).shadow_lg().occlude().child(card))
     }
 
-    // ---------- sections: headings that hold projects in the project list ----------
+    // ---------- sections: headings that hold projects and workspaces in the project list ----------
 
-    /// The section a project is filed under.
+    /// The section a project is filed under, or the workspace it is a folder of.
     fn section_of(&self, project: &Option<String>) -> Option<String> {
         let group = project.as_ref().and_then(|g| self.ws.groups.iter().find(|x| &x.id == g));
         group.and_then(|g| g.section.clone())
@@ -2627,12 +2634,28 @@ impl WorkspaceView {
         self.section_of(project).is_some_and(|s| self.ws.is_workspace(&s))
     }
 
-    /// Sections in list order.
+    /// The section a row of the list is under.
+    fn heading_of(&self, owner: &Owner) -> Option<String> {
+        match owner {
+            Owner::Project(p) => self.section_of(p),
+            Owner::Workspace(sid) => self.ws.heading_of(sid).map(String::from),
+        }
+    }
+
+    /// The project is in the section `sid`, also as a folder of a workspace filed under it.
+    fn is_within(&self, project: &Option<String>, sid: &str) -> bool {
+        self.section_of(project).is_some_and(|s| s == sid || self.ws.heading_of(&s) == Some(sid))
+    }
+
+    /// Sections and workspaces in list order, a section before what it holds.
     fn sections(&self, cx: &App) -> Vec<Section> {
         let mut ids: Vec<String> = vec![];
-        for p in self.projects(cx) {
-            if let Some(s) = self.section_of(&p).filter(|s| !ids.contains(s)) {
-                ids.push(s);
+        for owner in self.entries(cx) {
+            let workspace = if let Owner::Workspace(sid) = &owner { Some(sid.clone()) } else { None };
+            for sid in self.heading_of(&owner).into_iter().chain(workspace) {
+                if !ids.contains(&sid) {
+                    ids.push(sid);
+                }
             }
         }
         ids.iter().filter_map(|id| self.ws.sections.iter().find(|s| &s.id == id).cloned()).collect()
@@ -2640,29 +2663,49 @@ impl WorkspaceView {
 
     /// Positions of the terminals of every project in a section.
     fn section_members(&self, sid: &str, cx: &App) -> Vec<usize> {
-        (0..self.terminals.len()).filter(|&i| self.section_of(&self.terminals[i].read(cx).state.group).as_deref() == Some(sid)).collect()
+        (0..self.terminals.len()).filter(|&i| self.is_within(&self.terminals[i].read(cx).state.group, sid)).collect()
     }
 
-    /// A section holds groups: the terminals in no group become one first. Returns the group.
-    fn as_group(&mut self, project: Option<String>, cx: &mut Context<Self>) -> String {
-        project.unwrap_or_else(|| self.adopt_loose(cx))
-    }
-
-    /// File a project under a section, or under none. Returns the project as it is now.
-    fn file_project(&mut self, project: Option<String>, sid: Option<String>, cx: &mut Context<Self>) -> Option<String> {
-        if sid.is_none() && project.is_none() {
-            return None;
+    /// A section holds groups and workspaces: the terminals in no group become one first.
+    fn as_group(&mut self, entry: Owner, cx: &mut Context<Self>) -> Owner {
+        match entry {
+            Owner::Project(None) => Owner::Project(Some(self.adopt_loose(cx))),
+            entry => entry,
         }
-        let gid = self.as_group(project, cx);
-        if let Some(g) = self.ws.groups.iter_mut().find(|g| g.id == gid) {
-            g.section = sid;
-        }
-        Some(gid)
     }
 
-    /// Start a section with this project in it, and let you name it.
-    fn move_to_new_section(&mut self, project: Option<String>, cx: &mut Context<Self>) {
-        let gid = self.as_group(project, cx);
+    /// File a project or a workspace under a section, or under none.
+    fn file_entry(&mut self, entry: &Owner, sid: Option<String>) {
+        let section = match entry {
+            Owner::Project(p) => self.ws.groups.iter_mut().find(|g| Some(&g.id) == p.as_ref()).map(|g| &mut g.section),
+            Owner::Workspace(w) => self.ws.sections.iter_mut().find(|s| &s.id == w).map(|s| &mut s.section),
+        };
+        if let Some(section) = section {
+            *section = sid;
+        }
+    }
+
+    /// Put a project or a workspace beside what `target` shows, under the section `sid` or under none.
+    fn place_entry(&mut self, entry: Owner, sid: Option<String>, target: &Target, side: Side, cx: &mut Context<Self>) {
+        let entry = if sid.is_some() { self.as_group(entry, cx) } else { entry };
+        let moving = match &entry {
+            Owner::Project(p) => vec![p.clone()],
+            Owner::Workspace(w) => self.projects_within(w, cx),
+        };
+        // Filed before it is moved, it would bring a section further down up to where it was.
+        self.move_projects(&moving, target, side, cx);
+        self.file_entry(&entry, sid);
+    }
+
+    /// The projects of a section or a workspace, in list order.
+    fn projects_within(&self, sid: &str, cx: &App) -> Vec<Option<String>> {
+        self.projects(cx).into_iter().filter(|p| self.is_within(p, sid)).collect()
+    }
+
+    /// Start a section with this project or workspace in it, and let you name it.
+    fn move_to_new_section(&mut self, entry: Owner, cx: &mut Context<Self>) {
+        // Before there is a section: making a group drops those with nothing in them.
+        let entry = self.as_group(entry, cx);
         let sid = new_id();
         self.ws.sections.push(Section {
             id: sid.clone(),
@@ -2671,26 +2714,26 @@ impl WorkspaceView {
             collapsed: false,
             file: None,
             terminals: Default::default(),
+            section: None,
         });
-        self.file_project(Some(gid), Some(sid.clone()), cx);
+        self.file_entry(&entry, Some(sid.clone()));
         self.after_group_change(cx);
         self.later(cx, move |this, window, cx| this.start_rename_section(&sid, window, cx));
     }
 
-    /// File a project under a section, at its end; or under none, just after the section it leaves.
-    fn move_to_section(&mut self, project: Option<String>, sid: Option<String>, cx: &mut Context<Self>) {
-        let old = self.section_of(&project);
-        let project = self.file_project(project, sid.clone(), cx);
-        if let Some(sid) = sid.or(old) {
-            self.move_projects(&[project], &Target::Section(sid), Side::After, cx);
+    /// File a project or a workspace under a section, at its end; or under none, just after the section it leaves.
+    fn move_to_section(&mut self, entry: Owner, sid: Option<String>, cx: &mut Context<Self>) {
+        if let Some(beside) = sid.clone().or_else(|| self.heading_of(&entry)) {
+            self.place_entry(entry, sid, &Target::Section(beside), Side::After, cx);
         }
         self.after_group_change(cx);
     }
 
-    /// Remove the section; its projects stay where they are.
+    /// Remove the section; its projects and workspaces stay where they are.
     fn remove_section(&mut self, sid: &str, cx: &mut Context<Self>) {
-        for g in self.ws.groups.iter_mut().filter(|g| g.section.as_deref() == Some(sid)) {
-            g.section = None;
+        let inside = self.ws.groups.iter_mut().map(|g| &mut g.section).chain(self.ws.sections.iter_mut().map(|s| &mut s.section));
+        for section in inside.filter(|s| s.as_deref() == Some(sid)) {
+            *section = None;
         }
         self.after_group_change(cx);
     }
@@ -2717,14 +2760,18 @@ impl WorkspaceView {
     fn drop_side(&self, dragged: &Dragged, target: &Target, frac: f32, cx: &App) -> Option<Side> {
         let half = if frac < 0.5 { Side::Before } else { Side::After };
         let group_of = |id: &str| self.term_ix(id, cx).and_then(|i| self.terminals[i].read(cx).state.group.clone());
+        let is_workspace = |s: &str| self.ws.is_workspace(s);
         match (dragged, target) {
             (_, Target::End) => Some(Side::After),
-            // A project next to another (joining its section), into a section, or next to a workspace, whose
-            // folders are its file's.
+            (Dragged::Section(s), Target::Section(t)) if s == t => None,
+            // A project or a workspace next to another (joining its section) or into a section. Nothing goes
+            // into a workspace, whose folders are its file's.
             (Dragged::Project(p), Target::Project(q)) => (p != q).then_some(half),
-            (Dragged::Project(_), Target::Section(s)) => Some(if self.ws.is_workspace(s) { half } else { Side::Into }),
-            // A section next to another, or next to a project in no section.
-            (Dragged::Section(s), Target::Section(t)) => (s != t).then_some(half),
+            (Dragged::Project(_), Target::Section(t)) => Some(if is_workspace(t) { half } else { Side::Into }),
+            (Dragged::Section(s), Target::Section(t)) if is_workspace(s) => Some(if is_workspace(t) { half } else { Side::Into }),
+            (Dragged::Section(s), Target::Project(_)) if is_workspace(s) => Some(half),
+            // A section next to another, or next to a project or a workspace in no section.
+            (Dragged::Section(_), Target::Section(t)) => self.ws.heading_of(t).is_none().then_some(half),
             (Dragged::Section(_), Target::Project(q)) => self.section_of(q).is_none().then_some(half),
             // A tab next to another, into the shown tab, or into another project.
             (Dragged::Term(id), Target::Term(t)) => (id != t).then_some(half),
@@ -2790,21 +2837,17 @@ impl WorkspaceView {
     fn drop_dragged(&mut self, dragged: Dragged, at: DropAt, cx: &mut Context<Self>) {
         let Some((target, side)) = at else { return };
         self.reorder(cx); // the positions below assume a tidy list
+        // A project or a workspace joins the section of what it is put next to.
+        let joins = match &target {
+            Target::Project(q) => self.section_of(q),
+            Target::Section(s) if side == Side::Into => Some(s.clone()),
+            Target::Section(s) => self.ws.heading_of(s).map(String::from),
+            Target::Term(_) | Target::Pane(_) | Target::Task(_) | Target::End => None,
+        };
         match dragged {
-            Dragged::Project(p) => {
-                // A project joins the section of what it is put next to.
-                let sid = match &target {
-                    Target::Project(q) => self.section_of(q),
-                    Target::Section(s) if side == Side::Into => Some(s.clone()),
-                    Target::Section(_) | Target::Term(_) | Target::Pane(_) | Target::Task(_) | Target::End => None,
-                };
-                let p = if self.section_of(&p) == sid { p } else { self.file_project(p, sid, cx) };
-                self.move_projects(&[p], &target, side, cx);
-            }
-            Dragged::Section(sid) => {
-                let moving: Vec<Option<String>> = self.projects(cx).into_iter().filter(|p| self.section_of(p).as_ref() == Some(&sid)).collect();
-                self.move_projects(&moving, &target, side, cx);
-            }
+            Dragged::Project(p) => self.place_entry(Owner::Project(p), joins, &target, side, cx),
+            Dragged::Section(sid) if self.ws.is_workspace(&sid) => self.place_entry(Owner::Workspace(sid), joins, &target, side, cx),
+            Dragged::Section(sid) => self.move_projects(&self.projects_within(&sid, cx), &target, side, cx),
             Dragged::Term(id) => self.drop_tab(self.tab_ids(&id), &target, side, cx),
             Dragged::Pane(id) => {
                 let rest = self.tab_ids(&id).into_iter().find(|other| *other != id);
@@ -2836,7 +2879,7 @@ impl WorkspaceView {
             !moving.contains(p)
                 && match target {
                     Target::Project(q) => p == q,
-                    Target::Section(s) => self.section_of(p).as_ref() == Some(s),
+                    Target::Section(s) => self.is_within(p, s),
                     Target::Term(_) | Target::Pane(_) | Target::Task(_) | Target::End => false,
                 }
         });
@@ -2868,7 +2911,8 @@ impl WorkspaceView {
             Target::Section(_) | Target::Task(_) => return,
             Target::End => {
                 if current.is_some() && self.project_members(&current, cx).iter().all(|i| moving.contains(i)) && !self.in_workspace(&current) {
-                    self.file_project(current.clone(), None, cx)
+                    self.file_entry(&Owner::Project(current.clone()), None);
+                    current.clone()
                 } else {
                     let root = self.terminals[first].read(cx).root();
                     Some(self.create_group(paths::file_name(&root), root))
@@ -3105,17 +3149,19 @@ impl WorkspaceView {
         let ed = editor.read(cx);
         // The active terminal's repository's panel.
         let git = self.pane.git.read(cx).test_panel(None, cx);
+        let dots =
+            |members: &[usize]| self.tally(members, cx).0.iter().filter(|(_, n)| *n > 0).map(|(s, n)| format!("{n} {s:?}")).collect::<Vec<_>>().join(", ");
         let mut state = serde_json::json!({
             "id": self.ws.id, "name": self.ws.name, "terminals": terminals,
             "groups": self.ws.groups.iter().map(|g| serde_json::json!({"id": g.id, "name": g.name, "color": g.color, "folder": g.folder})).collect::<Vec<_>>(),
             "projects": self.projects(cx).iter().map(|p| serde_json::json!({
                 "group": p, "name": self.project_name(p, cx), "count": self.project_members(p, cx).len(),
-                "dots": self.tally(&self.project_members(p, cx), cx).0.iter().filter(|(_, n)| *n > 0).map(|(s, n)| format!("{n} {s:?}")).collect::<Vec<_>>().join(", "),
+                "dots": dots(&self.project_members(p, cx)),
                 "hue": format!("#{:06x}", hue_rgb(self.color_of(p))),
                 "active": self.shown_project(cx).as_ref() == Some(p),
                 "section": self.section_of(p).and_then(|s| self.ws.sections.iter().find(|x| x.id == s)).map(|s| s.name.clone()),
             })).collect::<Vec<_>>(),
-            "sections": self.sections(cx).iter().map(|s| serde_json::json!({"id": s.id, "name": s.name, "color": s.color, "collapsed": s.collapsed, "file": s.file})).collect::<Vec<_>>(),
+            "sections": self.sections(cx).iter().map(|s| serde_json::json!({"id": s.id, "name": s.name, "color": s.color, "collapsed": s.collapsed, "file": s.file, "section": s.section.as_ref().and_then(|h| self.section_name(h)), "dots": dots(&self.section_members(&s.id, cx))})).collect::<Vec<_>>(),
             // Rows of the project list and the tab bar's tabs where they were last drawn, for drags.
             "rail": self.test_rects(&self.rail_rows, &self.rail_scroll, cx),
             "tabRects": self.test_rects(&self.tab_rows, &self.tab_scroll, cx),
@@ -3271,11 +3317,11 @@ impl WorkspaceView {
                             "rename" => self.rename_project(p, cx),
                             "color" => self.color_project(p, req["value"].as_str().map(String::from), cx),
                             "copy_path" => self.copy_project_path(&p, cx),
-                            "new_section" => self.move_to_new_section(p, cx),
+                            "new_section" => self.move_to_new_section(Owner::Project(p), cx),
                             "close" | "close_terminals" => self.close_project(p, op == "close", window, cx),
                             "to_section" => {
                                 let sid = req["value"].as_u64().and_then(|n| self.sections(cx).get(n as usize).map(|s| s.id.clone()));
-                                self.move_to_section(p, sid, cx);
+                                self.move_to_section(Owner::Project(p), sid, cx);
                             }
                             _ => self.new_terminal_in_project(p, cx),
                         }
@@ -3286,16 +3332,25 @@ impl WorkspaceView {
                     | "select_section"
                     | "close_workspace"
                     | "close_workspace_terminals"
+                    | "workspace_to_new_section"
+                    | "workspace_to_section"
                     | "color_workspace") => {
                         // As a section's header and its menu do, or a workspace's row, by its place in the list.
+                        // "workspace_to_section" takes a section's place as value, or null for none.
                         let ix = req["section"].as_u64().unwrap_or(0) as usize;
-                        let Some(sid) = self.sections(cx).get(ix).map(|s| s.id.clone()) else { return serde_json::json!({"error": "no such section"}) };
+                        let sections = self.sections(cx);
+                        let Some(sid) = sections.get(ix).map(|s| s.id.clone()) else { return serde_json::json!({"error": "no such section"}) };
                         match op {
                             "toggle_section" => self.toggle_section(&sid, cx),
                             "rename_section" => self.start_rename_section(&sid, window, cx),
                             "select_section" => self.select_workspace(&sid, window, cx),
                             "close_workspace" | "close_workspace_terminals" => self.close_workspace(&sid, op == "close_workspace", window, cx),
                             "color_workspace" => self.set_workspace_color(&sid, req["value"].as_str().map(String::from), cx),
+                            "workspace_to_new_section" => self.move_to_new_section(Owner::Workspace(sid), cx),
+                            "workspace_to_section" => {
+                                let to = req["value"].as_u64().and_then(|n| sections.get(n as usize)).map(|s| s.id.clone());
+                                self.move_to_section(Owner::Workspace(sid), to, cx);
+                            }
                             _ => self.remove_section(&sid, cx),
                         }
                     }
@@ -4065,15 +4120,15 @@ impl WorkspaceView {
             .into_any_element()
     }
 
-    /// The project list's rows: projects in order, a workspace as one; a section's header comes where its
-    /// first project is, its projects after it. `top` draws them for the bar along the top.
+    /// The project list's rows: projects in order, a workspace as one, as its folders are in Files and Git; a
+    /// section's header comes where the first of what it holds is, the rest after it. `top` draws them for
+    /// the bar along the top.
     fn project_rows(&mut self, top: bool, cx: &mut Context<Self>) -> Vec<(Target, AnyElement)> {
         let shown = self.shown_project(cx).map(|p| self.owner_of(&p));
-        let active = self.shown_project(cx);
-        let projects = self.projects(cx);
+        let shown_in = shown.as_ref().and_then(|o| self.heading_of(o));
+        let entries: Vec<(Owner, Option<String>)> = self.entries(cx).into_iter().map(|o| (o.clone(), self.heading_of(&o))).collect();
         // Places in the list for ⌘1…⌘9 (a workspace is one), named in the bar's tooltips.
         let places: Vec<Target> = if top { self.rail_entries(cx).into_iter().map(|e| e.target).collect() } else { vec![] };
-        let mut seen = HashSet::new();
         let mut rows: Vec<(Target, AnyElement)> = vec![];
         let row = |this: &Self, owner: Owner, in_section: bool, cx: &mut Context<Self>| {
             let (target, is_shown) = (owner.target(), shown.as_ref() == Some(&owner));
@@ -4085,29 +4140,21 @@ impl WorkspaceView {
             };
             (target, el)
         };
-        for p in &projects {
-            let section = self.section_of(p).and_then(|s| self.ws.sections.iter().find(|x| x.id == s).cloned());
-            let Some(section) = section else {
-                rows.push(row(self, Owner::Project(p.clone()), false, cx));
-                continue;
-            };
-            if !seen.insert(section.id.clone()) {
-                continue;
-            }
-            // Its folders are in Files and Git, so the list doesn't repeat them.
-            if section.file.is_some() {
-                rows.push(row(self, Owner::Workspace(section.id), false, cx));
-                continue;
-            }
-            let members: Vec<&Option<String>> = projects.iter().filter(|q| self.section_of(q).as_deref() == Some(&section.id)).collect();
-            let has_active = active.as_ref().is_some_and(|a| members.contains(&a));
-            let header =
-                if top { self.section_chip(&section, members.len(), has_active, cx) } else { self.section_header(&section, members.len(), has_active, cx) };
-            rows.push((Target::Section(section.id.clone()), header));
-            if !section.collapsed {
-                for q in members {
-                    rows.push(row(self, Owner::Project(q.clone()), true, cx));
+        // What a section holds is together in the list (see `arrange::tidy`).
+        for held in entries.chunk_by(|(_, a), (_, b)| a.is_some() && a == b) {
+            let heading = held.first().and_then(|(_, h)| h.as_ref());
+            let section = heading.and_then(|h| self.ws.sections.iter().find(|s| &s.id == h).cloned());
+            if let Some(section) = &section {
+                let has_active = shown_in.as_ref() == Some(&section.id);
+                let header =
+                    if top { self.section_chip(section, held.len(), has_active, cx) } else { self.section_header(section, held.len(), has_active, cx) };
+                rows.push((Target::Section(section.id.clone()), header));
+                if section.collapsed {
+                    continue;
                 }
+            }
+            for (owner, _) in held {
+                rows.push(row(self, owner.clone(), section.is_some(), cx));
             }
         }
         rows
@@ -5177,7 +5224,7 @@ fn project_menu(ws: WeakEntity<WorkspaceView>, project: Option<String>, menu: Po
         let _ = w.update(cx, |v, cx| v.color_project(None, color, cx));
     });
     menu = menu.submenu("Colour", window, cx, move |m, _, _| color_items(m, None, pick.clone()));
-    menu = section_items(&ws, None, menu, window, cx);
+    menu = section_items(&ws, Owner::Project(None), menu, window, cx);
     menu = menu.item(PopupMenuItem::new("New terminal").on_click(on_ws(&ws, |v, _, cx| v.new_terminal_in_project(None, cx))));
     close_items(&ws, Owner::Project(None), count, menu.separator())
 }
@@ -5202,7 +5249,7 @@ fn group_menu(ws: WeakEntity<WorkspaceView>, gid: String, menu: PopupMenu, windo
         let _ = w.update(cx, |v, cx| v.set_group_color(&g, color, cx));
     });
     menu = menu.submenu("Colour", window, cx, move |m, _, _| color_items(m, color.clone(), pick.clone()));
-    menu = section_items(&ws, Some(gid.clone()), menu, window, cx);
+    menu = section_items(&ws, Owner::Project(Some(gid.clone())), menu, window, cx);
     let g = gid.clone();
     menu = menu.item(PopupMenuItem::new("New terminal").on_click(on_ws(&ws, move |v, _, cx| v.new_terminal_in_group(&g, cx)))).separator();
     close_items(&ws, Owner::Project(Some(gid)), count, menu)
@@ -5230,6 +5277,7 @@ fn workspace_menu(ws: WeakEntity<WorkspaceView>, sid: String, menu: PopupMenu, w
     });
     let new_terminal = there(|v, s, window, cx| v.show_with_new_terminal(s, window, cx));
     menu = menu.submenu("Colour", window, cx, move |m, _, _| color_items(m, color.clone(), pick.clone()));
+    menu = section_items(&ws, Owner::Workspace(sid.clone()), menu, window, cx);
     menu = menu.item(PopupMenuItem::new("New terminal").on_click(new_terminal));
     if folders.len() > 1 {
         let (w, s) = (ws.clone(), sid.clone());
@@ -5279,30 +5327,30 @@ fn close_items(ws: &WeakEntity<WorkspaceView>, owner: Owner, count: usize, menu:
     menu.item(item(close.into(), true))
 }
 
-/// A project's "Move to section" (the sections there are, and a new one) and "Remove from section".
-fn section_items(ws: &WeakEntity<WorkspaceView>, project: Option<String>, mut menu: PopupMenu, window: &mut Window, cx: &mut Context<PopupMenu>) -> PopupMenu {
+/// A project's or workspace's "Move to section" (the sections there are, and a new one) and "Remove from section".
+fn section_items(ws: &WeakEntity<WorkspaceView>, entry: Owner, mut menu: PopupMenu, window: &mut Window, cx: &mut Context<PopupMenu>) -> PopupMenu {
     let Some(view) = ws.upgrade() else { return menu };
     let (current, others) = {
         let v = view.read(cx);
-        let current = v.section_of(&project);
+        let current = v.heading_of(&entry);
         let others: Vec<(String, String)> =
             v.sections(cx).into_iter().filter(|s| s.file.is_none() && Some(&s.id) != current.as_ref()).map(|s| (s.id, s.name)).collect();
         (current, others)
     };
-    let (w, p) = (ws.clone(), project.clone());
+    let (w, e) = (ws.clone(), entry.clone());
     menu = menu.submenu("Move to section", window, cx, move |mut m, _, _| {
         for (sid, name) in &others {
-            let (sid, p) = (sid.clone(), p.clone());
-            m = m.item(PopupMenuItem::new(name.clone()).on_click(on_ws(&w, move |v, _, cx| v.move_to_section(p.clone(), Some(sid.clone()), cx))));
+            let (sid, e) = (sid.clone(), e.clone());
+            m = m.item(PopupMenuItem::new(name.clone()).on_click(on_ws(&w, move |v, _, cx| v.move_to_section(e.clone(), Some(sid.clone()), cx))));
         }
         if !others.is_empty() {
             m = m.separator();
         }
-        let p = p.clone();
-        m.item(PopupMenuItem::new("New section…").on_click(on_ws(&w, move |v, _, cx| v.move_to_new_section(p.clone(), cx))))
+        let e = e.clone();
+        m.item(PopupMenuItem::new("New section…").on_click(on_ws(&w, move |v, _, cx| v.move_to_new_section(e.clone(), cx))))
     });
     if current.is_some() {
-        menu = menu.item(PopupMenuItem::new("Remove from section").on_click(on_ws(ws, move |v, _, cx| v.move_to_section(project.clone(), None, cx))));
+        menu = menu.item(PopupMenuItem::new("Remove from section").on_click(on_ws(ws, move |v, _, cx| v.move_to_section(entry.clone(), None, cx))));
     }
     menu
 }
@@ -5347,8 +5395,15 @@ mod tests {
             // Filed under a section that no longer exists.
             Group { id: "d4".into(), name: "old".into(), color: None, section: Some("gone".into()), folder: PathBuf::new(), root: None },
         ];
-        ws.sections =
-            vec![Section { id: "s1".into(), name: "NSDL_Deployment".into(), color: None, collapsed: false, file: None, terminals: Default::default() }];
+        ws.sections = vec![Section {
+            id: "s1".into(),
+            name: "NSDL_Deployment".into(),
+            color: None,
+            collapsed: false,
+            file: None,
+            terminals: Default::default(),
+            section: None,
+        }];
         ws
     }
 

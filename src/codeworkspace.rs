@@ -137,6 +137,7 @@ pub fn add_to(ws: &mut Workspace, file: &Path, cw: &CodeWorkspace) -> String {
         collapsed: false,
         file: Some(file.to_path_buf()),
         terminals: cw.terminals.clone(),
+        section: None,
     });
     ws.groups.extend(cw.folders.iter().map(|folder| project(&sid, folder)));
     sid
@@ -155,10 +156,11 @@ pub fn new_window(file: &Path, cw: &CodeWorkspace) -> Workspace {
 /// Match the section's projects to the folders its file lists now, in the file's order; those listed
 /// but not there now come last. A project of the list on a folder that is new in the file joins the
 /// workspace, as one that left it does when it is back. A folder no longer listed goes; in `live` (the groups with a terminal)
-/// it stays, as a project of its own after the workspace, so nothing running is closed. Names given
+/// it stays, as a project of its own after the workspace (in the section that is in), so nothing running is closed. Names given
 /// here are kept. Returns whether anything changed.
 pub fn sync(ws: &mut Workspace, sid: &str, cw: &CodeWorkspace, live: &HashSet<String>) -> bool {
     let before = (ws.groups.clone(), ws.loose_at);
+    let heading = ws.heading_of(sid).map(String::from);
     let section = ws.sections.iter_mut().find(|s| s.id == sid);
     let started = section.map(|s| std::mem::replace(&mut s.terminals, cw.terminals.clone()));
     let mut used = ws.used_colors();
@@ -174,7 +176,7 @@ pub fn sync(ws: &mut Workspace, sid: &str, cw: &CodeWorkspace, live: &HashSet<St
         // Called what the file calls it: with no row of its own in the list, it can't be renamed in Tern.
         let placed = |g: Group| Group { name: folder.name.clone(), section: Some(sid.to_string()), root: folder.repository.clone(), color: None, ..g };
         // Listed before; or it left the file and kept its terminals, or is a project of the list already.
-        let free = |g: &Option<Group>| g.as_ref().is_some_and(|g| g.section.is_none() && g.folder == folder.path);
+        let free = |g: &Option<Group>| g.as_ref().is_some_and(|g| (g.section.is_none() || g.section == heading) && g.folder == folder.path);
         if let Some(i) = old.iter().position(|g| g.folder == folder.path) {
             now.push(placed(old.remove(i)));
         } else if let Some(i) = list.iter().position(free) {
@@ -190,7 +192,7 @@ pub fn sync(ws: &mut Workspace, sid: &str, cw: &CodeWorkspace, live: &HashSet<St
     let left = old.into_iter().map(|g| {
         let color = Some(theme::next_group_color(&used));
         used.push(color.clone());
-        Group { section: None, color, ..g }
+        Group { section: heading.clone(), color, ..g }
     });
     list.splice(at..at, now.into_iter().chain(left).map(Some));
     ws.loose_at = list.iter().position(Option::is_none).unwrap_or(list.len());
@@ -471,5 +473,18 @@ mod tests {
         let unplugged = CodeWorkspace { absent: vec!["/w/frontend".into()], ..cw(&[("/w/api", "api")]) };
         assert!(!sync(&mut ws, &sid, &unplugged, &live));
         assert_eq!(listed(&ws, &sid), ["api=/w/api", "Renamed=/w/frontend"]);
+    }
+
+    #[test]
+    fn a_folder_that_leaves_a_workspace_in_a_section_stays_in_the_section() {
+        let mut ws = Workspace::new(Path::new("/p/site"));
+        let both = cw(&[("/w/frontend", "frontend"), ("/w/backend", "backend")]);
+        let sid = add_to(&mut ws, Path::new(FILE), &both);
+        ws.sections[0].section = Some("heading".into());
+        let live: HashSet<String> = [ws.groups[1].id.clone()].into();
+        assert!(sync(&mut ws, &sid, &cw(&[("/w/frontend", "frontend")]), &live));
+        assert_eq!((ws.groups[1].name.as_str(), ws.groups[1].section.as_deref()), ("backend", Some("heading")), "beside the workspace, as in the list");
+        assert!(sync(&mut ws, &sid, &both, &live));
+        assert_eq!(listed(&ws, &sid), ["frontend=/w/frontend", "backend=/w/backend"], "back in the file, it is the workspace's again");
     }
 }

@@ -1,32 +1,38 @@
 //! The order of a workspace's terminals, which the project list is drawn from: a section's
-//! projects stay together, and so do a project's terminals, each where it first appears. A project
-//! with no terminal takes its place from the saved order of the groups. Dragging in the list moves
-//! terminals or projects here, then `tidy` puts the rest back in shape.
+//! projects stay together, and so do a code workspace's folders and a project's terminals, each where
+//! it first appears. A project with no terminal takes its place from the saved order of the groups.
+//! Dragging in the list moves terminals or projects here, then `tidy` puts the rest back in shape.
 
-/// Where a terminal sits in the list: the section its project is filed under, and its project
-/// (group).
+use std::borrow::Borrow;
+
+/// Where a terminal sits in the list: the section its project, or its code workspace, is filed under,
+/// the code workspace its project is a folder of, and its project (group).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Slot {
     pub section: Option<String>,
+    pub workspace: Option<String>,
     pub group: Option<String>,
 }
 
-/// The order (positions in `slots`) that keeps each section's terminals together, and within it
-/// each group's, where each first appears; otherwise the order is kept. The terminals in no group
-/// are one project too.
-pub fn tidy(slots: &[Slot]) -> Vec<usize> {
-    let first = |pred: &dyn Fn(&Slot) -> bool, i: usize| slots.iter().position(pred).unwrap_or(i);
+/// The order (positions in `slots`) that keeps each section's terminals together, within it each
+/// code workspace's, and within that each group's, where each first appears; otherwise the order is
+/// kept. The terminals in no group are one project too.
+pub fn tidy<S: Borrow<Slot>>(slots: &[S]) -> Vec<usize> {
+    let first = |pred: &dyn Fn(&Slot) -> bool, i: usize| slots.iter().position(|s| pred(s.borrow())).unwrap_or(i);
+    let at = |i: usize| -> &Slot { slots[i].borrow() };
     // A terminal's project: the first terminal in its group, or in no group.
-    let project = |i: usize| match &slots[i].group {
-        Some(g) => first(&|s| s.group.as_ref() == Some(g), i),
-        None => first(&|s| s.group.is_none(), i),
-    };
-    let block = |i: usize| match &slots[i].section {
-        Some(sec) => first(&|s| s.section.as_ref() == Some(sec), i),
+    let project = |i: usize| first(&|s| s.group == at(i).group, i);
+    // What the list shows as one: a code workspace, or a project in none.
+    let entry = |i: usize| match &at(i).workspace {
+        Some(w) => first(&|s| s.workspace.as_ref() == Some(w), i),
         None => project(i),
     };
+    let block = |i: usize| match &at(i).section {
+        Some(sec) => first(&|s| s.section.as_ref() == Some(sec), i),
+        None => entry(i),
+    };
     let mut order: Vec<usize> = (0..slots.len()).collect();
-    order.sort_by_key(|&i| (block(i), project(i), i));
+    order.sort_by_cached_key(|&i| (block(i), entry(i), project(i), i));
     order
 }
 
@@ -53,7 +59,7 @@ pub fn after_last(members: &[usize], n: usize) -> usize {
 
 /// The projects in list order: those with terminals where each first appears among `terminals`, and
 /// each of the others (kept after its last terminal closed) just before the project that follows it
-/// in `kept`, or at the end. A section's projects stay together. `kept` is every group the window
+/// in `kept`, or at the end. They are kept together as `tidy` does. `kept` is every group the window
 /// keeps, in its saved order, with the terminals in no group (None) where they come among them.
 pub fn projects(terminals: &[Slot], kept: &[Slot]) -> Vec<Option<String>> {
     let mut order: Vec<&Slot> = vec![];
@@ -68,12 +74,7 @@ pub fn projects(terminals: &[Slot], kept: &[Slot]) -> Vec<Option<String>> {
         let at = next.and_then(|n| order.iter().position(|s| s.group == n.group)).unwrap_or(order.len());
         order.insert(at, empty);
     }
-    let mut together: Vec<&Slot> = vec![];
-    for s in order {
-        let last = s.section.as_ref().and_then(|_| together.iter().rposition(|x| x.section == s.section));
-        together.insert(last.map_or(together.len(), |i| i + 1), s);
-    }
-    together.into_iter().map(|s| s.group.clone()).collect()
+    tidy(&order).into_iter().map(|i| order[i].group.clone()).collect()
 }
 
 /// The order (positions in `terminals`) that puts them in the order of their projects; each
@@ -90,8 +91,12 @@ mod tests {
     use super::*;
 
     fn slots(spec: &[(&str, &str)]) -> Vec<Slot> {
+        nested(&spec.iter().map(|(sec, g)| (*sec, "", *g)).collect::<Vec<_>>())
+    }
+
+    fn nested(spec: &[(&str, &str, &str)]) -> Vec<Slot> {
         let opt = |s: &str| (!s.is_empty()).then(|| s.to_string());
-        spec.iter().map(|(sec, g)| Slot { section: opt(sec), group: opt(g) }).collect()
+        spec.iter().map(|(sec, w, g)| Slot { section: opt(sec), workspace: opt(w), group: opt(g) }).collect()
     }
 
     #[test]
@@ -107,7 +112,18 @@ mod tests {
     fn tidy_leaves_a_tidy_order_alone() {
         let s = slots(&[("s", "a"), ("s", "a"), ("s", "b"), ("", "c"), ("", "")]);
         assert_eq!(tidy(&s), vec![0, 1, 2, 3, 4]);
-        assert_eq!(tidy(&[]), Vec::<usize>::new());
+        assert_eq!(tidy::<Slot>(&[]), Vec::<usize>::new());
+    }
+
+    #[test]
+    fn a_workspaces_folders_stay_together_in_a_section_and_out_of_one() {
+        // Workspace w (folders a and c) and project b are in section s; workspace v (d and f) is in none.
+        let s = nested(&[("s", "w", "a"), ("", "v", "d"), ("s", "", "b"), ("s", "w", "c"), ("", "", "e"), ("", "v", "f"), ("s", "w", "a")]);
+        assert_eq!(tidy(&s), vec![0, 6, 3, 2, 1, 5, 4]);
+        let tidied: Vec<Slot> = tidy(&s).into_iter().map(|i| s[i].clone()).collect();
+        assert_eq!(tidy(&tidied), vec![0, 1, 2, 3, 4, 5, 6], "and that order settles");
+        // With no terminal in them they are kept together too.
+        assert_eq!(names(&projects(&[], &s[..6])), ["a", "c", "b", "d", "f", "e"]);
     }
 
     #[test]
