@@ -168,15 +168,15 @@ try {
   check(repos(s) === 'raptorx-argocd-deployment:0 charts:2', `Git shows each repository with its own changes (${repos(s)})`);
   check(s.gitCount === 2, `the Git badge counts every repository's changes (${s.gitCount})`);
   check(JSON.stringify(s.repos.repos[1].rows) === '["README.md","docs/rollout.md"]', `a block lists its repository's files (${JSON.stringify(s.repos.repos[1].rows)})`);
-  s = await waitFor((s) => s.branch.label === 'raptorx-argocd-deployment / main');
-  check(s.branch.label === 'raptorx-argocd-deployment / main', `the branch button names the shown tab's repository (${s.branch.label})`);
+  s = await waitFor((s) => s.branch.repository === 'raptorx-argocd-deployment' && s.branch.repositories.length === 2);
+  check(s.branch.repository === 'raptorx-argocd-deployment' && s.branch.label === 'main', `the title bar has the shown tab's repository and its branch (${JSON.stringify(s.branch)})`);
   await shot('workspaces-2-git.png');
 
   // Another tab of the workspace: the same pane, the branch button on its repository.
   await send({ cmd: 'action', name: `select_terminal:${tabIndex(s, second.id)}` });
-  s = await waitFor((s) => s.branch.label === 'charts / main');
+  s = await waitFor((s) => s.branch.repository === 'charts');
   check(s.workspace === 'NSDL_Deployment' && s.panes === 2, `another tab keeps the workspace's pane (${s.workspace}, ${s.panes} panes)`);
-  check(s.branch.label === 'charts / main', `and the branch button follows its repository (${s.branch.label})`);
+  check(s.branch.repository === 'charts' && s.branch.label === 'main', `and the title bar follows its repository (${s.branch.repository}, ${s.branch.label})`);
 
   // A block folds, and shows its repository alone, at its history, until all repositories come back.
   await send({ cmd: 'git', repo: 0, op: 'fold' });
@@ -216,7 +216,7 @@ try {
   await send({ cmd: 'project', op: 'select', index: 0 });
   s = await waitFor((s) => active(s)?.id === 's1');
   check(s.workspace === null && JSON.stringify(s.tabBar) === '["site"]', `a project in no section is shown on its own (${JSON.stringify(s.tabBar)})`);
-  check(s.branch.label === 'main', `its branch button shows its branch at once, with no repository name (${s.branch.label})`);
+  check(s.branch.label === 'main' && s.branch.repository === null, `its branch button shows its branch at once, with no repository to pick (${JSON.stringify(s.branch)})`);
   await send({ cmd: 'project', op: 'select_section', section: 0 });
   s = await waitFor((s) => s.workspace === 'NSDL_Deployment');
   check(active(s)?.id === added.id, `the workspace's name shows it at its last tab (${active(s)?.id})`);
@@ -284,14 +284,16 @@ try {
   s = await waitFor((s) => s.tabs.includes('broken.code-workspace'));
   check(s.notice?.text === 'broken.code-workspace is not a workspace file' && s.notice.error && s.sections.length === 1, `a broken file is shown, not added (${JSON.stringify(s.notice)})`);
 
-  // Its folders are the file's: a project isn't dragged into it, one of its folders isn't dragged out, and a folder
-  // whose only terminal is dragged away stays.
+  // Its folders are the file's: a project isn't dragged into it, and a folder whose only terminal is dragged away stays.
   await send({ cmd: 'mouse', kind: 'move', x: 700, y: 400 });
-  s = await drag(rect(await state(), 'project', 'site'), rect(await state(), 'section', 'NSDL_Deployment'), 0.5);
+  s = await state();
+  const inRail = (s) => s.rail.map((r) => `${r.kind}:${r.name}`).sort().join(' ');
+  check(inRail(s) === 'project:charts project:site section:NSDL_Deployment', `the workspace is one row, with none for its folders (${inRail(s)})`);
+  s = await drag(rect(s, 'project', 'site'), rect(s, 'section', 'NSDL_Deployment'), 0.3);
   check(!s.projects.find((p) => p.name === 'site').section, `a project dropped on a workspace stays out of it (${listed(s)})`);
-  s = await drag(rect(s, 'project', 'site'), rect(s, 'project', 'tools'), 0.8);
-  check(!s.projects.find((p) => p.name === 'site').section, `and so does one dropped beside its folders (${listed(s)})`);
-  s = await drag(rect(s, 'project', 'tools'), rect(s, 'project', 'site'), 0.2);
+  s = await drag(rect(s, 'project', 'site'), rect(s, 'section', 'NSDL_Deployment'), 0.8);
+  const at = (s, name) => s.rail.findIndex((r) => r.name === name);
+  check(!s.projects.find((p) => p.name === 'site').section && at(s, 'site') === at(s, 'NSDL_Deployment') + 1, `and goes after it from its lower half (${inRail(s)}, ${listed(s)})`);
   check(inside(s) === 'raptorx-argocd-deployment tools', `its folders stay in it (${listed(s)})`);
   const toolsIndex = s.projects.findIndex((p) => p.name === 'tools');
   await send({ cmd: 'project', op: 'new_terminal', index: toolsIndex });
@@ -301,18 +303,24 @@ try {
   s = await drag(s.tabRects[s.tabRects.length - 1], rect(s, 'project', 'site'), 0.5);
   check(s.projects.find((p) => p.name === 'tools')?.count === 0 && s.projects.find((p) => p.name === 'site').count === 2 && inside(s) === 'raptorx-argocd-deployment tools',
     `a folder whose tab is dragged to another project stays, empty (${listed(s)})`);
-  // A tab of another project dropped on it and closed there leaves it on its own folder.
+  // Dropped on the workspace it goes back to its folder there; closed, the folder stays.
   await send({ cmd: 'action', name: `select_terminal:${tabIndex(s, s.terminals.find((t) => t.cwd === tools).id)}` });
   await send({ cmd: 'mouse', kind: 'move', x: 700, y: 400 });
   s = await waitFor((s) => s.tabRects.length === 2 && s.projects.find((p) => p.name === 'site').active);
+  s = await drag(s.tabRects[1], rect(s, 'section', 'NSDL_Deployment'), 0.5);
+  check(s.projects.find((p) => p.name === 'tools')?.count === 1 && s.projects.find((p) => p.name === 'site').count === 1, `a tab dropped on a workspace goes to the folder it is in (${listed(s)})`);
+  await send({ cmd: 'action', name: 'close_terminal' });
+  await waitFor((s) => s.projects.find((p) => p.name === 'tools')?.count === 0);
+  // One in none of its folders is the workspace's own, and its folders are shown as before.
   await send({ cmd: 'project', op: 'new', path: charts });
   await waitFor((s) => s.terminals.some((t) => t.active && t.cwd === charts && t.branch) && s.tabBar.length === 1);
   await send({ cmd: 'mouse', kind: 'move', x: 700, y: 400 });
   s = await state();
-  s = await drag(s.tabRects[0], rect(s, 'project', 'tools'), 0.5);
+  s = await drag(s.tabRects[0], rect(s, 'section', 'NSDL_Deployment'), 0.5);
+  check(s.terminals.find((t) => t.active)?.group === s.sections[0].id && s.workspace === 'NSDL_Deployment', `a tab of another folder is the workspace's own (${listed(s)})`);
   await send({ cmd: 'action', name: 'close_terminal' });
-  s = await waitFor((s) => s.projects.find((p) => p.name === 'tools')?.count === 0 && roots(s).length === 2);
-  check(JSON.stringify(roots(s)) === '["[raptorx-argocd-deployment]","[tools]"]', `a folder emptied of another project's terminal shows itself (${JSON.stringify(roots(s))}, ${listed(s)})`);
+  s = await waitFor((s) => !s.projects.some((p) => p.group === s.sections[0].id) && roots(s).length === 2);
+  check(JSON.stringify(roots(s)) === '["[raptorx-argocd-deployment]","[tools]"]', `which still shows its folders once that is closed (${JSON.stringify(roots(s))}, ${listed(s)})`);
   s = await drag(rect(s, 'section', 'NSDL_Deployment'), rect(s, 'project', 'site'), 0.2);
   check(s.sections[0].name === 'NSDL_Deployment' && s.projects[0].section === 'NSDL_Deployment' && inside(s) === 'raptorx-argocd-deployment tools', `the workspace itself is dragged like a section (${listed(s)})`);
 
@@ -326,7 +334,7 @@ try {
   check(asked?.message === `Close NSDL_Deployment and its ${names === 1 ? 'terminal' : `${names} terminals`}?`, `closing a workspace asks first (${JSON.stringify(asked)})`);
   await send({ cmd: 'prompt', answer: 'Close' });
   s = await waitFor((s) => s.sections.length === 0);
-  check(listed(s) === 'charts:2 site:2' || listed(s) === 'site:2 charts:2', `the workspace is gone, the other projects stay (${listed(s)})`);
+  check(listed(s) === 'charts:2 site:1' || listed(s) === 'site:1 charts:2', `the workspace is gone, the other projects stay (${listed(s)})`);
   check(s.terminals.length === others && s.terminals.some((t) => t.active) && s.workspace === null, `with their terminals, one of them on screen (${s.terminals.length})`);
   // One with no terminal goes without a question.
   fs.writeFileSync(wsFile, wsText([{ path: 'tools' }]));
@@ -344,7 +352,7 @@ try {
   await send({ cmd: 'project', op: 'new_section', index: siteIndex });
   await send({ cmd: 'project', op: 'select', index: siteIndex });
   s = await waitFor((s) => s.sections.length === 1 && s.projects.find((p) => p.name === 'site').active);
-  check(s.workspace === null && s.tabBar.length === 2 && s.sections[0].file == null, `a section with no file is only a heading (${JSON.stringify(s.tabBar)})`);
+  check(s.workspace === null && s.tabBar.length === 1 && s.sections[0].file == null, `a section with no file is only a heading (${JSON.stringify(s.tabBar)})`);
 
   await send({ cmd: 'quit' });
   close();

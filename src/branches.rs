@@ -1,5 +1,6 @@
 //! The branch button at the top right: shows the active terminal's branch, and lists the repository's
-//! branches (local first, then remote ones without a local branch) to switch to, with a filter box.
+//! branches (local first, then remote ones without a local branch) to switch to, with a filter box, or to
+//! open in a worktree. In a workspace with several repositories, a button before it picks the repository.
 
 use std::path::PathBuf;
 
@@ -11,15 +12,21 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::git::{self, Branch};
+use crate::repos::Repository;
 use crate::theme::{self, c};
 use crate::ui;
 
-/// The most characters of a branch name the title bar's button shows.
+/// The most characters of a branch's and of a repository's name the title bar's buttons show.
 const BUTTON_CHARS: usize = 36;
+const REPOSITORY_CHARS: usize = 24;
 
 pub enum BranchEvent {
     /// Tern switched branches; files, git status and terminals' branch labels need reading again.
     Switched,
+    /// Another of the workspace's repositories was picked, by its folder.
+    Picked(PathBuf),
+    /// The folder of a worktree to show as a project.
+    Worktree(PathBuf),
 }
 
 pub struct BranchPicker {
@@ -29,9 +36,12 @@ pub struct BranchPicker {
     open: bool,
     filter: Entity<InputState>,
     branches: Option<Vec<Branch>>,
-    /// The branch being switched to.
-    switching: Option<String>,
+    /// The branch something is being done with, and what its row says meanwhile.
+    busy: Option<(String, &'static str)>,
     error: Option<String>,
+    /// The repositories of the workspace on screen; none for a project.
+    repositories: Vec<Repository>,
+    picking: bool,
     _subs: Vec<Subscription>,
 }
 
@@ -50,7 +60,18 @@ impl BranchPicker {
             }
             _ => {}
         });
-        BranchPicker { root: None, label: None, open: false, filter, branches: None, switching: None, error: None, _subs: vec![sub] }
+        BranchPicker {
+            root: None,
+            label: None,
+            open: false,
+            filter,
+            branches: None,
+            busy: None,
+            error: None,
+            repositories: vec![],
+            picking: false,
+            _subs: vec![sub],
+        }
     }
 
     pub fn set_root(&mut self, root: PathBuf, cx: &mut Context<Self>) {
@@ -62,11 +83,30 @@ impl BranchPicker {
         }
     }
 
-    /// The checked-out branch, or None outside a repository (the button hides).
-    pub fn set_label(&mut self, label: Option<String>, cx: &mut Context<Self>) {
-        if self.label != label {
+    /// The checked-out branch, or None outside a repository (the button hides), and the repositories to pick from.
+    pub fn show(&mut self, label: Option<String>, repositories: Vec<Repository>, cx: &mut Context<Self>) {
+        if self.label != label || self.repositories != repositories {
             self.label = label;
+            self.repositories = repositories;
+            self.picking &= self.has_choice();
             cx.notify();
+        }
+    }
+
+    /// There is a repository to pick other than the one the branch button is on.
+    fn has_choice(&self) -> bool {
+        self.repositories.iter().any(|r| Some(&r.root) != self.root.as_ref())
+    }
+
+    fn set_picking(&mut self, picking: bool, cx: &mut Context<Self>) {
+        self.picking = picking && self.has_choice();
+        cx.notify();
+    }
+
+    fn pick(&mut self, root: PathBuf, cx: &mut Context<Self>) {
+        self.set_picking(false, cx);
+        if self.root.as_ref() != Some(&root) {
+            cx.emit(BranchEvent::Picked(root));
         }
     }
 
@@ -89,12 +129,16 @@ impl BranchPicker {
 
     fn load(&mut self, cx: &mut Context<Self>) {
         let Some(root) = self.root.clone() else { return };
-        let task = cx.background_spawn(async move { git::branches(&root) });
+        let read = root.clone();
+        let task = cx.background_spawn(async move { git::branches(&read) });
         cx.spawn(async move |this, cx| {
             let branches = task.await;
             let _ = this.update(cx, |this, cx| {
-                this.branches = Some(branches);
-                cx.notify();
+                // Another repository may have been picked meanwhile, and these are not its branches.
+                if this.root.as_ref() == Some(&root) {
+                    this.branches = Some(branches);
+                    cx.notify();
+                }
             });
         })
         .detach();
@@ -107,24 +151,46 @@ impl BranchPicker {
     }
 
     pub fn switch(&mut self, branch: Branch, cx: &mut Context<Self>) {
+        self.change(&branch.clone(), "Switching…", cx, move |root| git::switch(root, &branch).map(|()| BranchEvent::Switched));
+    }
+
+    /// Open a branch in a worktree: the one that has it checked out, or a new one beside the repository.
+    fn open_worktree(&mut self, branch: Branch, cx: &mut Context<Self>) {
+        self.change(&branch.clone(), "Opening…", cx, move |root| {
+            let there = branch.worktree.clone().map(Ok);
+            there.unwrap_or_else(|| git::add_worktree(root, &branch)).map(BranchEvent::Worktree)
+        });
+    }
+
+    /// Run `f`, which has git do something with a branch of the repository, and close the list when it's done; or show
+    /// what git said. One at a time, and nothing with the branch that is checked out here.
+    fn change(
+        &mut self,
+        branch: &Branch,
+        doing: &'static str,
+        cx: &mut Context<Self>,
+        f: impl FnOnce(&std::path::Path) -> Result<BranchEvent, String> + Send + 'static,
+    ) {
         let Some(root) = self.root.clone() else { return };
-        if branch.current || self.switching.is_some() {
+        if branch.current || self.busy.is_some() {
             return;
         }
-        self.switching = Some(branch.name.clone());
+        self.busy = Some((branch.name.clone(), doing));
         self.error = None;
         cx.notify();
-        let task = cx.background_spawn(async move { git::switch(&root, &branch) });
+        let at = root.clone();
+        let task = cx.background_spawn(async move { f(&at) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
-                this.switching = None;
+                this.busy = None;
                 match result {
-                    Ok(()) => {
+                    Ok(event) => {
                         this.open = false;
-                        cx.emit(BranchEvent::Switched);
+                        cx.emit(event);
                     }
-                    Err(msg) => this.error = Some(msg),
+                    // Not under another repository's branches, if one was picked meanwhile.
+                    Err(msg) => this.error = (this.root.as_ref() == Some(&root)).then_some(msg),
                 }
                 cx.notify();
             });
@@ -132,18 +198,39 @@ impl BranchPicker {
         .detach();
     }
 
-    /// Branch names as listed, the current one marked with *, and the last error (for tests).
+    /// Branch names as listed, the current one marked with * and one in another worktree with +, the last error, and
+    /// the repositories to pick from with the picked one (for tests).
     pub fn test_state(&self) -> serde_json::Value {
-        let names: Vec<String> = self.branches.iter().flatten().map(|b| format!("{}{}", b.name, if b.current { "*" } else { "" })).collect();
-        serde_json::json!({"label": self.label, "open": self.open, "branches": names, "error": self.error})
+        let mark = |b: &Branch| match (b.current, &b.worktree) {
+            (true, _) => "*",
+            (false, Some(_)) => "+",
+            (false, None) => "",
+        };
+        let names: Vec<String> = self.branches.iter().flatten().map(|b| format!("{}{}", b.name, mark(b))).collect();
+        let listed: Vec<String> = self.repositories.iter().filter(|_| self.has_choice()).map(|r| format!("{} {}", r.name, r.head)).collect();
+        serde_json::json!({
+            "label": self.label, "open": self.open, "branches": names, "error": self.error,
+            "repository": self.repository().filter(|_| self.has_choice()), "repositories": listed, "picking": self.picking,
+        })
     }
 
-    /// Switches to the branch with this name (for tests).
-    pub fn test_switch(&mut self, name: &str, cx: &mut Context<Self>) {
+    /// As the lists do, by name (for tests): "switch" to a branch, open its "worktree", or "pick" a repository.
+    pub fn test_op(&mut self, op: &str, name: &str, cx: &mut Context<Self>) {
         let branch = self.branches.iter().flatten().find(|b| b.name == name).cloned();
-        if let Some(b) = branch {
-            self.switch(b, cx);
+        let repository = self.repositories.iter().find(|r| r.name == name).map(|r| r.root.clone());
+        match (op, branch, repository) {
+            ("switch", Some(b), _) => self.switch(b, cx),
+            ("worktree", Some(b), _) => self.open_worktree(b, cx),
+            ("pick", _, Some(root)) => self.pick(root, cx),
+            ("pick", _, None) => self.set_picking(true, cx),
+            _ => {}
         }
+    }
+
+    /// What the repository the branch button is on is called in its workspace.
+    fn repository(&self) -> Option<String> {
+        let found = self.repositories.iter().find(|r| Some(&r.root) == self.root.as_ref()).map(|r| r.name.clone());
+        found.or_else(|| self.root.as_ref().map(|r| crate::paths::file_name(r)))
     }
 
     fn render_list(&self, cx: &App, me: &Entity<Self>) -> AnyElement {
@@ -167,12 +254,17 @@ impl BranchPicker {
                 seen_remote = true;
                 rows.push(heading("Remote branches").into_any_element());
             }
-            let switching = self.switching.as_deref() == Some(b.name.as_str());
-            let me = me.clone();
-            let (name, current) = (b.name.clone(), b.current);
+            let doing = self.busy.as_ref().filter(|(name, _)| *name == b.name).map(|(_, doing)| *doing);
+            let (me, open) = (me.clone(), me.clone());
+            let (name, current, there) = (b.name.clone(), b.current, b.clone());
+            let (icon, tip) = match b.worktree {
+                Some(_) => ("icons/folder-open.svg", "Open its worktree"),
+                None => ("icons/folder-plus.svg", "Open in new worktree"),
+            };
             rows.push(
                 div()
                     .id(("branch", i))
+                    .group("branch-row")
                     .h(px(28.))
                     .flex()
                     .items_center()
@@ -191,7 +283,15 @@ impl BranchPicker {
                             .text_color(if current { c(theme::TEXT) } else { c(theme::TEXT_SOFT) })
                             .child(name),
                     )
-                    .when(switching, |d| d.child(div().flex_none().text_size(px(11.)).text_color(c(theme::FAINT)).child("Switching…")))
+                    .when_some(doing, |d, doing| d.child(div().flex_none().text_size(px(11.)).text_color(c(theme::FAINT)).child(doing)))
+                    .when(!current && doing.is_none(), |d| {
+                        d.child(div().id(("branch-worktree", i)).flex_none().invisible().group_hover("branch-row", |s| s.visible()).child(
+                            ui::icon_button(("branch-worktree-btn", i), icon, tip).on_click(move |_, _, cx| {
+                                cx.stop_propagation();
+                                open.update(cx, |this, cx| this.open_worktree(there.clone(), cx));
+                            }),
+                        ))
+                    })
                     .into_any_element(),
             );
         }
@@ -199,17 +299,74 @@ impl BranchPicker {
     }
 }
 
-impl Render for BranchPicker {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let Some(label) = self.label.clone() else { return div().into_any_element() };
-        // A long name is cut so the title bar's other buttons keep their place; the tooltip has it whole.
-        let (shown, tip) = match label.char_indices().nth(BUTTON_CHARS) {
-            Some((end, _)) => (format!("{}…", &label[..end]), format!("Switch branch (on {label})")),
-            None => (label.clone(), "Switch branch".to_string()),
+/// A name as a button shows it: a long one is cut, so the title bar's other buttons keep their place.
+fn cut(name: &str, chars: usize) -> Option<String> {
+    name.char_indices().nth(chars).map(|(end, _)| format!("{}…", &name[..end]))
+}
+
+impl BranchPicker {
+    /// The button that picks a workspace's repository, and its list: each with the branch it is on.
+    fn repository_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let name = self.repository().filter(|_| self.has_choice())?;
+        let tip = match cut(&name, REPOSITORY_CHARS) {
+            Some(_) => format!("Pick a repository (on {name})"),
+            None => "Pick a repository".to_string(),
+        };
+        let (me, list) = (cx.entity(), cx.entity());
+        let button = Button::new("repository-btn")
+            .ghost()
+            .compact()
+            .icon(Icon::default().path("icons/folder-git-2.svg"))
+            .label(cut(&name, REPOSITORY_CHARS).unwrap_or(name))
+            .dropdown_caret(true)
+            .tooltip(tip);
+        let popover = Popover::new("repository-popover")
+            .anchor(Anchor::TopRight)
+            .open(self.picking)
+            .on_open_change(move |open, _, cx| me.update(cx, |this, cx| this.set_picking(*open, cx)))
+            .trigger(button)
+            .content(move |_, _, cx| {
+                let this = list.read(cx);
+                let rows = this.repositories.iter().enumerate().map(|(i, r)| {
+                    let (picked, root, list) = (Some(&r.root) == this.root.as_ref(), r.root.clone(), list.clone());
+                    div()
+                        .id(("repository", i))
+                        .h(px(28.))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .px(px(10.))
+                        .rounded(px(5.))
+                        .hover(|s| s.bg(c(theme::HOVER)))
+                        .on_click(move |_, _, cx| list.update(cx, |this, cx| this.pick(root.clone(), cx)))
+                        .child(div().w(px(14.)).flex_none().text_color(c(theme::AMBER)).when(picked, |d| d.child(ui::icon("icons/check.svg", 13.))))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(12.5))
+                                .text_color(if picked { c(theme::TEXT) } else { c(theme::TEXT_SOFT) })
+                                .child(r.name.clone()),
+                        )
+                        .child(div().flex_none().max_w(px(150.)).truncate().text_size(px(12.)).text_color(c(theme::FAINT)).child(r.head.clone()))
+                });
+                div().id("repository-list").w(px(300.)).max_h(px(360.)).overflow_y_scroll().children(rows)
+            });
+        Some(popover.into_any_element())
+    }
+
+    /// The button with the branch, and the list it opens. None outside a repository.
+    fn branch_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let label = self.label.clone()?;
+        // The tooltip has a cut name whole.
+        let (shown, tip) = match cut(&label, BUTTON_CHARS) {
+            Some(shown) => (shown, format!("Switch branch (on {label})")),
+            None => (label, "Switch branch".to_string()),
         };
         let me = cx.entity();
         let me2 = me.clone();
-        Popover::new("branch-popover")
+        let popover = Popover::new("branch-popover")
             .anchor(Anchor::TopRight)
             .open(self.open)
             .on_open_change(move |open, window, cx| me.update(cx, |this, cx| this.set_open(*open, window, cx)))
@@ -230,7 +387,14 @@ impl Render for BranchPicker {
                         d.child(div().id("branch-error").max_h(px(120.)).overflow_y_scroll().px(px(4.)).text_size(px(12.)).text_color(c(theme::RED)).child(e))
                     })
                     .child(list)
-            })
-            .into_any_element()
+            });
+        Some(popover.into_any_element())
+    }
+}
+
+impl Render for BranchPicker {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let repository = self.repository_button(cx);
+        div().flex().items_center().gap(px(4.)).children(repository).children(self.branch_button(cx))
     }
 }

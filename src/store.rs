@@ -93,6 +93,9 @@ fn no_path(p: &Path) -> bool {
 pub struct Section {
     pub id: String,
     pub name: String,
+    /// A workspace's colour. Its projects have none of their own (see `Workspace::color_of`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
     #[serde(default)]
     pub collapsed: bool,
     /// The `.code-workspace` file it was opened from, whose folders its projects are.
@@ -403,6 +406,17 @@ impl Workspace {
         self.sections.iter().any(|s| s.id == sid && s.file.is_some())
     }
 
+    /// The colour a project is shown in: its own, or its workspace's, which is one for all its folders.
+    pub fn color_of<'a>(&'a self, group: &'a Group) -> Option<&'a str> {
+        let workspace = self.sections.iter().find(|s| s.file.is_some() && group.section.as_ref() == Some(&s.id));
+        workspace.map_or(group.color.as_deref(), |s| s.color.as_deref())
+    }
+
+    /// The colours of the projects and workspaces there are, for a new one to differ from.
+    pub fn used_colors(&self) -> Vec<Option<String>> {
+        self.groups.iter().map(|g| g.color.clone()).chain(self.sections.iter().map(|s| s.color.clone())).collect()
+    }
+
     /// The folders of its projects, for the list of recent workspaces: those its terminals were opened
     /// in, then those of projects with no terminal. With no project, the one it was opened with.
     pub fn folders(&self) -> Vec<&Path> {
@@ -478,6 +492,15 @@ impl Workspace {
             if s.name.trim().is_empty() {
                 s.name = "Section".into();
             }
+            valid_color(&mut s.color);
+            if s.file.is_none() {
+                s.color = None;
+                continue;
+            }
+            // An older file has a colour for each folder of a workspace, which takes the first's.
+            let folders = self.groups.iter_mut().filter(|g| g.section.as_ref() == Some(&s.id));
+            let first = folders.fold(None, |first, g| first.or(g.color.take()));
+            s.color = s.color.take().or(first);
         }
         let mut live: std::collections::HashSet<String> = self.terminals.iter().map(|t| project_key(&t.group)).collect();
         live.extend(self.groups.iter().map(|g| g.id.clone()));
@@ -817,6 +840,26 @@ mod tests {
         assert_eq!((w.sections[0].name.as_str(), w.sections[0].collapsed), ("Client work", true));
         let old = parse_state(r#"{"workspaces":[{"id":"w","name":"x","terminals":[{"id":"a","cwd":"/p"}]}]}"#);
         assert!(old.workspaces[0].sections.is_empty(), "an older file has no sections");
+    }
+
+    #[test]
+    fn a_workspace_has_one_colour() {
+        let s = parse_state(
+            r#"{"workspaces":[{"id":"w","name":"x","terminals":[{"id":"a","cwd":"/p","group":"g1"}],
+              "groups":[{"id":"g1","name":"api","folder":"/p","color":"green","section":"s1"},{"id":"g2","name":"web","folder":"/q","color":"blue","section":"s1"},
+                        {"id":"g3","name":"blog","folder":"/r","color":"red","section":"s2"},{"id":"g4","name":"docs","folder":"/s","color":"pink","section":"s3"}],
+              "sections":[{"id":"s1","name":"app","file":"/p/app.code-workspace"},{"id":"s2","name":"Heading","color":"cyan"},
+                          {"id":"s3","name":"other","file":"/p/other.code-workspace","color":"violet"}]}]}"#,
+        );
+        let w = &s.workspaces[0];
+        let shown: Vec<Option<&str>> = w.groups.iter().map(|g| w.color_of(g)).collect();
+        assert_eq!(shown, [Some("green"), Some("green"), Some("red"), Some("violet")], "the first folder's in an older file; a heading has none");
+        assert_eq!(w.used_colors().iter().flatten().collect::<Vec<_>>(), ["red", "green", "violet"], "none of it is kept twice");
+        // "None" picked for it stays: no folder has a colour to take any more.
+        let mut none = s.clone();
+        none.workspaces[0].sections[0].color = None;
+        let again = parse_state(&serde_json::to_string(&none).unwrap());
+        assert_eq!(again.workspaces[0].sections[0].color, None);
     }
 
     #[test]

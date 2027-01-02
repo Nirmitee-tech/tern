@@ -95,7 +95,7 @@ checksums, and `--universal` to build one app for Apple silicon and Intel Macs, 
 | `src/chat/view/picker.rs` | Those menus: the list above the field when it begins with `/`, and the model button |
 | `src/chat/mod.rs`, `src/chat/rows.rs`, `src/chat/view.rs` | Reading it in a process of its own (`tern --read-chat`), what is said and done as rows with the files changed, and drawing them with the field to write in |
 | `src/explorer.rs`, `src/search.rs` | The file tree, search, new files and folders |
-| `src/gitpanel.rs`, `src/branches.rs`, `src/git.rs` | Git changes (stage, revert, commit, push), history graph, branch switcher, and running git |
+| `src/gitpanel.rs`, `src/branches.rs`, `src/git.rs` | Git changes (stage, revert, commit, push), history graph, the title bar's repository and branch buttons, worktrees, and running git |
 | `src/trust.rs` | Whether git may run in a folder: the programs its own git settings name, and those the user agreed to (`trusted.json`) |
 | `src/repos.rs` | The Git panel of a workspace: one block per repository, or a project's one panel |
 | `src/conflict.rs` | A file git couldn't merge: which kind of conflict it is, what its tab shows, and the text that keeping a side leaves |
@@ -147,7 +147,8 @@ node tests/complete.mjs                      # Tab reaching the shell, path sugg
 node tests/projects.mjs                      # the tabs layout: projects, tabs, ⌘T, ⌘1…⌘9, a new project, ⇧⌘N, each project's own files and panels
 node tests/drag.mjs                          # dragging projects, sections and tabs, and terminals into groups, with real drags
 node tests/workspaces.mjs                    # a VS Code workspace file: opening it, its folders in Files and Git, following it, closing it, from the Dock icon
-node tests/workspace-terminals.mjs           # where a workspace's terminals start: the folder its file names, or the one picked
+node tests/workspace-terminals.mjs           # where a workspace's terminals start: the folder its file names, or the one picked; its repository picked in the title bar
+node tests/worktrees.mjs                     # a branch opened in a worktree: a new one, one it has, a remote branch, git's refusal; a workspace's colour and menu
 node tests/empty-project.mjs                 # a project with no terminal: it stays in the list, its screen, ⌘T, Close project, a restart
 node tests/focus.mjs                         # Focus Mode: adding tasks, only their terminals as tabs, switching, editing, a closed terminal, a restart, leaving
 node tests/splits.mjs                        # several terminals in one tab: the list, dragging in and out, the dividers, naming, a restart

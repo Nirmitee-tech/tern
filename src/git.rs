@@ -1208,15 +1208,32 @@ pub struct Branch {
     pub name: String,
     pub remote: bool,
     pub current: bool,
+    /// The folder of another worktree of the repository that has it checked out.
+    pub worktree: Option<PathBuf>,
+}
+
+impl Branch {
+    /// What it is called in this repository: a remote branch without its remote's name.
+    fn local(&self) -> &str {
+        match self.name.split_once('/') {
+            Some((_, name)) if self.remote => name,
+            _ => &self.name,
+        }
+    }
 }
 
 /// Local branches, then remote branches that have no local branch of the same name; each most
 /// recently committed first.
 pub fn branches(root: &Path) -> Vec<Branch> {
-    let args = ["for-each-ref", "--sort=-committerdate", "--format=%(refname)%00%(refname:short)%00%(HEAD)", "refs/heads", "refs/remotes"];
+    let args = ["for-each-ref", "--sort=-committerdate", "--format=%(refname)%00%(refname:short)%00%(HEAD)%00%(worktreepath)", "refs/heads", "refs/remotes"];
     let out = git(root).and_then(|mut c| c.args(args).output().ok());
     let Some(out) = out.filter(|o| o.status.success()) else { return vec![] };
-    parse_branches(&String::from_utf8_lossy(&out.stdout))
+    let mut all = parse_branches(&String::from_utf8_lossy(&out.stdout));
+    // git goes on listing a worktree whose folder was deleted.
+    for b in &mut all {
+        b.worktree = b.worktree.take().filter(|dir| dir.is_dir());
+    }
+    all
 }
 
 fn parse_branches(out: &str) -> Vec<Branch> {
@@ -1226,16 +1243,14 @@ fn parse_branches(out: &str) -> Vec<Branch> {
         let mut f = line.split('\0');
         let (Some(full), Some(short)) = (f.next(), f.next()) else { continue };
         let current = f.next() == Some("*");
+        let worktree = f.next().filter(|dir| !dir.is_empty() && !current).map(PathBuf::from);
         if full.starts_with("refs/heads/") {
-            local.push(Branch { name: short.to_string(), remote: false, current });
+            local.push(Branch { name: short.to_string(), remote: false, current, worktree });
         } else if full.starts_with("refs/remotes/") && !full.ends_with("/HEAD") && short.contains('/') {
-            remote.push(Branch { name: short.to_string(), remote: true, current: false });
+            remote.push(Branch { name: short.to_string(), remote: true, current: false, worktree: None });
         }
     }
-    remote.retain(|r| {
-        let bare = r.name.split_once('/').map_or(r.name.as_str(), |(_, b)| b);
-        !local.iter().any(|l| l.name == bare)
-    });
+    remote.retain(|r| !local.iter().any(|l| l.name == r.local()));
     local.extend(remote);
     local
 }
@@ -1245,18 +1260,52 @@ fn parse_branches(out: &str) -> Vec<Branch> {
 pub fn switch(root: &Path, branch: &Branch) -> Result<(), String> {
     let mut c = trusted(root).ok_or(HELD)?;
     if branch.remote {
-        let local = branch.name.split_once('/').map_or(branch.name.as_str(), |(_, b)| b);
-        c.args(["switch", "-c", local, "--track", &branch.name]);
+        c.args(["switch", "-c", branch.local(), "--track", &branch.name]);
     } else {
         c.args(["switch", &branch.name]);
     }
+    done(c, "git couldn't switch branches.")
+}
+
+/// Runs a command; when it fails, the error is what git said, or `silent` when it said nothing.
+fn done(mut c: Command, silent: &str) -> Result<(), String> {
     let out = c.output().map_err(|e| format!("Couldn't run git: {e}"))?;
     if out.status.success() {
         return Ok(());
     }
     let msg = String::from_utf8_lossy(&out.stderr);
     let lines: Vec<&str> = msg.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
-    Err(if lines.is_empty() { "git couldn't switch branches.".to_string() } else { lines.join("\n") })
+    Err(if lines.is_empty() { silent.to_string() } else { lines.join("\n") })
+}
+
+/// Checks a branch out in a new worktree, beside the repository so that its files aren't among the repository's own
+/// (see `worktree_folder`). A remote branch gets a local branch that tracks it. Returns the worktree's folder, or on
+/// failure git's message.
+pub fn add_worktree(root: &Path, branch: &Branch) -> Result<PathBuf, String> {
+    let dir = worktree_folder(&main_worktree(root), branch.local());
+    let mut c = trusted(root).ok_or(HELD)?;
+    c.args(["worktree", "add", "--quiet"]);
+    if branch.remote {
+        c.args(["--track", "-b", branch.local()]);
+    }
+    c.arg("--").arg(&dir).arg(&branch.name);
+    done(c, "git couldn't make the worktree.").map(|()| dir)
+}
+
+/// Where the worktree of a branch goes: `app-worktrees/feature-login` beside `app`, for `feature/login`.
+fn worktree_folder(repository: &Path, branch: &str) -> PathBuf {
+    repository.with_file_name(format!("{}-worktrees", crate::paths::file_name(repository))).join(branch.replace('/', "-"))
+}
+
+/// The folder a repository was cloned to: `root` itself, unless `root` is one of its other worktrees. git lists it first,
+/// but for a submodule as a folder inside another `.git`, so it is asked only about a worktree it lists after that.
+fn main_worktree(root: &Path) -> PathBuf {
+    let out = git(root).and_then(|mut c| c.args(["worktree", "list", "--porcelain"]).output().ok());
+    let text = out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+    let mut listed = text.lines().filter_map(|l| l.strip_prefix("worktree ")).map(Path::new);
+    let here = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let first = listed.next();
+    first.filter(|_| listed.any(|dir| dir == here)).map_or_else(|| root.to_path_buf(), Path::to_path_buf)
 }
 
 #[cfg(test)]
@@ -1437,16 +1486,69 @@ mod tests {
 
     #[test]
     fn parses_branches_and_hides_remotes_with_a_local_branch() {
-        let out = "refs/heads/feature\0feature\0 \nrefs/heads/main\0main\0*\nrefs/remotes/origin/HEAD\0origin\0 \nrefs/remotes/origin/main\0origin/main\0 \nrefs/remotes/origin/fix\0origin/fix\0 \n";
+        let out = "refs/heads/feature\0feature\0 \0/w/app-worktrees/feature\nrefs/heads/main\0main\0*\0/w/app\nrefs/remotes/origin/HEAD\0origin\0 \0\nrefs/remotes/origin/main\0origin/main\0 \0\nrefs/remotes/origin/fix\0origin/fix\0 \0\n";
         let b = parse_branches(out);
         assert_eq!(
             b,
             vec![
-                Branch { name: "feature".into(), remote: false, current: false },
-                Branch { name: "main".into(), remote: false, current: true },
-                Branch { name: "origin/fix".into(), remote: true, current: false },
+                Branch { name: "feature".into(), remote: false, current: false, worktree: Some("/w/app-worktrees/feature".into()) },
+                Branch { name: "main".into(), remote: false, current: true, worktree: None },
+                Branch { name: "origin/fix".into(), remote: true, current: false, worktree: None },
             ]
         );
+    }
+
+    #[test]
+    fn a_worktree_goes_beside_the_repository() {
+        assert_eq!(worktree_folder(Path::new("/w/app"), "fix"), PathBuf::from("/w/app-worktrees/fix"));
+        assert_eq!(worktree_folder(Path::new("/w/app"), "feature/log/in"), PathBuf::from("/w/app-worktrees/feature-log-in"), "one folder, not three");
+    }
+
+    /// Worktrees of a scratch repository: of a local branch, a remote one, from another worktree, and where git refuses.
+    #[test]
+    fn opens_branches_in_worktrees() {
+        let work = std::env::temp_dir().canonicalize().unwrap().join(format!("tern-worktrees-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&work);
+        let dir = work.join("app");
+        std::fs::create_dir_all(&dir).unwrap();
+        let sh = |at: &Path, args: &[&str]| {
+            let out = Command::new("git").arg("-C").arg(at).args(["-c", "user.email=t@t", "-c", "user.name=T"]).args(args).output().unwrap();
+            assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        };
+        sh(&dir, &["init", "-q", "-b", "main"]);
+        std::fs::write(dir.join("a.txt"), "a\n").unwrap();
+        sh(&dir, &["add", "."]);
+        sh(&dir, &["commit", "-qm", "first"]);
+        for branch in ["feature/login", "second", "gone"] {
+            sh(&dir, &["branch", branch]);
+        }
+        sh(&dir, &["config", "remote.origin.url", "/nowhere"]);
+        sh(&dir, &["config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"]);
+        sh(&dir, &["update-ref", "refs/remotes/origin/far", "HEAD"]);
+        let find = |name: &str| branches(&dir).into_iter().find(|b| b.name == name).unwrap();
+        let beside = work.join("app-worktrees");
+
+        let login = add_worktree(&dir, &find("feature/login")).unwrap();
+        assert_eq!(login, beside.join("feature-login"));
+        assert!(login.join("a.txt").is_file() && head(&login).1.as_deref() == Some("feature/login"));
+        assert_eq!(head(&dir).1.as_deref(), Some("main"), "the repository stays on its branch");
+        assert_eq!(find("feature/login").worktree, Some(login.clone()), "the list says where it is");
+        assert!(find("main").worktree.is_none() && find("second").worktree.is_none());
+        let again = add_worktree(&dir, &find("feature/login")).unwrap_err();
+        assert!(again.contains("already"), "{again}");
+
+        // From that worktree, another goes beside the repository too.
+        assert_eq!(add_worktree(&login, &find("second")).unwrap(), beside.join("second"));
+        // A remote branch becomes a local one that tracks it.
+        let far = add_worktree(&dir, &find("origin/far")).unwrap();
+        assert_eq!((far.clone(), head(&far).1.as_deref()), (beside.join("far"), Some("far")));
+        assert!(branches(&dir).iter().all(|b| b.name != "origin/far"));
+        // A worktree whose folder was deleted isn't offered, and git says what is wrong with making it again.
+        let gone = add_worktree(&dir, &find("gone")).unwrap();
+        std::fs::remove_dir_all(&gone).unwrap();
+        assert_eq!(find("gone").worktree, None);
+        assert!(add_worktree(&dir, &find("gone")).unwrap_err().contains("missing"));
+        let _ = std::fs::remove_dir_all(&work);
     }
 
     #[test]
