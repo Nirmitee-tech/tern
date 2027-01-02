@@ -167,6 +167,22 @@ impl Owner {
         }
     }
 
+    /// Its row in the project list.
+    fn target(&self) -> Target {
+        match self {
+            Owner::Project(group) => Target::Project(group.clone()),
+            Owner::Workspace(sid) => Target::Section(sid.clone()),
+        }
+    }
+
+    /// That row being dragged.
+    fn dragged(&self) -> Dragged {
+        match self {
+            Owner::Project(group) => Dragged::Project(group.clone()),
+            Owner::Workspace(sid) => Dragged::Section(sid.clone()),
+        }
+    }
+
     fn from_key(key: &str) -> Owner {
         match key.strip_prefix(WORKSPACE_KEY) {
             Some(sid) => Owner::Workspace(sid.to_string()),
@@ -183,6 +199,13 @@ struct PaneRoots {
     active: PathBuf,
     /// What the workspace and its folders are called, when one is shown.
     workspace: Option<Names>,
+}
+
+/// A workspace's repository picked in the title bar, by the project of its folder. It holds while the terminal on
+/// screen, and the folder that terminal is in, are those it was picked over.
+struct Pick {
+    folder: String,
+    over: (Option<String>, Option<String>),
 }
 
 /// The project folder a new terminal is opened on, which its panels show.
@@ -271,9 +294,10 @@ pub struct WorkspaceView {
     idle: HashSet<String>,
     /// Each workspace's file (by section id) as it was last read.
     file_seen: HashMap<String, FileSeen>,
-    /// The project of the folder last picked in each workspace (by section id), in the list or by one of its
-    /// terminals.
+    /// The project of the folder the panels were last on in each workspace (by section id).
     recent_folder: HashMap<String, String>,
+    /// The repository picked in each workspace (by section id), while it holds.
+    picked: HashMap<String, Pick>,
     branch: Entity<BranchPicker>,
     focus: FocusHandle,
     git_count: Option<usize>,
@@ -383,6 +407,15 @@ impl WorkspaceView {
                         t.update(cx, |t, cx| t.refresh_branch(cx));
                     }
                 }
+                BranchEvent::Picked(root) => {
+                    let root = root.clone();
+                    this.later(cx, move |this, window, cx| this.pick_repository(&root, window, cx));
+                }
+                // A project of its own, as its folder is not one the workspace's file lists.
+                BranchEvent::Worktree(dir) => {
+                    let dir = dir.clone();
+                    this.later(cx, move |this, window, cx| this.show_folder(&dir, window, cx));
+                }
             }),
             cx.observe_window_bounds(window, |this, window, cx| {
                 if let WindowBounds::Windowed(b) = window.window_bounds() {
@@ -446,6 +479,7 @@ impl WorkspaceView {
             idle,
             file_seen: HashMap::new(),
             recent_folder: HashMap::new(),
+            picked: HashMap::new(),
             branch,
             focus: cx.focus_handle(),
             git_count: None,
@@ -746,11 +780,8 @@ impl WorkspaceView {
                         this.git_count = *n;
                         cx.notify();
                     }
-                    GitPanelEvent::Head(label) if shown => {
-                        let label = label.clone();
-                        this.branch.update(cx, |b, cx| b.set_label(label, cx));
-                    }
-                    GitPanelEvent::Count(_) | GitPanelEvent::Head(_) | GitPanelEvent::ShowAlone => {}
+                    GitPanelEvent::Head if shown => this.sync_branch(cx),
+                    GitPanelEvent::Count(_) | GitPanelEvent::Head | GitPanelEvent::ShowAlone => {}
                     GitPanelEvent::Changed => {
                         let _ = ed.update(cx, |ed, cx| ed.refresh_diffs(cx));
                     }
@@ -977,9 +1008,6 @@ impl WorkspaceView {
             (st.group.clone(), st.id.clone())
         };
         if let Owner::Workspace(sid) = self.owner_of(&group) {
-            if let Some(folder) = group.clone().filter(|g| *g != sid) {
-                self.recent_folder.insert(sid.clone(), folder);
-            }
             self.recent_ws.insert(sid, id.clone());
         }
         if let Some(split) = self.ws.splits.iter_mut().find(|s| s.contains(&id)) {
@@ -1028,20 +1056,12 @@ impl WorkspaceView {
     /// The colour of the project on screen (its group), which this window uses as its accent; None
     /// for the theme's own.
     fn accent(&self, cx: &App) -> Option<theme::Token> {
-        let gid = self.shown_project(cx).flatten()?;
-        self.ws.groups.iter().find(|g| g.id == gid).and_then(|g| g.color.as_deref()).and_then(theme::tab_color)
+        self.color_of(&self.shown_project(cx)?).and_then(theme::tab_color)
     }
 
-    /// The colour a project's rows draw what runs in it with: its own colour, or the theme's accent
-    /// when it has none. Not the window's accent, which is the shown project's colour and would
-    /// give every project's rows that one project's colour.
-    fn project_hue(&self, group: &Option<String>) -> Hsla {
-        rgb(self.project_hue_rgb(group)).into()
-    }
-
-    fn project_hue_rgb(&self, group: &Option<String>) -> u32 {
-        let own = group.as_ref().and_then(|g| self.ws.groups.iter().find(|x| &x.id == g)).and_then(|g| g.color.as_deref()).and_then(theme::tab_color);
-        own.map(theme::hex).unwrap_or_else(theme::own_accent)
+    /// The colour a project is shown in: its own, or its workspace's.
+    fn color_of(&self, project: &Option<String>) -> Option<&str> {
+        self.group(project).and_then(|g| self.ws.color_of(g))
     }
 
     /// The component library's accent (the editor's caret, switches) is one for the whole app: it
@@ -1052,16 +1072,44 @@ impl WorkspaceView {
         }
     }
 
-    /// The project whose folder the panels are on: the one on screen, or while one of a workspace's own
-    /// terminals is, the folder of the workspace that terminal has gone into, else the one last picked.
+    /// The project whose folder the panels are on: the one on screen, or in a workspace the folder picked in the
+    /// title bar, else that of the terminal on screen, else the one they were last on.
     fn folder_project(&self, cx: &App) -> Option<Option<String>> {
         let project = self.shown_project(cx)?;
-        let Some(sid) = project.clone().filter(|_| self.is_own(&project)) else { return Some(project) };
-        let folders = || self.folders_of(&sid);
-        let cwd = self.active.and_then(|i| self.terminals.get(i)).map(|t| t.read(cx).info.cwd.clone());
-        let entered = cwd.and_then(|cwd| folders().filter(|g| cwd.starts_with(&g.folder)).max_by_key(|g| g.folder.components().count()));
-        let picked = || folders().find(|g| self.recent_folder.get(&sid) == Some(&g.id));
-        entered.or_else(picked).or_else(|| folders().next()).map(|g| Some(g.id.clone()))
+        let Owner::Workspace(sid) = self.owner_of(&project) else { return Some(project) };
+        let over = self.picked_over(&sid, cx);
+        let picked = self.picked.get(&sid).filter(|p| p.over == over).map(|p| &p.folder);
+        let find = |id: Option<&String>| self.folders_of(&sid).find(|g| Some(&g.id) == id);
+        let found = find(picked).or_else(|| find(over.1.as_ref())).or_else(|| find(self.recent_folder.get(&sid)));
+        found.or_else(|| self.folders_of(&sid).next()).map(|g| Some(g.id.clone()))
+    }
+
+    /// What a pick in the title bar holds over: the terminal on screen, and the folder of the workspace `sid` it is in.
+    /// That is its project's, or for one of the workspace's own terminals the one it has gone into.
+    fn picked_over(&self, sid: &str, cx: &App) -> (Option<String>, Option<String>) {
+        let Some(t) = self.active.and_then(|i| self.terminals.get(i)).map(|t| t.read(cx)) else {
+            // In Focus Mode a task can be on a folder with no terminal on screen.
+            return (None, self.ws.focus.shown_task().filter(|_| self.ws.focus.on).map(|t| t.project.clone()));
+        };
+        let folder = if self.is_own(&t.state.group) { self.folder_at(sid, &t.info.cwd).map(|g| g.id.clone()) } else { t.state.group.clone() };
+        (Some(t.state.id.clone()), folder)
+    }
+
+    /// The folder of the workspace `sid` that `dir` is in.
+    fn folder_at<'a>(&'a self, sid: &'a str, dir: &std::path::Path) -> Option<&'a Group> {
+        self.folders_of(sid).filter(|g| dir.starts_with(&g.folder)).max_by_key(|g| g.folder.components().count())
+    }
+
+    /// Put the branch button and the panels' buttons on another of the shown workspace's repositories. No terminal
+    /// and no branch changes.
+    fn pick_repository(&mut self, root: &std::path::Path, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(sid) = self.shown_workspace(cx) else { return };
+        let folders = self.pane_roots(cx).map(|r| r.folders).unwrap_or_default();
+        let Some(folder) = folders.into_iter().find(|(r, _)| r == root).and_then(|(_, project)| project) else { return };
+        let over = self.picked_over(&sid, cx);
+        self.picked.insert(sid, Pick { folder, over });
+        self.sync_panels(window, cx);
+        cx.notify();
     }
 
     /// The shown pane's folders: a project's one, or each of a workspace's, as its file lists them. A
@@ -1093,9 +1141,19 @@ impl WorkspaceView {
     /// Point the file browser and the Git panel at the active terminal's project, or at every
     /// project of its workspace.
     fn sync_panels(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(sid) = self.shown_workspace(cx) {
+            // A pick ends with what it was picked over, also when that is on screen again later.
+            let over = self.picked_over(&sid, cx);
+            if self.picked.get(&sid).is_some_and(|p| p.over != over) {
+                self.picked.remove(&sid);
+            }
+            if let Some(folder) = self.folder_project(cx).flatten() {
+                self.recent_folder.insert(sid, folder);
+            }
+        }
         let Some(PaneRoots { folders, active: root, workspace }) = self.pane_roots(cx) else {
             // No project is left in the window: no branch to show, and nothing to watch.
-            self.branch.update(cx, |b, cx| b.set_label(None, cx));
+            self.branch.update(cx, |b, cx| b.show(None, vec![], cx));
             self.watch_repos(vec![], cx);
             return;
         };
@@ -1104,10 +1162,16 @@ impl WorkspaceView {
         self.pane.explorer.update(cx, |ex, cx| ex.set_roots(folders.clone(), root.clone(), workspace.clone(), cx));
         self.branch.update(cx, |b, cx| b.set_root(root.clone(), cx));
         self.pane.git.update(cx, |g, cx| g.set_roots(folders.clone(), root, workspace, window, cx));
-        // The branch as last read, until the panel reads it again: a pane shown again has it already.
-        let head = self.pane.git.read(cx).title_head(cx);
-        self.branch.update(cx, |b, cx| b.set_label(head, cx));
+        self.sync_branch(cx);
         self.watch_repos(folders, cx);
+    }
+
+    /// The title bar's branch and repositories as the Git panel last read them, until it reads them again: a pane
+    /// shown again has them already.
+    fn sync_branch(&self, cx: &mut Context<Self>) {
+        let git = self.pane.git.read(cx);
+        let (head, repositories) = (git.title_head(cx), git.repositories(cx));
+        self.branch.update(cx, |b, cx| b.show(head, repositories, cx));
     }
 
     /// Follow changes in the repositories `folders` are in, whatever makes them.
@@ -1527,8 +1591,7 @@ impl WorkspaceView {
 
     /// A new group for a project whose folder is `folder`.
     fn create_group(&mut self, name: String, folder: PathBuf) -> String {
-        let used: Vec<Option<String>> = self.ws.groups.iter().map(|g| g.color.clone()).collect();
-        let group = Group { id: new_id(), name, color: Some(theme::next_group_color(&used)), section: None, folder, root: None };
+        let group = Group { id: new_id(), name, color: Some(theme::next_group_color(&self.ws.used_colors())), section: None, folder, root: None };
         let id = group.id.clone();
         self.ws.groups.push(group);
         id
@@ -1684,6 +1747,15 @@ impl WorkspaceView {
         cx.notify();
     }
 
+    fn set_workspace_color(&mut self, sid: &str, color: Option<String>, cx: &mut Context<Self>) {
+        if let Some(s) = self.ws.sections.iter_mut().find(|s| s.id == sid) {
+            s.color = color;
+        }
+        self.sync_component_accent(cx);
+        self.save(cx);
+        cx.notify();
+    }
+
     fn new_terminal_in_group(&mut self, gid: &str, cx: &mut Context<Self>) {
         self.new_terminal_in_project(Some(gid.to_string()), cx);
     }
@@ -1712,12 +1784,7 @@ impl WorkspaceView {
             }
             return;
         }
-        let name = self.project_name(&project, cx);
-        let message = match (remove, members.len()) {
-            (false, 1) => format!("Close the terminal in {name}?"),
-            (false, n) => format!("Close the {n} terminals in {name}?"),
-            (true, n) => close_question(&name, n),
-        };
+        let message = close_question(&self.project_name(&project, cx), members.len(), remove);
         self.ask_to_close(message, members, window, cx, move |this, members, window, cx| {
             // The terminals in no group become one, which is what is removed.
             let gid = if remove { project.or_else(|| this.keep_loose(cx)) } else { None };
@@ -1728,23 +1795,27 @@ impl WorkspaceView {
         });
     }
 
-    /// Close a workspace: its terminals, after asking, and its folders, which leave the list. Its file
-    /// stays as it is.
-    fn close_workspace(&mut self, sid: &str, window: &mut Window, cx: &mut Context<Self>) {
+    /// Close every terminal in a workspace, after asking. The workspace stays in the list; `remove` takes it
+    /// out too, with its folders. Its file stays as it is.
+    fn close_workspace(&mut self, sid: &str, remove: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(name) = self.section_name(sid).filter(|_| self.ws.is_workspace(sid)) else { return };
         let members: Vec<Entity<TerminalView>> = self.section_members(sid, cx).into_iter().map(|i| self.terminals[i].clone()).collect();
+        let question = close_question(&name, members.len(), remove);
         let sid = sid.to_string();
-        let remove = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+        let leave = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            if !remove {
+                return;
+            }
             let folders: Vec<String> = this.ws.groups.iter().filter(|g| g.section.as_ref() == Some(&sid)).map(|g| g.id.clone()).collect();
             this.remove_projects(&folders, window, cx);
         };
         if members.is_empty() {
-            remove(self, window, cx);
+            leave(self, window, cx);
             return;
         }
-        self.ask_to_close(close_question(&name, members.len()), members, window, cx, move |this, members, window, cx| {
+        self.ask_to_close(question, members, window, cx, move |this, members, window, cx| {
             this.remove_terminals(&members, cx);
-            remove(this, window, cx);
+            leave(this, window, cx);
         });
     }
 
@@ -1838,13 +1909,9 @@ impl WorkspaceView {
         Tally::of(members.iter().filter_map(|&i| self.terminals.get(i)).map(|t| t.read(cx).status))
     }
 
-    /// The dots of a section's terminals that have no row to show them: all while its projects are folded
-    /// away, else a workspace's own.
+    /// The dots of a section's terminals while its projects, which show them, are folded away.
     fn section_dots(&self, section: &Section, cx: &App) -> Option<Div> {
-        let members = match section.collapsed {
-            true => self.section_members(&section.id, cx),
-            false => self.project_members(&Some(section.id.clone()), cx),
-        };
+        let members = if section.collapsed { self.section_members(&section.id, cx) } else { vec![] };
         ui::status_dots(self.tally(&members, cx))
     }
 
@@ -1959,6 +2026,55 @@ impl WorkspaceView {
         }
     }
 
+    fn owner_name(&self, owner: &Owner, cx: &App) -> String {
+        match owner {
+            Owner::Project(group) => self.project_name(group, cx),
+            Owner::Workspace(sid) => self.section_name(sid).unwrap_or_default(),
+        }
+    }
+
+    /// The colour an owner's row shows: a project's, or a workspace's.
+    fn owner_color(&self, owner: &Owner) -> Option<&str> {
+        match owner {
+            Owner::Project(group) => self.color_of(group),
+            Owner::Workspace(sid) => self.ws.sections.iter().find(|s| &s.id == sid).and_then(|s| s.color.as_deref()),
+        }
+    }
+
+    /// The folder and branch an owner's row shows: those of the terminal it shows, or with none the folder a
+    /// project keeps, or the one a workspace's file is in.
+    fn owner_place(&self, owner: &Owner, cx: &App) -> Option<(PathBuf, Option<String>)> {
+        let sid = match owner {
+            Owner::Project(group) => return self.project_place(group, cx),
+            Owner::Workspace(sid) => sid,
+        };
+        if let Some(i) = self.workspace_tab(sid, cx) {
+            let info = &self.terminals[i].read(cx).info;
+            return Some((info.cwd.clone(), info.branch.clone()));
+        }
+        let file = self.ws.sections.iter().find(|s| &s.id == sid)?.file.as_ref()?;
+        Some((file.parent().unwrap_or(file).to_path_buf(), None))
+    }
+
+    /// The text field in an owner's row while it is being renamed.
+    fn owner_rename(&self, owner: &Owner) -> Option<&Entity<InputState>> {
+        match (&self.rename, owner) {
+            (Some(Rename::Group(id, input)), Owner::Project(Some(gid))) if id == gid => Some(input),
+            (Some(Rename::Section(id, input)), Owner::Workspace(sid)) if id == sid => Some(input),
+            _ => None,
+        }
+    }
+
+    /// A click on an owner's row shows it, and a second one renames it.
+    fn click_owner(&mut self, owner: &Owner, clicks: usize, window: &mut Window, cx: &mut Context<Self>) {
+        match owner {
+            Owner::Project(Some(gid)) if clicks >= 2 => self.start_rename_group(gid, window, cx),
+            Owner::Workspace(sid) if clicks >= 2 => self.start_rename_section(sid, window, cx),
+            Owner::Project(project) => self.select_project(project.clone(), window, cx),
+            Owner::Workspace(sid) => self.select_workspace(sid, window, cx),
+        }
+    }
+
     /// The terminals on screen as tabs: the shown project's, or its workspace's; in Focus Mode the shown
     /// task's. ⌥⌘1…⌥⌘9 and ⇧⌘[ / ⇧⌘] move through the tabs they make (`tabs`).
     fn shown_members(&self, cx: &App) -> Vec<usize> {
@@ -2029,14 +2145,16 @@ impl WorkspaceView {
             }
             return;
         };
-        // In one of its folders it is that folder's, with its colour and row; else the workspace's own.
-        let folder = self.folders_of(sid).filter(|g| dir.starts_with(&g.folder)).max_by_key(|g| g.folder.components().count());
-        let (project, on) = match folder.map(|g| (g.id.clone(), g.folder.clone())) {
-            Some((gid, folder)) => (Some(gid), Some(folder)),
-            None => (self.own_group(sid, &dir), None),
-        };
+        let project = self.group_at(sid, &dir);
+        let on = self.group_folder(&project).filter(|_| !self.is_own(&project));
         let at = self.project_end(&project, cx);
         self.add_terminal(dir, on.map(OpenOn::from), project, at, cx);
+    }
+
+    /// The project for a terminal of a workspace in `dir`: that of the folder `dir` is in, else the workspace's own.
+    fn group_at(&mut self, sid: &str, dir: &std::path::Path) -> Option<String> {
+        let folder = self.folder_at(sid, dir).map(|g| g.id.clone());
+        folder.or_else(|| self.own_group(sid, dir))
     }
 
     /// Ask which of a workspace's folders a new terminal starts in; Enter picks the one the panels are on.
@@ -2240,7 +2358,7 @@ impl WorkspaceView {
                     let members = self.section_members(&sid, cx);
                     return Some(RailEntry {
                         name: self.section_name(&sid).unwrap_or_default(),
-                        color: None,
+                        color: self.color_of(&group).and_then(theme::tab_color),
                         active,
                         count: members.len(),
                         tally: self.tally(&members, cx),
@@ -2248,10 +2366,9 @@ impl WorkspaceView {
                     });
                 }
                 let members = self.project_members(&group, cx);
-                let found = group.as_ref().and_then(|g| self.ws.groups.iter().find(|x| &x.id == g));
                 Some(RailEntry {
                     name: self.project_name(&group, cx),
-                    color: found.and_then(|g| g.color.as_deref()).and_then(theme::tab_color),
+                    color: self.color_of(&group).and_then(theme::tab_color),
                     active,
                     count: members.len(),
                     tally: self.tally(&members, cx),
@@ -2547,7 +2664,14 @@ impl WorkspaceView {
     fn move_to_new_section(&mut self, project: Option<String>, cx: &mut Context<Self>) {
         let gid = self.as_group(project, cx);
         let sid = new_id();
-        self.ws.sections.push(Section { id: sid.clone(), name: "New section".into(), collapsed: false, file: None, terminals: Default::default() });
+        self.ws.sections.push(Section {
+            id: sid.clone(),
+            name: "New section".into(),
+            color: None,
+            collapsed: false,
+            file: None,
+            terminals: Default::default(),
+        });
         self.file_project(Some(gid), Some(sid.clone()), cx);
         self.after_group_change(cx);
         self.later(cx, move |this, window, cx| this.start_rename_section(&sid, window, cx));
@@ -2592,19 +2716,13 @@ impl WorkspaceView {
     /// (down a row on the left, across a tab or a project on top) the pointer is.
     fn drop_side(&self, dragged: &Dragged, target: &Target, frac: f32, cx: &App) -> Option<Side> {
         let half = if frac < 0.5 { Side::Before } else { Side::After };
-        let workspace = |s: &String| self.ws.sections.iter().find(|x| &x.id == s).filter(|x| x.file.is_some());
         let group_of = |id: &str| self.term_ix(id, cx).and_then(|i| self.terminals[i].read(cx).state.group.clone());
         match (dragged, target) {
-            // A workspace's folders are its file's: none is dragged out, and nothing in beside them.
-            (Dragged::Project(p), _) if self.in_workspace(p) => None,
             (_, Target::End) => Some(Side::After),
-            // A project next to another (joining its section), into a section, or next to a workspace.
-            (Dragged::Project(p), Target::Project(q)) => (p != q && !self.in_workspace(q)).then_some(half),
-            (Dragged::Project(_), Target::Section(s)) => match workspace(s) {
-                None => Some(Side::Into),
-                // Below its name is among its folders, unless they are folded away.
-                Some(s) => Some(half).filter(|h| *h == Side::Before || s.collapsed),
-            },
+            // A project next to another (joining its section), into a section, or next to a workspace, whose
+            // folders are its file's.
+            (Dragged::Project(p), Target::Project(q)) => (p != q).then_some(half),
+            (Dragged::Project(_), Target::Section(s)) => Some(if self.ws.is_workspace(s) { half } else { Side::Into }),
             // A section next to another, or next to a project in no section.
             (Dragged::Section(s), Target::Section(t)) => (s != t).then_some(half),
             (Dragged::Section(_), Target::Project(q)) => self.section_of(q).is_none().then_some(half),
@@ -2612,6 +2730,9 @@ impl WorkspaceView {
             (Dragged::Term(id), Target::Term(t)) => (id != t).then_some(half),
             (Dragged::Term(id), Target::Pane(t)) => (!self.tab_ids(id).contains(t)).then_some(half),
             (Dragged::Term(id) | Dragged::Pane(id), Target::Project(q)) => (group_of(id) != *q).then_some(Side::Into),
+            (Dragged::Term(id) | Dragged::Pane(id), Target::Section(s)) => {
+                (self.ws.is_workspace(s) && self.section_of(&group_of(id)).as_ref() != Some(s)).then_some(Side::Into)
+            }
             // One of a tab's terminals out of it, also next to the tab itself, or to another place in it.
             (Dragged::Pane(_), Target::Term(_)) => Some(half),
             (Dragged::Pane(id), Target::Pane(t)) => (id != t).then_some(half),
@@ -2729,7 +2850,7 @@ impl WorkspaceView {
         }
     }
 
-    /// Drop a tab, with its terminals `ids`, beside another tab, into the shown one, on a project, or past
+    /// Drop a tab, with its terminals `ids`, beside another tab, into the shown one, on a project or workspace, or past
     /// the end of the project list, where it becomes a project of its own.
     fn drop_tab(&mut self, ids: Vec<String>, target: &Target, side: Side, cx: &mut Context<Self>) {
         let moving: Vec<usize> = ids.iter().filter_map(|id| self.term_ix(id, cx)).collect();
@@ -2739,7 +2860,11 @@ impl WorkspaceView {
             Target::Term(t) => self.term_ix(t, cx).and_then(|i| self.terminals[i].read(cx).state.group.clone()),
             Target::Project(q) => q.clone(),
             Target::Pane(at) => return self.join_tab(ids, at, side, cx),
-            // Tabs aren't dropped on sections or tasks (see `drop_side`).
+            Target::Section(sid) if self.ws.is_workspace(sid) => {
+                let root = self.terminals[first].read(cx).root();
+                self.group_at(sid, &root)
+            }
+            // Tabs aren't dropped on headings or tasks (see `drop_side`).
             Target::Section(_) | Target::Task(_) => return,
             Target::End => {
                 if current.is_some() && self.project_members(&current, cx).iter().all(|i| moving.contains(i)) && !self.in_workspace(&current) {
@@ -2754,7 +2879,7 @@ impl WorkspaceView {
         // its place in the list.
         let to = match (target, side) {
             (Target::Term(t), _) => self.tab_start(t, cx).map(|i| (i, side != Side::Before)),
-            (Target::Project(q), _) => self.joins_at(q, cx),
+            (Target::Project(_) | Target::Section(_), _) => self.joins_at(&group, cx),
             _ => None,
         };
         for &ix in &moving {
@@ -2986,11 +3111,11 @@ impl WorkspaceView {
             "projects": self.projects(cx).iter().map(|p| serde_json::json!({
                 "group": p, "name": self.project_name(p, cx), "count": self.project_members(p, cx).len(),
                 "dots": self.tally(&self.project_members(p, cx), cx).0.iter().filter(|(_, n)| *n > 0).map(|(s, n)| format!("{n} {s:?}")).collect::<Vec<_>>().join(", "),
-                "hue": format!("#{:06x}", self.project_hue_rgb(p)),
+                "hue": format!("#{:06x}", hue_rgb(self.color_of(p))),
                 "active": self.shown_project(cx).as_ref() == Some(p),
                 "section": self.section_of(p).and_then(|s| self.ws.sections.iter().find(|x| x.id == s)).map(|s| s.name.clone()),
             })).collect::<Vec<_>>(),
-            "sections": self.sections(cx).iter().map(|s| serde_json::json!({"id": s.id, "name": s.name, "collapsed": s.collapsed, "file": s.file})).collect::<Vec<_>>(),
+            "sections": self.sections(cx).iter().map(|s| serde_json::json!({"id": s.id, "name": s.name, "color": s.color, "collapsed": s.collapsed, "file": s.file})).collect::<Vec<_>>(),
             // Rows of the project list and the tab bar's tabs where they were last drawn, for drags.
             "rail": self.test_rects(&self.rail_rows, &self.rail_scroll, cx),
             "tabRects": self.test_rects(&self.tab_rows, &self.tab_scroll, cx),
@@ -3155,15 +3280,22 @@ impl WorkspaceView {
                             _ => self.new_terminal_in_project(p, cx),
                         }
                     }
-                    op @ ("toggle_section" | "rename_section" | "remove_section" | "select_section" | "close_workspace") => {
-                        // As a section's header, its chevron and its menu do, by its place in the list.
+                    op @ ("toggle_section"
+                    | "rename_section"
+                    | "remove_section"
+                    | "select_section"
+                    | "close_workspace"
+                    | "close_workspace_terminals"
+                    | "color_workspace") => {
+                        // As a section's header and its menu do, or a workspace's row, by its place in the list.
                         let ix = req["section"].as_u64().unwrap_or(0) as usize;
                         let Some(sid) = self.sections(cx).get(ix).map(|s| s.id.clone()) else { return serde_json::json!({"error": "no such section"}) };
                         match op {
                             "toggle_section" => self.toggle_section(&sid, cx),
                             "rename_section" => self.start_rename_section(&sid, window, cx),
                             "select_section" => self.select_workspace(&sid, window, cx),
-                            "close_workspace" => self.close_workspace(&sid, window, cx),
+                            "close_workspace" | "close_workspace_terminals" => self.close_workspace(&sid, op == "close_workspace", window, cx),
+                            "color_workspace" => self.set_workspace_color(&sid, req["value"].as_str().map(String::from), cx),
                             _ => self.remove_section(&sid, cx),
                         }
                     }
@@ -3274,14 +3406,15 @@ impl WorkspaceView {
                 ok
             }
             "branch" => {
-                // The branch button: "open" (true/false) or "switch" (name).
+                // The branch button: "open" (true/false), "switch" (name) or "worktree" (name); and the repository
+                // button before it: "pick" (name; with none, open its list).
                 let name = req["value"].as_str().unwrap_or("").to_string();
                 match req["op"].as_str().unwrap_or("") {
                     "open" => {
                         let open = req["value"].as_bool().unwrap_or(true);
                         self.branch.update(cx, |b, cx| b.set_open(open, window, cx));
                     }
-                    "switch" => self.branch.update(cx, |b, cx| b.test_switch(&name, cx)),
+                    op @ ("switch" | "worktree" | "pick") => self.branch.update(cx, |b, cx| b.test_op(op, &name, cx)),
                     _ => return serde_json::json!({"error": "unknown branch op"}),
                 }
                 ok
@@ -3932,81 +4065,58 @@ impl WorkspaceView {
             .into_any_element()
     }
 
-    /// The project list's rows: projects in order; a section's header comes where its first
-    /// project is, its projects after it. `top` draws them for the bar along the top.
+    /// The project list's rows: projects in order, a workspace as one; a section's header comes where its
+    /// first project is, its projects after it. `top` draws them for the bar along the top.
     fn project_rows(&mut self, top: bool, cx: &mut Context<Self>) -> Vec<(Target, AnyElement)> {
+        let shown = self.shown_project(cx).map(|p| self.owner_of(&p));
         let active = self.shown_project(cx);
         let projects = self.projects(cx);
         // Places in the list for ⌘1…⌘9 (a workspace is one), named in the bar's tooltips.
         let places: Vec<Target> = if top { self.rail_entries(cx).into_iter().map(|e| e.target).collect() } else { vec![] };
         let mut seen = HashSet::new();
         let mut rows: Vec<(Target, AnyElement)> = vec![];
-        let project = |this: &Self, q: &Option<String>, in_section: bool, cx: &mut Context<Self>| {
-            // A workspace's projects are not marked: the workspace is what is shown.
-            let is_active = active.as_ref() == Some(q) && matches!(this.owner_of(q), Owner::Project(_));
+        let row = |this: &Self, owner: Owner, in_section: bool, cx: &mut Context<Self>| {
+            let (target, is_shown) = (owner.target(), shown.as_ref() == Some(&owner));
             let el = if top {
-                let n = places.iter().position(|t| *t == Target::Project(q.clone())).unwrap_or(usize::MAX);
-                this.project_chip(q, is_active, in_section, n, cx)
+                let n = places.iter().position(|t| *t == target).unwrap_or(usize::MAX);
+                this.project_chip(&owner, is_shown, in_section, n, cx)
             } else {
-                this.project_item(q, is_active, in_section, cx)
+                this.project_item(&owner, is_shown, in_section, cx)
             };
-            (Target::Project(q.clone()), el)
+            (target, el)
         };
         for p in &projects {
-            match self.section_of(p).and_then(|s| self.ws.sections.iter().find(|x| x.id == s).cloned()) {
-                Some(section) => {
-                    if !seen.insert(section.id.clone()) {
-                        continue;
-                    }
-                    // A workspace's own terminals are its name's, which they are marked on.
-                    let members: Vec<&Option<String>> =
-                        projects.iter().filter(|q| self.section_of(q).as_deref() == Some(&section.id) && !self.is_own(q)).collect();
-                    let has_active = active.as_ref().is_some_and(|a| self.section_of(a).as_deref() == Some(&section.id));
-                    let header = if top {
-                        self.section_chip(&section, members.len(), has_active, cx)
-                    } else {
-                        self.section_header(&section, members.len(), has_active, cx)
-                    };
-                    rows.push((Target::Section(section.id.clone()), header));
-                    if !section.collapsed {
-                        for q in members {
-                            rows.push(project(self, q, true, cx));
-                        }
-                    }
+            let section = self.section_of(p).and_then(|s| self.ws.sections.iter().find(|x| x.id == s).cloned());
+            let Some(section) = section else {
+                rows.push(row(self, Owner::Project(p.clone()), false, cx));
+                continue;
+            };
+            if !seen.insert(section.id.clone()) {
+                continue;
+            }
+            // Its folders are in Files and Git, so the list doesn't repeat them.
+            if section.file.is_some() {
+                rows.push(row(self, Owner::Workspace(section.id), false, cx));
+                continue;
+            }
+            let members: Vec<&Option<String>> = projects.iter().filter(|q| self.section_of(q).as_deref() == Some(&section.id)).collect();
+            let has_active = active.as_ref().is_some_and(|a| members.contains(&a));
+            let header =
+                if top { self.section_chip(&section, members.len(), has_active, cx) } else { self.section_header(&section, members.len(), has_active, cx) };
+            rows.push((Target::Section(section.id.clone()), header));
+            if !section.collapsed {
+                for q in members {
+                    rows.push(row(self, Owner::Project(q.clone()), true, cx));
                 }
-                None => rows.push(project(self, p, false, cx)),
             }
         }
         rows
     }
 
-    /// The chevron before a section's name. On a workspace it is a button of its own that shows or
-    /// hides the projects, as a click on the name shows the workspace.
-    fn section_chevron(&self, section: &Section, cx: &mut Context<Self>) -> Stateful<Div> {
-        let sid = section.id.clone();
-        let collapsed = section.collapsed;
-        div()
-            .id(SharedString::from(format!("section-fold-{sid}")))
-            .flex_none()
-            .rounded(px(4.))
-            .text_color(c(theme::FAINT))
-            .child(ui::icon(if collapsed { "icons/chevron-right.svg" } else { "icons/chevron-down.svg" }, 12.))
-            .when(section.file.is_some(), |d| {
-                d.hover(|s| s.bg(c(theme::LINE_STRONG)).text_color(c(theme::TEXT)))
-                    .tooltip(ui::tooltip(if collapsed { "Show its folders" } else { "Hide its folders" }))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.toggle_section(&sid, cx);
-                    }))
-            })
-    }
-
-    /// A section's heading in the list on the left. A click shows or hides its projects; on a workspace
-    /// it shows the workspace, and its chevron shows or hides them.
+    /// A section's heading in the list on the left. A click shows or hides its projects.
     fn section_header(&self, section: &Section, count: usize, has_active: bool, cx: &mut Context<Self>) -> AnyElement {
         let weak = cx.entity().downgrade();
         let sid = section.id.clone();
-        let workspace = section.file.is_some();
         let renaming = matches!(&self.rename, Some(Rename::Section(rid, _)) if *rid == sid);
         let name: AnyElement = match &self.rename {
             Some(Rename::Section(rid, input)) if *rid == sid => Input::new(input).small().into_any_element(),
@@ -4014,51 +4124,38 @@ impl WorkspaceView {
         };
         let (click_sid, menu_sid, more_sid, label) = (sid.clone(), sid.clone(), sid.clone(), section.name.clone());
         let more_weak = weak.clone();
-        // A shown workspace is marked as a shown project is; a hidden section holding the active
-        // project shows where you are.
-        let marked = has_active && (workspace || section.collapsed);
-        let tip = match (workspace, section.collapsed) {
-            (true, _) => "Show this workspace",
-            (false, true) => "Show this section's projects",
-            (false, false) => "Hide this section's projects",
-        };
         let header = div()
             .id(SharedString::from(format!("section-{sid}")))
             .relative()
             .flex()
             .items_center()
             .gap(px(6.))
-            .h(px(if workspace { 32. } else { 26. }))
+            .h(px(26.))
             .mt(px(6.))
             .mb(px(2.))
             .pl(px(6.))
             .pr(px(32.))
             .rounded(px(6.))
-            .when(!workspace, |d| {
-                d.text_size(px(11.5))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(c(theme::MUTED))
-                    .hover(|s| s.bg(c(theme::HOVER)).text_color(c(theme::TEXT_SOFT)))
-            })
-            .when(workspace, |d| d.font_weight(FontWeight::MEDIUM).text_color(c(theme::TEXT_SOFT)).hover(|s| s.bg(c(theme::HOVER))))
-            .when(marked, |d| {
+            .text_size(px(11.5))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(c(theme::MUTED))
+            .hover(|s| s.bg(c(theme::HOVER)).text_color(c(theme::TEXT_SOFT)))
+            // A hidden section holding the active project shows where you are.
+            .when(has_active && section.collapsed, |d| {
                 d.bg(c(theme::RAISED))
                     .text_color(c(theme::TEXT))
                     .child(div().absolute().left_0().top(px(6.)).bottom(px(6.)).w(px(3.)).rounded(px(2.)).bg(c(theme::AMBER)))
             })
-            .tooltip(ui::tooltip(tip))
+            .tooltip(ui::tooltip(section_tip(section)))
             .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
                 if e.click_count() >= 2 {
                     this.start_rename_section(&click_sid, window, cx);
-                } else if workspace {
-                    this.select_workspace(&click_sid, window, cx);
                 } else {
                     this.toggle_section(&click_sid, cx);
                 }
             }))
             .when(!renaming, |d| d.on_drag(Dragged::Section(sid.clone()), move |_, at, _, cx| cx.new(|_| ui::DragLabel::new(label.clone(), at))))
-            .child(self.section_chevron(section, cx))
-            .when(workspace, |d| d.child(ui::icon("icons/layers.svg", 14.).flex_none().text_color(if marked { c(theme::AMBER) } else { c(theme::MUTED) })))
+            .child(section_chevron(section))
             .child(div().flex_1().min_w_0().child(name))
             .children(self.section_dots(section, cx))
             .child(div().flex_none().font_weight(FontWeight::NORMAL).text_color(c(theme::FAINT)).child(count.to_string()));
@@ -4070,10 +4167,10 @@ impl WorkspaceView {
                         .ghost()
                         .xsmall()
                         .tooltip("More")
-                        .dropdown_menu(move |m, w, cx| section_menu(more_weak.clone(), more_sid.clone(), m, w, cx)),
+                        .dropdown_menu(move |m, _, cx| section_menu(more_weak.clone(), more_sid.clone(), m, cx)),
                 ),
             )
-            .context_menu(move |m, w, cx| section_menu(weak.clone(), menu_sid.clone(), m, w, cx))
+            .context_menu(move |m, _, cx| section_menu(weak.clone(), menu_sid.clone(), m, cx))
             .into_any_element()
     }
 
@@ -4089,28 +4186,26 @@ impl WorkspaceView {
         }
     }
 
-    /// A project in the list on the left: its name, how many terminals it has, and the folder,
+    /// A project or workspace in the list on the left: its name, how many terminals it has, and the folder,
     /// branch and running programs of the terminal it shows. One with no terminal shows its name and
     /// folder. Under a section it is indented.
-    fn project_item(&self, project: &Option<String>, active: bool, in_section: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn project_item(&self, owner: &Owner, active: bool, in_section: bool, cx: &mut Context<Self>) -> AnyElement {
         let home = paths::home();
         let list = cx.global::<Settings>().file.terminal_list.clone();
-        let members = self.project_members(project, cx);
+        let members = self.owner_members(owner, cx);
         let tally = self.tally(&members, cx);
-        let Some((cwd, branch)) = self.project_place(project, cx) else { return div().into_any_element() };
-        let group = project.as_ref().and_then(|g| self.ws.groups.iter().find(|x| &x.id == g)).cloned();
-        let key = project.clone().unwrap_or_else(|| "none".into());
-        let renaming = matches!((&self.rename, &group), (Some(Rename::Group(rid, _)), Some(g)) if *rid == g.id);
-        let label = self.project_name(project, cx);
-        let name: AnyElement = match (&self.rename, &group) {
-            (Some(Rename::Group(rid, input)), Some(g)) if *rid == g.id => Input::new(input).small().into_any_element(),
-            _ => div()
+        let Some((cwd, branch)) = self.owner_place(owner, cx) else { return div().into_any_element() };
+        let (key, label, color) = (owner.key(), self.owner_name(owner, cx), self.owner_color(owner));
+        let rename = self.owner_rename(owner);
+        let name: AnyElement = match rename {
+            Some(input) => Input::new(input).small().into_any_element(),
+            None => div()
                 .flex_1()
                 .min_w_0()
                 .truncate()
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(if active { c(theme::TEXT) } else { c(theme::TEXT_SOFT) })
-                .child(self.project_name(project, cx))
+                .child(label.clone())
                 .into_any_element(),
         };
         let folder = list.show_folder.then(|| paths::abbreviate(&cwd, &home, 2));
@@ -4137,50 +4232,39 @@ impl WorkspaceView {
                             .child(div().truncate().child(b)),
                     )
                 })
-                .when(!running.is_empty(), |d| d.child(div().flex_none().truncate().text_color(self.project_hue(project)).child(running.join(", "))))
+                .when(!running.is_empty(), |d| d.child(div().flex_none().truncate().text_color(hue(color)).child(running.join(", "))))
         });
         let (top, bar) = if compact { (5., 7.) } else { (7., 9.) };
-        let click_project = project.clone();
-        let click_gid = group.as_ref().map(|g| g.id.clone());
-        let item = div()
-            .id(SharedString::from(format!("project-{key}")))
-            .relative()
-            .px(px(13.))
-            .py(px(if compact { 6. } else { 8. }))
-            .pr(px(36.))
-            .mb(px(2.))
-            .rounded(px(7.))
-            .when(in_section, |d| {
-                d.ml(px(12.)).child(div().absolute().left(px(-7.)).top(px(2.)).bottom(px(2.)).w(px(2.)).rounded(px(1.)).bg(c(theme::LINE_STRONG)))
-            })
-            .when(active, |d| {
-                d.bg(c(theme::RAISED)).child(div().absolute().left_0().top(px(bar)).bottom(px(bar)).w(px(3.)).rounded(px(2.)).bg(c(theme::AMBER)))
-            })
-            .when(!active, |d| d.hover(|s| s.bg(c(theme::HOVER))))
-            .when(!renaming && !self.in_workspace(project), |d| {
-                d.on_drag(Dragged::Project(project.clone()), move |_, at, _, cx| cx.new(|_| ui::DragLabel::new(label.clone(), at)))
-            })
-            .tooltip(ui::tooltip(tally.add_to(paths::tildify(&cwd, &home))))
-            .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| match &click_gid {
-                Some(gid) if e.click_count() >= 2 => this.start_rename_group(gid, window, cx),
-                _ => this.select_project(click_project.clone(), window, cx),
-            }))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(swatch(group.as_ref().and_then(|g| g.color.as_deref())))
-                    .child(name)
-                    .children(ui::status_dots(tally))
-                    .when(!members.is_empty(), |d| d.child(div().flex_none().text_size(px(11.5)).text_color(c(theme::FAINT)).child(members.len().to_string()))),
-            )
-            .children(folder.map(|f| div().mt(px(1.)).pl(px(18.)).truncate().text_size(px(12.)).text_color(c(theme::MUTED)).child(f)))
-            .children(meta.map(|m| m.pl(px(18.))));
-        let item = drop_mark(item, mark(&self.rail_drop, &Target::Project(project.clone())), false);
+        let clicked = owner.clone();
+        let item =
+            div()
+                .id(SharedString::from(format!("project-{key}")))
+                .relative()
+                .px(px(13.))
+                .py(px(if compact { 6. } else { 8. }))
+                .pr(px(36.))
+                .mb(px(2.))
+                .rounded(px(7.))
+                .when(in_section, |d| {
+                    d.ml(px(12.)).child(div().absolute().left(px(-7.)).top(px(2.)).bottom(px(2.)).w(px(2.)).rounded(px(1.)).bg(c(theme::LINE_STRONG)))
+                })
+                .when(active, |d| {
+                    d.bg(c(theme::RAISED)).child(div().absolute().left_0().top(px(bar)).bottom(px(bar)).w(px(3.)).rounded(px(2.)).bg(c(theme::AMBER)))
+                })
+                .when(!active, |d| d.hover(|s| s.bg(c(theme::HOVER))))
+                .when(rename.is_none(), |d| d.on_drag(owner.dragged(), move |_, at, _, cx| cx.new(|_| ui::DragLabel::new(label.clone(), at))))
+                .tooltip(ui::tooltip(tally.add_to(paths::tildify(&cwd, &home))))
+                .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| this.click_owner(&clicked, e.click_count(), window, cx)))
+                .child(
+                    div().flex().items_center().gap(px(8.)).child(swatch(color)).child(name).children(ui::status_dots(tally)).when(!members.is_empty(), |d| {
+                        d.child(div().flex_none().text_size(px(11.5)).text_color(c(theme::FAINT)).child(members.len().to_string()))
+                    }),
+                )
+                .children(folder.map(|f| div().mt(px(1.)).pl(px(18.)).truncate().text_size(px(12.)).text_color(c(theme::MUTED)).child(f)))
+                .children(meta.map(|m| m.pl(px(18.))));
+        let item = drop_mark(item, mark(&self.rail_drop, &owner.target()), false);
         let weak = cx.entity().downgrade();
-        let (more_weak, more_project) = (weak.clone(), project.clone());
-        let menu_project = project.clone();
+        let (more_weak, more_owner, menu_owner) = (weak.clone(), owner.clone(), owner.clone());
         item.child(
             div().absolute().top(px(top - 1.)).right(px(5.)).child(
                 Button::new(SharedString::from(format!("project-more-{key}")))
@@ -4188,10 +4272,10 @@ impl WorkspaceView {
                     .ghost()
                     .xsmall()
                     .tooltip("More")
-                    .dropdown_menu(move |m, w, cx| project_menu(more_weak.clone(), more_project.clone(), m, w, cx)),
+                    .dropdown_menu(move |m, w, cx| owner_menu(more_weak.clone(), more_owner.clone(), m, w, cx)),
             ),
         )
-        .context_menu(move |m, w, cx| project_menu(weak.clone(), menu_project.clone(), m, w, cx))
+        .context_menu(move |m, w, cx| owner_menu(weak.clone(), menu_owner.clone(), m, w, cx))
         .into_any_element()
     }
 
@@ -4248,21 +4332,19 @@ impl WorkspaceView {
             .into_any_element()
     }
 
-    /// A project in the bar along the top: its colour, name, how many terminals it has and what
+    /// A project or workspace in the bar along the top: its colour, name, how many terminals it has and what
     /// runs in them; its folder and branch are in its tooltip. `n` is its place in the list (⌘1…⌘9).
-    fn project_chip(&self, project: &Option<String>, active: bool, in_section: bool, n: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn project_chip(&self, owner: &Owner, active: bool, in_section: bool, n: usize, cx: &mut Context<Self>) -> AnyElement {
         let home = paths::home();
         let show_program = cx.global::<Settings>().file.terminal_list.show_program;
-        let members = self.project_members(project, cx);
+        let members = self.owner_members(owner, cx);
         let tally = self.tally(&members, cx);
-        let Some((cwd, branch)) = self.project_place(project, cx) else { return div().into_any_element() };
-        let group = project.as_ref().and_then(|g| self.ws.groups.iter().find(|x| &x.id == g)).cloned();
-        let key = project.clone().unwrap_or_else(|| "none".into());
-        let renaming = matches!((&self.rename, &group), (Some(Rename::Group(rid, _)), Some(g)) if *rid == g.id);
-        let label = self.project_name(project, cx);
-        let name: AnyElement = match (&self.rename, &group) {
-            (Some(Rename::Group(rid, input)), Some(g)) if *rid == g.id => div().w(px(140.)).child(Input::new(input).xsmall()).into_any_element(),
-            _ => div()
+        let Some((cwd, branch)) = self.owner_place(owner, cx) else { return div().into_any_element() };
+        let (key, label, color) = (owner.key(), self.owner_name(owner, cx), self.owner_color(owner));
+        let rename = self.owner_rename(owner);
+        let name: AnyElement = match rename {
+            Some(input) => div().w(px(140.)).child(Input::new(input).xsmall()).into_any_element(),
+            None => div()
                 .min_w_0()
                 .truncate()
                 .font_weight(FontWeight::MEDIUM)
@@ -4278,7 +4360,7 @@ impl WorkspaceView {
             branch.as_ref().map(|b| format!(" on {b}")).unwrap_or_default(),
             nth_key("project", n, cx)
         ));
-        let (click_project, click_gid) = (project.clone(), group.as_ref().map(|g| g.id.clone()));
+        let clicked = owner.clone();
         let chip = div()
             .id(SharedString::from(format!("project-{key}")))
             .relative()
@@ -4297,44 +4379,36 @@ impl WorkspaceView {
             .when(!active, |d| d.hover(|s| s.bg(c(theme::HOVER))))
             // A project filed under a section sits on a line that runs on from the section's name.
             .when(in_section, |d| d.child(div().absolute().left(px(-2.)).right(px(-2.)).bottom(px(-5.)).h(px(2.)).bg(c(theme::LINE_STRONG))))
-            .when(!renaming && !self.in_workspace(project), |d| {
-                d.on_drag(Dragged::Project(project.clone()), move |_, at, _, cx| cx.new(|_| ui::DragLabel::new(label.clone(), at)))
-            })
+            .when(rename.is_none(), |d| d.on_drag(owner.dragged(), move |_, at, _, cx| cx.new(|_| ui::DragLabel::new(label.clone(), at))))
             .tooltip(ui::tooltip(tip))
-            .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| match &click_gid {
-                Some(gid) if e.click_count() >= 2 => this.start_rename_group(gid, window, cx),
-                _ => this.select_project(click_project.clone(), window, cx),
-            }))
-            .child(swatch(group.as_ref().and_then(|g| g.color.as_deref())))
+            .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| this.click_owner(&clicked, e.click_count(), window, cx)))
+            .child(swatch(color))
             .child(name)
             .children(ui::status_dots(tally))
             .when(!members.is_empty(), |d| d.child(div().flex_none().text_size(px(11.5)).text_color(c(theme::FAINT)).child(members.len().to_string())))
             .when(!running.is_empty(), |d| {
-                d.child(div().flex_none().max_w(px(96.)).truncate().text_size(px(11.5)).text_color(self.project_hue(project)).child(running.join(", ")))
+                d.child(div().flex_none().max_w(px(96.)).truncate().text_size(px(11.5)).text_color(hue(color)).child(running.join(", ")))
             });
         let weak = cx.entity().downgrade();
-        let (more_weak, more_project, menu_project) = (weak.clone(), project.clone(), project.clone());
-        drop_mark(chip, mark(&self.rail_drop, &Target::Project(project.clone())), true)
+        let (more_weak, more_owner, menu_owner) = (weak.clone(), owner.clone(), owner.clone());
+        drop_mark(chip, mark(&self.rail_drop, &owner.target()), true)
             .child(
                 Button::new(SharedString::from(format!("project-more-{key}")))
                     .icon(IconName::Ellipsis)
                     .ghost()
                     .xsmall()
                     .tooltip("More")
-                    .dropdown_menu(move |m, w, cx| project_menu(more_weak.clone(), more_project.clone(), m, w, cx)),
+                    .dropdown_menu(move |m, w, cx| owner_menu(more_weak.clone(), more_owner.clone(), m, w, cx)),
             )
-            .context_menu(move |m, w, cx| project_menu(weak.clone(), menu_project.clone(), m, w, cx))
+            .context_menu(move |m, w, cx| owner_menu(weak.clone(), menu_owner.clone(), m, w, cx))
             .into_any_element()
     }
 
     /// A section in the bar along the top: its name and how many projects it holds, before them.
-    /// A click shows or hides its projects; on a workspace it shows the workspace, and its chevron
-    /// shows or hides them.
+    /// A click shows or hides its projects.
     fn section_chip(&self, section: &Section, count: usize, has_active: bool, cx: &mut Context<Self>) -> AnyElement {
         let weak = cx.entity().downgrade();
         let sid = section.id.clone();
-        let workspace = section.file.is_some();
-        let marked = has_active && (workspace || section.collapsed);
         let renaming = matches!(&self.rename, Some(Rename::Section(rid, _)) if *rid == sid);
         let name: AnyElement = match &self.rename {
             Some(Rename::Section(rid, input)) if *rid == sid => div().w(px(120.)).child(Input::new(input).xsmall()).into_any_element(),
@@ -4352,44 +4426,33 @@ impl WorkspaceView {
             .max_w(px(200.))
             .px(px(7.))
             .rounded(px(6.))
-            .when(!workspace, |d| {
-                d.text_size(px(11.5))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(c(theme::MUTED))
-                    .hover(|s| s.bg(c(theme::HOVER)).text_color(c(theme::TEXT_SOFT)))
-            })
-            .when(workspace, |d| d.font_weight(FontWeight::MEDIUM).text_color(c(theme::TEXT_SOFT)).hover(|s| s.bg(c(theme::HOVER))))
-            // A shown workspace is marked as a shown project is; a hidden section holding the
-            // active project shows where you are.
-            .when(marked, |d| {
+            .text_size(px(11.5))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(c(theme::MUTED))
+            .hover(|s| s.bg(c(theme::HOVER)).text_color(c(theme::TEXT_SOFT)))
+            // A hidden section holding the active project shows where you are.
+            .when(has_active && section.collapsed, |d| {
                 d.bg(c(theme::RAISED))
                     .text_color(c(theme::TEXT))
                     .child(div().absolute().left(px(8.)).right(px(8.)).bottom_0().h(px(2.)).rounded(px(1.)).bg(c(theme::AMBER)))
             })
             // The line its projects sit on starts here.
             .when(!section.collapsed, |d| d.child(div().absolute().left(px(4.)).right(px(-2.)).bottom(px(-5.)).h(px(2.)).bg(c(theme::LINE_STRONG))))
-            .tooltip(ui::tooltip(match (workspace, section.collapsed) {
-                (true, _) => "Show this workspace",
-                (false, true) => "Show this section's projects",
-                (false, false) => "Hide this section's projects",
-            }))
+            .tooltip(ui::tooltip(section_tip(section)))
             .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
                 if e.click_count() >= 2 {
                     this.start_rename_section(&click_sid, window, cx);
-                } else if workspace {
-                    this.select_workspace(&click_sid, window, cx);
                 } else {
                     this.toggle_section(&click_sid, cx);
                 }
             }))
             .when(!renaming, |d| d.on_drag(Dragged::Section(sid.clone()), move |_, at, _, cx| cx.new(|_| ui::DragLabel::new(label.clone(), at))))
-            .child(self.section_chevron(section, cx))
-            .when(workspace, |d| d.child(ui::icon("icons/layers.svg", 13.).flex_none().text_color(if marked { c(theme::AMBER) } else { c(theme::MUTED) })))
+            .child(section_chevron(section))
             .child(div().min_w_0().child(name))
             .children(self.section_dots(section, cx))
             .child(div().flex_none().font_weight(FontWeight::NORMAL).text_color(c(theme::FAINT)).child(count.to_string()));
         drop_mark(chip, mark(&self.rail_drop, &Target::Section(sid)), true)
-            .context_menu(move |m, w, cx| section_menu(weak.clone(), menu_sid.clone(), m, w, cx))
+            .context_menu(move |m, _, cx| section_menu(weak.clone(), menu_sid.clone(), m, cx))
             .into_any_element()
     }
 
@@ -4528,11 +4591,12 @@ impl WorkspaceView {
         // A narrow list of a tab's terminals keeps its room for their names.
         let room = n.is_some() || self.ws.layout.subtabs_width >= 120.;
         let process = t.info.process.clone().filter(|_| list.show_program && room);
-        // In a workspace a tab carries its project's colour, and its tooltip the project's name.
-        let project = self.tab_project(ix, cx);
+        // In a workspace, whose tabs are of several folders, the tooltip has the folder's name.
+        let group = &t.state.group;
+        let folder = matches!(self.owner_of(group), Owner::Workspace(_)).then(|| self.project_name(group, cx));
         let tip = format!(
             "{}{}{}",
-            project.as_ref().map(|(_, name)| format!("{name}: ")).unwrap_or_default(),
+            folder.map(|name| format!("{name}: ")).unwrap_or_default(),
             paths::tildify(&t.info.cwd, &paths::home()),
             n.map(|n| nth_key("tab", n, cx)).unwrap_or_default()
         );
@@ -4552,7 +4616,6 @@ impl WorkspaceView {
                     this.close_terminal(ix, window, cx);
                 }
             }))
-            .children(project.map(|(color, _)| swatch(color.as_deref())))
             .child(name.draw(active))
             .children(ui::status_dots(self.tally(&[ix], cx)))
             .children(process.map(|p| div().flex_none().text_size(px(11.5)).text_color(c(theme::AMBER)).child(p)))
@@ -4590,7 +4653,6 @@ impl WorkspaceView {
                     this.close_tab_of(&pressed, window, cx);
                 }
             }))
-            .children(self.tab_project(tab[0], cx).map(|(color, _)| swatch(color.as_deref())))
             .child(name.draw(active))
             .child(div().flex_none().text_size(px(11.5)).text_color(c(theme::FAINT)).child(tab.len().to_string()))
             .children(ui::status_dots(self.tally(tab, cx)))
@@ -4598,12 +4660,6 @@ impl WorkspaceView {
                 cx.stop_propagation();
                 this.close_tab_of(&close, window, cx);
             })))
-    }
-
-    /// In a workspace, whose tabs are of several projects: the colour and name of a terminal's.
-    fn tab_project(&self, ix: usize, cx: &App) -> Option<(Option<String>, String)> {
-        let group = &self.terminals[ix].read(cx).state.group;
-        matches!(self.owner_of(group), Owner::Workspace(_)).then(|| (self.group(group).and_then(|g| g.color.clone()), self.project_name(group, cx)))
     }
 
     /// The terminal and, with files open, the editor: on either side of it, or across the window
@@ -4974,6 +5030,26 @@ fn swatch(name: Option<&str>) -> Div {
     }
 }
 
+/// The colour what runs in a project is written in: the project's own, or the theme's accent when it has none. Not the
+/// window's accent, which is the shown project's colour and would give every project's row that one colour.
+fn hue(name: Option<&str>) -> Hsla {
+    rgb(hue_rgb(name)).into()
+}
+
+fn hue_rgb(name: Option<&str>) -> u32 {
+    name.and_then(theme::tab_color).map(theme::hex).unwrap_or_else(theme::own_accent)
+}
+
+/// The chevron before a section's name.
+fn section_chevron(section: &Section) -> Div {
+    let icon = if section.collapsed { "icons/chevron-right.svg" } else { "icons/chevron-down.svg" };
+    div().flex_none().text_color(c(theme::FAINT)).child(ui::icon(icon, 12.))
+}
+
+fn section_tip(section: &Section) -> &'static str {
+    if section.collapsed { "Show this section's projects" } else { "Hide this section's projects" }
+}
+
 fn capitalize(s: &str) -> String {
     let mut chars = s.chars();
     chars.next().map(|f| f.to_uppercase().chain(chars).collect()).unwrap_or_default()
@@ -5018,7 +5094,7 @@ fn terminal_menu(ws: WeakEntity<WorkspaceView>, id: String, menu: PopupMenu, win
             v.terminals.iter().map(|x| x.read(cx)).filter(|x| x.root() == root).map(|x| x.state.group.clone()).filter(free).collect();
         let grouped = !free(&t.state.group) || same.iter().all(|g| g.is_some() && *g == same[0]);
         let groups: Vec<(String, String, Option<String>)> =
-            v.ws.groups.iter().map(|g| (g.id.clone(), v.project_name(&Some(g.id.clone()), cx), g.color.clone())).collect();
+            v.ws.groups.iter().map(|g| (g.id.clone(), v.project_name(&Some(g.id.clone()), cx), v.ws.color_of(g).map(String::from))).collect();
         let shares = v.split_of(&id).is_some();
         let place = if shares {
             Place::Shared
@@ -5078,6 +5154,14 @@ fn terminal_menu(ws: WeakEntity<WorkspaceView>, id: String, menu: PopupMenu, win
     menu.separator().item(PopupMenuItem::new("Close terminal").on_click(on_ws(&ws, move |v, _, cx| v.close_terminal_by_id(&i, cx))))
 }
 
+/// The menu of a row of the project list.
+fn owner_menu(ws: WeakEntity<WorkspaceView>, owner: Owner, menu: PopupMenu, window: &mut Window, cx: &mut Context<PopupMenu>) -> PopupMenu {
+    match owner {
+        Owner::Project(project) => project_menu(ws, project, menu, window, cx),
+        Owner::Workspace(sid) => workspace_menu(ws, sid, menu, window, cx),
+    }
+}
+
 /// A project's menu: a group's, or for the terminals in no group the same items (renaming or
 /// colouring them makes them a group).
 fn project_menu(ws: WeakEntity<WorkspaceView>, project: Option<String>, menu: PopupMenu, window: &mut Window, cx: &mut Context<PopupMenu>) -> PopupMenu {
@@ -5095,14 +5179,14 @@ fn project_menu(ws: WeakEntity<WorkspaceView>, project: Option<String>, menu: Po
     menu = menu.submenu("Colour", window, cx, move |m, _, _| color_items(m, None, pick.clone()));
     menu = section_items(&ws, None, menu, window, cx);
     menu = menu.item(PopupMenuItem::new("New terminal").on_click(on_ws(&ws, |v, _, cx| v.new_terminal_in_project(None, cx))));
-    close_items(&ws, None, count, false, menu.separator())
+    close_items(&ws, Owner::Project(None), count, menu.separator())
 }
 
 fn group_menu(ws: WeakEntity<WorkspaceView>, gid: String, menu: PopupMenu, window: &mut Window, cx: &mut Context<PopupMenu>) -> PopupMenu {
     let Some(view) = ws.upgrade() else { return menu };
-    let Some((color, count, in_workspace)) = ({
+    let Some((color, count)) = ({
         let v = view.read(cx);
-        v.ws.groups.iter().find(|g| g.id == gid).map(|g| (g.color.clone(), v.group_members(&gid, cx).len(), v.in_workspace(&Some(gid.clone()))))
+        v.ws.groups.iter().find(|g| g.id == gid).map(|g| (g.color.clone(), v.group_members(&gid, cx).len()))
     }) else {
         return menu;
     };
@@ -5118,34 +5202,81 @@ fn group_menu(ws: WeakEntity<WorkspaceView>, gid: String, menu: PopupMenu, windo
         let _ = w.update(cx, |v, cx| v.set_group_color(&g, color, cx));
     });
     menu = menu.submenu("Colour", window, cx, move |m, _, _| color_items(m, color.clone(), pick.clone()));
-    if !in_workspace {
-        menu = section_items(&ws, Some(gid.clone()), menu, window, cx);
-    }
+    menu = section_items(&ws, Some(gid.clone()), menu, window, cx);
     let g = gid.clone();
     menu = menu.item(PopupMenuItem::new("New terminal").on_click(on_ws(&ws, move |v, _, cx| v.new_terminal_in_group(&g, cx)))).separator();
-    close_items(&ws, Some(gid), count, in_workspace, menu)
+    close_items(&ws, Owner::Project(Some(gid)), count, menu)
 }
 
-/// The end of a project's menu: close its `count` terminals, which keeps the project, or close it.
-/// A workspace's folder is closed with its workspace.
-fn close_items(ws: &WeakEntity<WorkspaceView>, project: Option<String>, count: usize, in_workspace: bool, menu: PopupMenu) -> PopupMenu {
+/// A workspace's menu: a project's, with a terminal in one of its folders and its file to read.
+fn workspace_menu(ws: WeakEntity<WorkspaceView>, sid: String, menu: PopupMenu, window: &mut Window, cx: &mut Context<PopupMenu>) -> PopupMenu {
+    let Some(view) = ws.upgrade() else { return menu };
+    let v = view.read(cx);
+    let Some((color, Some(file))) = v.ws.sections.iter().find(|s| s.id == sid).map(|s| (s.color.clone(), s.file.clone())) else { return menu };
+    let count = v.section_members(&sid, cx).len();
+    let folders: Vec<(String, String)> = v.folders_of(&sid).map(|g| (g.id.clone(), g.name.clone())).collect();
+    // Run once the menu has closed, which would otherwise take the keyboard back.
+    let there = |f: fn(&mut WorkspaceView, &str, &mut Window, &mut Context<WorkspaceView>)| {
+        let s = sid.clone();
+        on_ws(&ws, move |v, _, cx| {
+            let s = s.clone();
+            v.later(cx, move |v, window, cx| f(v, &s, window, cx));
+        })
+    };
+    let mut menu = menu.item(PopupMenuItem::new("Rename workspace…").on_click(there(|v, s, window, cx| v.start_rename_section(s, window, cx))));
+    let (w, s) = (ws.clone(), sid.clone());
+    let pick: PickColor = Rc::new(move |color, _, cx| {
+        let _ = w.update(cx, |v, cx| v.set_workspace_color(&s, color, cx));
+    });
+    let new_terminal = there(|v, s, window, cx| v.show_with_new_terminal(s, window, cx));
+    menu = menu.submenu("Colour", window, cx, move |m, _, _| color_items(m, color.clone(), pick.clone()));
+    menu = menu.item(PopupMenuItem::new("New terminal").on_click(new_terminal));
+    if folders.len() > 1 {
+        let (w, s) = (ws.clone(), sid.clone());
+        menu = menu.submenu("New terminal in", window, cx, move |m, _, _| {
+            folders.iter().fold(m, |m, (gid, name)| {
+                let (s, gid) = (s.clone(), gid.clone());
+                m.item(PopupMenuItem::new(name.clone()).on_click(on_ws(&w, move |v, _, cx| {
+                    let (s, gid) = (s.clone(), gid.clone());
+                    v.later(cx, move |v, window, cx| {
+                        v.select_workspace(&s, window, cx);
+                        v.new_terminal_in_folder(gid, cx);
+                    });
+                })))
+            })
+        });
+    }
+    let s = sid.clone();
+    menu = menu.item(PopupMenuItem::new("Open workspace file").on_click(on_ws(&ws, move |v, _, cx| {
+        // Beside its own folders, not among the files of the project on screen.
+        let (s, file) = (s.clone(), file.clone());
+        v.later(cx, move |v, window, cx| {
+            v.select_workspace(&s, window, cx);
+            v.open_file(file, None, cx);
+        });
+    })));
+    close_items(&ws, Owner::Workspace(sid), count, menu.separator())
+}
+
+/// The end of a project's or workspace's menu: close its `count` terminals, which keeps it in the list, or close it.
+fn close_items(ws: &WeakEntity<WorkspaceView>, owner: Owner, count: usize, menu: PopupMenu) -> PopupMenu {
+    let close = if matches!(owner, Owner::Workspace(_)) { "Close workspace" } else { "Close project" };
     let item = |label: String, remove: bool| {
-        let project = project.clone();
+        let owner = owner.clone();
         PopupMenuItem::new(label).on_click(on_ws(ws, move |v, _, cx| {
-            let project = project.clone();
-            v.later(cx, move |v, window, cx| v.close_project(project, remove, window, cx));
+            let owner = owner.clone();
+            v.later(cx, move |v, window, cx| match owner {
+                Owner::Project(project) => v.close_project(project, remove, window, cx),
+                Owner::Workspace(sid) => v.close_workspace(&sid, remove, window, cx),
+            });
         }))
     };
-    let terminals = match count {
-        0 => None,
-        1 => Some("Close terminal".to_string()),
-        n => Some(format!("Close {n} terminals")),
+    let menu = match count {
+        0 => menu,
+        1 => menu.item(item("Close terminal".into(), false)),
+        n => menu.item(item(format!("Close {n} terminals"), false)),
     };
-    let menu = match terminals {
-        Some(label) => menu.item(item(label, false)),
-        None => menu,
-    };
-    if in_workspace { menu } else { menu.item(item("Close project".into(), true)) }
+    menu.item(item(close.into(), true))
 }
 
 /// A project's "Move to section" (the sections there are, and a new one) and "Remove from section".
@@ -5176,52 +5307,28 @@ fn section_items(ws: &WeakEntity<WorkspaceView>, project: Option<String>, mut me
     menu
 }
 
-/// A section's menu: rename it, show or hide its projects, or remove it (its projects stay). A
-/// workspace's opens its file as text too, and closes it with its folders.
-fn section_menu(ws: WeakEntity<WorkspaceView>, sid: String, menu: PopupMenu, _: &mut Window, cx: &mut Context<PopupMenu>) -> PopupMenu {
+/// A section's menu: rename it, show or hide its projects, or remove it (its projects stay).
+fn section_menu(ws: WeakEntity<WorkspaceView>, sid: String, menu: PopupMenu, cx: &App) -> PopupMenu {
     let Some(view) = ws.upgrade() else { return menu };
-    let Some((collapsed, file)) = view.read(cx).ws.sections.iter().find(|s| s.id == sid).map(|s| (s.collapsed, s.file.clone())) else { return menu };
-    let workspace = file.is_some();
-    let s = sid.clone();
-    let rename = if workspace { "Rename workspace…" } else { "Rename section…" };
-    let mut menu = menu.item(PopupMenuItem::new(rename).on_click(on_ws(&ws, move |v, _, cx| {
-        let s = s.clone();
+    let Some(collapsed) = view.read(cx).ws.sections.iter().find(|s| s.id == sid).map(|s| s.collapsed) else { return menu };
+    let (rename, fold) = (sid.clone(), sid.clone());
+    menu.item(PopupMenuItem::new("Rename section…").on_click(on_ws(&ws, move |v, _, cx| {
+        let s = rename.clone();
         v.later(cx, move |v, window, cx| v.start_rename_section(&s, window, cx));
-    })));
-    let s = sid.clone();
-    let fold = match (workspace, collapsed) {
-        (true, true) => "Show folders",
-        (true, false) => "Hide folders",
-        (false, true) => "Show projects",
-        (false, false) => "Hide projects",
-    };
-    menu = menu.item(PopupMenuItem::new(fold).on_click(on_ws(&ws, move |v, _, cx| v.toggle_section(&s, cx))));
-    let Some(file) = file else {
-        return menu.separator().item(PopupMenuItem::new("Remove section").on_click(on_ws(&ws, move |v, _, cx| v.remove_section(&sid, cx))));
-    };
-    let s = sid.clone();
-    menu = menu.item(PopupMenuItem::new("New terminal").on_click(on_ws(&ws, move |v, _, cx| {
-        let s = s.clone();
-        v.later(cx, move |v, window, cx| v.show_with_new_terminal(&s, window, cx));
-    })));
-    let s = sid.clone();
-    menu = menu.item(PopupMenuItem::new("Open workspace file").on_click(on_ws(&ws, move |v, _, cx| {
-        // Beside its own folders, not among the files of the project on screen.
-        let (s, file) = (s.clone(), file.clone());
-        v.later(cx, move |v, window, cx| {
-            v.select_workspace(&s, window, cx);
-            v.open_file(file, None, cx);
-        });
-    })));
-    menu.separator().item(PopupMenuItem::new("Close workspace").on_click(on_ws(&ws, move |v, _, cx| {
-        let sid = sid.clone();
-        v.later(cx, move |v, window, cx| v.close_workspace(&sid, window, cx));
     })))
+    .item(PopupMenuItem::new(if collapsed { "Show projects" } else { "Hide projects" }).on_click(on_ws(&ws, move |v, _, cx| v.toggle_section(&fold, cx))))
+    .separator()
+    .item(PopupMenuItem::new("Remove section").on_click(on_ws(&ws, move |v, _, cx| v.remove_section(&sid, cx))))
 }
 
-/// What is asked before a project or workspace with `n` terminals closes.
-fn close_question(name: &str, n: usize) -> String {
-    if n == 1 { format!("Close {name} and its terminal?") } else { format!("Close {name} and its {n} terminals?") }
+/// What is asked before the `n` terminals of a project or workspace close, and with `remove` it with them.
+fn close_question(name: &str, n: usize, remove: bool) -> String {
+    match (remove, n) {
+        (false, 1) => format!("Close the terminal in {name}?"),
+        (false, n) => format!("Close the {n} terminals in {name}?"),
+        (true, 1) => format!("Close {name} and its terminal?"),
+        (true, n) => format!("Close {name} and its {n} terminals?"),
+    }
 }
 
 #[cfg(test)]
@@ -5240,7 +5347,8 @@ mod tests {
             // Filed under a section that no longer exists.
             Group { id: "d4".into(), name: "old".into(), color: None, section: Some("gone".into()), folder: PathBuf::new(), root: None },
         ];
-        ws.sections = vec![Section { id: "s1".into(), name: "NSDL_Deployment".into(), collapsed: false, file: None, terminals: Default::default() }];
+        ws.sections =
+            vec![Section { id: "s1".into(), name: "NSDL_Deployment".into(), color: None, collapsed: false, file: None, terminals: Default::default() }];
         ws
     }
 

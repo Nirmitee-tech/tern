@@ -1,7 +1,7 @@
 // Checks where a workspace's terminals start, through the control socket (TERN_TEST=1). A .code-workspace file whose
 // settings name a folder (terminal.integrated.cwd) opens every new terminal there, also when that is the folder the file
 // is in and none of the workspace's own: such a terminal is the workspace's, so the list, Files and Git still show only
-// the folders in the file. The branch button follows the folder a terminal has gone into, or the one picked in the list.
+// the folders in the file. The branch button follows the folder a terminal has gone into, or the repository picked beside it.
 // A file that says nothing asks, with a list of its folders. Also: a split starts where the terminal beside it did when
 // the file says so, a folder's own New terminal, quick open in every folder, a task in Focus Mode, the settings changing,
 // closing the last terminal, and a restart.
@@ -36,7 +36,7 @@ for (const [repo, branch] of [[web, 'main'], [api, 'develop']]) {
 }
 fs.writeFileSync(path.join(api, 'src', 'new.ts'), 'export {}\n');
 const file = path.join(top, 'Shop.code-workspace');
-const write = (settings) => fs.writeFileSync(file, `{\n  "folders": [\n    { "name": "Frontend", "path": "ShopFrontend", },\n    { "name": "Backend", "path": "ShopBackend", },\n  ],\n  "settings": ${JSON.stringify({ ...settings, 'peacock.color': '#215732' })},\n}\n`);
+const write = (settings, backend = 'Backend') => fs.writeFileSync(file, `{\n  "folders": [\n    { "name": "Frontend", "path": "ShopFrontend", },\n    { "name": "${backend}", "path": "ShopBackend", },\n  ],\n  "settings": ${JSON.stringify({ ...settings, 'peacock.color': '#215732' })},\n}\n`);
 write({ 'terminal.integrated.cwd': top, 'terminal.integrated.splitCwd': 'initial' });
 fs.writeFileSync(path.join(ud, 'settings.json'), JSON.stringify({ checkForUpdates: false }));
 
@@ -104,6 +104,8 @@ const cwds = (s) => s.terminals.map((t) => path.relative(work, t.cwd)).join(' ')
 const rows = (s) => s.rail.map((r) => `${r.kind}:${r.name}`).join(' ');
 const roots = (s) => s.files.filter((f) => f.startsWith('[')).join(' ');
 const own = (s) => s.sections[0].id;
+// The title bar: the repository it is on, and the branch.
+const on = (s) => `${s.branch.repository} ${s.branch.label}`;
 const projectAt = (s, name) => s.projects.findIndex((p) => p.name === name);
 
 let t = await start();
@@ -118,26 +120,48 @@ try {
   check(roots(s) === '[Frontend] [Backend]', `Files shows the folders in the file by their names, not the terminal's (${roots(s)})`);
   await t.shot('ws-terminals-1-files.png');
   s = await t.state();
-  check(rows(s) === 'section:Shop project:Frontend project:Backend', `and so does the list (${rows(s)})`);
+  check(rows(s) === 'section:Shop', `and the list has the workspace, without them (${rows(s)})`);
   await t.action('toggle_git');
   s = await t.waitFor((s) => s.gitCount === 1 && s.repos.repos.every((r) => r.head));
   check(JSON.stringify(s.repos.repos.map((r) => [r.name, r.head, r.count])) === '[["Frontend","main",0],["Backend","develop",1]]', `Git shows a block for each (${JSON.stringify(s.repos.repos.map((r) => [r.name, r.head, r.count]))})`);
-  check(s.branch.label === 'Frontend / main', `the branch button is on the first folder (${s.branch.label})`);
+  check(on(s) === 'Frontend main', `the title bar is on the first folder (${on(s)})`);
+  check(JSON.stringify(s.branch.repositories) === '["Frontend main","Backend develop"]', `with each repository and its branch to pick from (${JSON.stringify(s.branch.repositories)})`);
   await t.shot('ws-terminals-2-git.png');
 
-  // Picked in the list, a folder with no terminal gets the branch button.
-  await t.send({ cmd: 'project', op: 'select', index: projectAt(s, 'Backend') });
-  s = await t.waitFor((s) => s.branch.label === 'Backend / develop');
-  check(s.branch.label === 'Backend / develop' && s.workspace === 'Shop' && s.terminals.length === 1, `a folder clicked in the list has the branch button (${s.branch.label})`);
+  // Picked there, a repository with no terminal gets the branch button, and the terminal stays as it is.
+  await t.send({ cmd: 'branch', op: 'pick' });
+  s = await t.waitFor((s) => s.branch.picking);
+  check(s.branch.picking, 'the repository button opens its list');
+  await t.shot('ws-terminals-2-repository.png');
+  await t.send({ cmd: 'branch', op: 'pick', value: 'Backend' });
+  s = await t.waitFor((s) => on(s) === 'Backend develop');
+  check(on(s) === 'Backend develop' && !s.branch.picking && active(s)?.cwd === top && s.terminals.length === 1, `a picked repository has the branch button (${on(s)}, ${cwds(s)})`);
+  await t.send({ cmd: 'branch', op: 'open', value: true });
+  s = await t.waitFor((s) => s.branch.branches.length > 0);
+  check(JSON.stringify(s.branch.branches) === '["develop*"]', `which lists its branches (${JSON.stringify(s.branch.branches)})`);
+  await t.send({ cmd: 'branch', op: 'open', value: false });
 
   // ⌘T goes there again, wherever the shown terminal is now; and the branch button follows that terminal.
   await t.send({ cmd: 'type', text: `cd ${path.join(web, 'src')}\r` });
-  s = await t.waitFor((s) => active(s)?.cwd === path.join(web, 'src') && s.branch.label === 'Frontend / main', 12000);
-  check(s.branch.label === 'Frontend / main', `the branch button follows a terminal into a folder (${active(s)?.cwd}, ${s.branch.label})`);
+  s = await t.waitFor((s) => active(s)?.cwd === path.join(web, 'src') && on(s) === 'Frontend main', 12000);
+  check(on(s) === 'Frontend main', `the branch button follows a terminal into a folder (${active(s)?.cwd}, ${on(s)})`);
   check(roots(s) === '' || roots(s) === '[Frontend] [Backend]', 'and the folders shown stay');
+  // Another repository than the terminal is in: it stays picked while that terminal is on screen, also after a command.
+  await t.send({ cmd: 'branch', op: 'pick', value: 'Backend' });
+  await t.waitFor((s) => on(s) === 'Backend develop');
+  await t.send({ cmd: 'type', text: 'echo still-here\r' });
+  await t.waitFor((s) => /^still-here/m.test(active(s)?.screen ?? ''));
+  await sleep(700);
+  s = await t.state();
+  check(on(s) === 'Backend develop' && active(s)?.cwd === path.join(web, 'src'), `a repository picked over the terminal's own stays picked (${on(s)})`);
+  const inWeb = active(s).id;
   await t.action('split');
   s = await t.waitFor((s) => s.terminals.length === 2);
   check(active(s)?.cwd === top && s.tabBar.length === 1, `a split starts where the terminal beside it did (${cwds(s)}, ${JSON.stringify(s.tabBar)})`);
+  check(on(s) === 'Backend develop', `and, in no folder, leaves the picked one (${on(s)})`);
+  await t.action(`select_terminal:${s.terminals.findIndex((x) => x.id === inWeb)}`);
+  s = await t.waitFor((s) => on(s) === 'Frontend main');
+  check(on(s) === 'Frontend main', `a terminal in another repository ends the pick, also the one it was picked over (${on(s)})`);
   await t.action('new_terminal');
   s = await t.waitFor((s) => s.terminals.length === 3);
   check(active(s)?.cwd === top && !s.palette && s.tabBar.length === 2, `a new terminal starts in the same place (${cwds(s)})`);
@@ -170,16 +194,9 @@ try {
   let w = await savedAs(open);
   check(JSON.stringify(s.tabs) === '["index.ts"]' && open(w) === path.join(api, 'src', 'index.ts'), `and opens the one picked (${open(w)})`);
 
-  // Renamed in the list, a folder is called that in the panels too.
-  await t.send({ cmd: 'project', op: 'rename', index: projectAt(s, 'Backend') });
-  await t.waitFor((s) => s.renaming === 'group');
-  await t.send({ cmd: 'project', op: 'rename_text', value: 'api' });
-  await t.send({ cmd: 'key', key: 'enter' });
-  s = await t.waitFor((s) => s.repos.repos[1]?.name === 'api');
-  check(s.repos.repos[1]?.name === 'api' && projectAt(s, 'api') >= 0, `a folder renamed in the list is renamed in Git (${s.repos.repos.map((r) => r.name)})`);
-
-  // The file, saved here, says nothing about terminals any more: the next one asks.
-  write({});
+  // Renamed in the file, a folder is called that in the panels and the title bar. The file, saved here, says nothing
+  // about terminals any more either: the next one asks.
+  write({}, 'api');
   const text = fs.readFileSync(file, 'utf8');
   await t.send({ cmd: 'explorer', op: 'open_file', path: file });
   await t.waitFor((s) => s.tabs.includes('Shop.code-workspace'));
@@ -187,6 +204,8 @@ try {
   await t.action('save');
   w = await savedAs((w) => !w.sections[0].terminals);
   check(!w.sections[0].terminals, `the workspace follows its file's settings (${JSON.stringify(w.sections[0])})`);
+  s = await t.waitFor((s) => s.repos.repos[1]?.name === 'api' && s.branch.repositories[1] === 'api develop');
+  check(s.repos.repos[1]?.name === 'api' && s.branch.repositories[1] === 'api develop' && projectAt(s, 'api') >= 0, `a folder renamed in the file is renamed in Git and the title bar (${s.repos.repos.map((r) => r.name)}, ${JSON.stringify(s.branch.repositories)})`);
   await t.action('new_terminal');
   s = await t.asked(1);
   check(JSON.stringify(s.palette?.items) === '["Frontend","api"]' && s.terminals.length === 5, `with no folder in the file, a new terminal asks (${JSON.stringify(s.palette)})`);
@@ -229,14 +248,14 @@ try {
   await t.quit();
 
   // Back after a restart: every terminal in its place, and still no row for the workspace's own.
-  write({ 'terminal.integrated.cwd': '${workspaceFolder:Backend}/src' });
+  write({ 'terminal.integrated.cwd': '${workspaceFolder:api}/src' }, 'api');
   t = await start();
   s = await t.waitFor((s) => s.terminals.length === 6);
   await sleep(500);
   s = await t.state();
   check(s.terminals.length === 6 && s.terminals.filter((x) => x.group === own(s)).length === 4 && s.workspace === 'Shop', `a restart brings them back (${cwds(s)})`);
   await t.shot('ws-terminals-4-restart.png');
-  check(rows(await t.state()) === 'section:Shop project:Frontend project:api', `with the same list (${rows(await t.state())})`);
+  check(rows(await t.state()) === 'section:Shop', `with the same list (${rows(await t.state())})`);
   // A folder inside one of the workspace's: the terminal is that folder's.
   await savedAs((w) => w.sections[0].terminals?.folder);
   await t.action('new_terminal');
@@ -252,7 +271,7 @@ try {
   check(s.emptyScreen === 'No terminal open in Shop.' && s.projects.map((p) => p.name).join(' ') === 'Frontend api', `with no terminal left the workspace keeps its folders (${s.emptyScreen}, ${JSON.stringify(s.projects.map((p) => p.name))})`);
 
   // Opened again, with a terminal of its own; closing the workspace asks, and closes that too.
-  write({ 'terminal.integrated.cwd': top });
+  write({ 'terminal.integrated.cwd': top }, 'api');
   await t.send({ cmd: 'project', op: 'open_workspace', path: file });
   await savedAs((w) => w.sections[0].terminals?.folder === top);
   s = await t.state();

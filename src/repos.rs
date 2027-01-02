@@ -31,6 +31,15 @@ pub struct Repos {
 
 impl EventEmitter<GitPanelEvent> for Repos {}
 
+/// A workspace's repository, for the title bar to pick from.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Repository {
+    pub root: PathBuf,
+    pub name: String,
+    /// The branch it is on, as last read.
+    pub head: String,
+}
+
 impl Repos {
     pub fn new(tree: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut repos = Repos { panels: vec![], primary: None, workspace: None, alone: None, tree, visible: false };
@@ -83,7 +92,18 @@ impl Repos {
 
     /// The branch the title bar shows, as last read: the active terminal's repository's.
     pub fn title_head(&self, cx: &App) -> Option<String> {
-        self.head_label(self.primary_panel(cx)?.read(cx).head())
+        self.primary_panel(cx)?.read(cx).head()
+    }
+
+    /// The repositories of a workspace; a project has none to pick from. A folder in no repository isn't one, nor is
+    /// one whose status isn't read yet.
+    pub fn repositories(&self, cx: &App) -> Vec<Repository> {
+        let Some(names) = &self.workspace else { return vec![] };
+        let of = |p: &GitPanel| {
+            let root = p.root()?.clone();
+            Some(Repository { name: names.of(&root), head: p.head()?, root })
+        };
+        self.panels.iter().filter_map(|(p, _)| of(p.read(cx))).collect()
     }
 
     fn panel_of(&self, root: &Path, cx: &App) -> Option<Entity<GitPanel>> {
@@ -101,25 +121,10 @@ impl Repos {
         self.primary.as_ref().and_then(|r| self.panel_of(r, cx)).or_else(|| self.panels.first().map(|(p, _)| p.clone()))
     }
 
-    /// The branch as the title bar shows it: in a workspace, after the repository's name, as the
-    /// button switches that repository's branch.
-    fn head_label(&self, head: Option<String>) -> Option<String> {
-        let head = head?;
-        match (&self.workspace, &self.primary) {
-            (Some(names), Some(root)) => Some(format!("{} / {head}", names.of(root))),
-            _ => Some(head),
-        }
-    }
-
     fn on_panel(&mut self, panel: Entity<GitPanel>, e: &GitPanelEvent, cx: &mut Context<Self>) {
         match e {
             GitPanelEvent::Count(_) => cx.emit(GitPanelEvent::Count(self.count(cx))),
-            GitPanelEvent::Head(head) => {
-                if self.primary_panel(cx).as_ref() == Some(&panel) {
-                    let label = self.head_label(head.clone());
-                    cx.emit(GitPanelEvent::Head(label));
-                }
-            }
+            GitPanelEvent::Head => cx.emit(GitPanelEvent::Head),
             GitPanelEvent::ShowAlone => {
                 let root = panel.read(cx).root().cloned();
                 self.show_alone(root, cx);

@@ -396,7 +396,7 @@ impl WorkspaceView {
             RailEntry {
                 target: Target::Task(task.id.clone()),
                 name: task.title.clone(),
-                color: self.task_group(task).and_then(|g| g.color.as_deref()).and_then(theme::tab_color),
+                color: self.task_group(task).and_then(|g| self.ws.color_of(g)).and_then(theme::tab_color),
                 active: self.ws.focus.shown.as_ref() == Some(&task.id),
                 count: members.len(),
                 tally: self.tally(&members, cx),
@@ -510,7 +510,7 @@ impl WorkspaceView {
             .mr(px(20.))
             .text_size(px(11.5))
             .text_color(c(theme::MUTED))
-            .child(swatch(group.and_then(|g| g.color.as_deref())).size(px(8.)))
+            .child(swatch(group.and_then(|g| self.ws.color_of(g))).size(px(8.)))
             .child(div().min_w_0().truncate().child(group.map(|g| g.name.clone()).unwrap_or_default()))
             .children(ui::status_dots(tally))
             .child(div().flex_none().text_color(c(theme::FAINT)).child(if members.is_empty() { "no terminal".into() } else { members.len().to_string() }));
@@ -598,7 +598,7 @@ impl WorkspaceView {
                 true => this.start_rename_task(&click_id, window, cx),
                 false => this.select_task(&click_id, window, cx),
             }))
-            .child(swatch(group.and_then(|g| g.color.as_deref())))
+            .child(swatch(group.and_then(|g| self.ws.color_of(g))))
             .child(title)
             .children(ui::status_dots(tally))
             .child(
@@ -737,14 +737,13 @@ impl WorkspaceView {
     fn form_projects(&self, form: &TaskForm, cx: &mut Context<Self>) -> AnyElement {
         let home = paths::home();
         let row = |project: &Option<String>, cx: &App| {
-            let color = self.group(project).and_then(|g| g.color.clone());
             let folder = self.project_place(project, cx).map(|(cwd, _)| paths::abbreviate(&cwd, &home, 2)).unwrap_or_default();
             div()
                 .flex()
                 .items_center()
                 .gap(px(8.))
                 .min_w_0()
-                .child(swatch(color.as_deref()))
+                .child(swatch(self.color_of(project)))
                 .child(div().flex_none().max_w(px(180.)).truncate().text_color(c(theme::TEXT)).child(self.project_name(project, cx)))
                 .child(div().min_w_0().truncate().text_size(px(12.)).text_color(c(theme::FAINT)).child(folder))
         };
