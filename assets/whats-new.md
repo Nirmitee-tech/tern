@@ -1,11 +1,13 @@
-# 0.11.0
+# 0.12.0
 
 ## New
 
-- Open a VS Code workspace file as a workspace, its folders grouped in the list, Files and Git
-- Show Claude Code in a terminal as a chat, and back with one key
-- Show Codex in a terminal as a chat, as with Claude Code
+- Put the terminal on any side, for every project or just one
+- Show an icon for each folder and file type in Files
+- Format a new file or selected text, asking which format to use
+- Show a workspace as one row, pick its repository beside the branch, and open a branch in a worktree
+- Fold blocks in the editor, and keep the lines you are inside at the top
 
 ## Fixed
 
-- Open new terminals in the project's folder, not where the shell has moved to
+- Handle text and settings from outside Tern more strictly
