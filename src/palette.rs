@@ -2,9 +2,10 @@
 //! ↑ ↓ move, Enter picks, Escape or a click outside closes. The palette lists what the menus and
 //! shortcuts do, Format document first. Quick open finds the project's files by name and the
 //! window's terminals, marked apart; it reads the file names once, when it opens. The same list asks
-//! which folder of a workspace a new terminal starts in.
+//! which folder of a workspace a new terminal starts in, and what to format text as.
 
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use gpui_kit::base::actions::Cancel;
 use gpui_kit::component::command::{Command, CommandItem, CommandState};
@@ -14,7 +15,9 @@ use gpui_kit::*;
 
 use crate::actions::ToggleRendered;
 use crate::bindings::Bindings;
+use crate::editor::Source;
 use crate::fileicons;
+use crate::format::{self, FORMATS, Format};
 use crate::theme::{self, c};
 use crate::ui;
 
@@ -30,6 +33,8 @@ pub enum PaletteEvent {
     Terminal(String),
     /// A new terminal in this folder of the workspace, by its project's id.
     NewTerminal(String),
+    /// Format the text the list was opened for as this.
+    Format(Rc<Source>, &'static Format),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -38,6 +43,8 @@ pub enum Mode {
     Open,
     /// Where a workspace's new terminal starts.
     Folder,
+    /// What to format text as.
+    Format,
 }
 
 /// A folder of the workspace a new terminal can start in.
@@ -64,6 +71,7 @@ enum Hit {
     Terminal(usize),
     File(usize),
     Place(usize),
+    Format(usize),
 }
 
 /// A command as the palette lists it.
@@ -96,6 +104,10 @@ pub struct Palette {
     folders: Vec<(String, PathBuf)>,
     terminals: Vec<TerminalEntry>,
     places: Vec<Place>,
+    /// The text to format, when the list asks what as.
+    source: Option<Rc<Source>>,
+    /// What formats each of `FORMATS` here, once that has been looked up.
+    formatters: Vec<String>,
     rendered: Option<bool>,
     /// The files in `folders`, as listed: each folder's after the one before, by path with forward slashes.
     files: Vec<String>,
@@ -118,6 +130,8 @@ impl Palette {
             folders: vec![],
             terminals: vec![],
             places: vec![],
+            source: None,
+            formatters: vec![],
             rendered: None,
             files: vec![],
             starts: vec![],
@@ -142,6 +156,25 @@ impl Palette {
     pub fn folder(places: Vec<Place>, current: usize, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut palette = Palette { places, select: Some(current), ..Self::empty(Mode::Folder, window, cx) };
         palette.rank();
+        palette
+    }
+
+    /// Ask what to format `source` as, with its likely format picked by Enter.
+    pub fn format(source: Source, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let text = source.part.clone().and_then(|part| source.text.get(part)).unwrap_or(&source.text);
+        let select = Some(format::likely(&source.file, text));
+        let file = source.file.clone();
+        let mut palette = Palette { source: Some(Rc::new(source)), select, ..Self::empty(Mode::Format, window, cx) };
+        palette.rank();
+        let task = cx.background_spawn(async move { format::available(&file) });
+        cx.spawn(async move |this, cx| {
+            let formatters = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.formatters = formatters;
+                cx.notify();
+            });
+        })
+        .detach();
         palette
     }
 
@@ -184,6 +217,7 @@ impl Palette {
     fn rank(&mut self) {
         self.hits = match self.mode {
             Mode::Folder => rank_places(&self.query, &self.places),
+            Mode::Format => rank_formats(&self.query),
             _ => rank(&self.query, &self.terminals, &self.files),
         };
     }
@@ -204,15 +238,20 @@ impl Palette {
                 }
             }
             Some(Hit::Place(i)) => cx.emit(PaletteEvent::NewTerminal(self.places[*i].project.clone())),
+            Some(Hit::Format(i)) => {
+                if let Some(source) = self.source.clone() {
+                    cx.emit(PaletteEvent::Format(source, &FORMATS[*i]));
+                }
+            }
             None => {}
         }
         cx.emit(PaletteEvent::Close);
     }
 
-    /// The icon of a file or a folder. None: a terminal.
+    /// The icon of a file or a folder. None: a terminal, or a format.
     fn file_icon(&self, hit: &Hit) -> Option<fileicons::Name> {
         match hit {
-            Hit::Terminal(_) => None,
+            Hit::Terminal(_) | Hit::Format(_) => None,
             Hit::File(i) => Some(fileicons::of(self.files[*i].rsplit('/').next().unwrap_or_default())),
             Hit::Place(_) => Some(fileicons::FOLDER),
         }
@@ -221,6 +260,7 @@ impl Palette {
     /// A quick open row: an icon, the name, where it is, and "Terminal" for a terminal.
     fn hit_item(&self, hit: Hit) -> CommandItem {
         let file_icon = self.file_icon(&hit);
+        let other_icon = if matches!(hit, Hit::Format(_)) { "icons/wand-sparkles.svg" } else { "icons/square-terminal.svg" };
         let (name, detail, kind) = match hit {
             Hit::Terminal(i) => {
                 let t = &self.terminals[i];
@@ -235,6 +275,7 @@ impl Palette {
                 let p = &self.places[i];
                 (p.name.clone(), p.folder.clone(), "")
             }
+            Hit::Format(i) => (FORMATS[i].name.to_string(), self.formatters.get(i).cloned().unwrap_or_default(), ""),
         };
         CommandItem::new().label(name.clone()).child(move |_, _| {
             div()
@@ -245,7 +286,7 @@ impl Palette {
                 .gap(px(10.))
                 .child(match file_icon {
                     Some(icon) => fileicons::icon(icon).into_any_element(),
-                    None => ui::icon("icons/square-terminal.svg", 16.).into_any_element(),
+                    None => ui::icon(other_icon, 16.).into_any_element(),
                 })
                 .child(div().flex_none().text_color(c(theme::TEXT)).child(name.clone()))
                 .child(div().flex_1().min_w_0().truncate().text_size(px(12.)).text_color(c(theme::FAINT)).child(detail.clone()))
@@ -272,13 +313,14 @@ impl Palette {
                     .map(|c| c.label.to_string())
                     .collect()
             }
-            Mode::Open | Mode::Folder => self
+            Mode::Open | Mode::Folder | Mode::Format => self
                 .hits
                 .iter()
                 .map(|h| match h {
                     Hit::Terminal(i) => format!("terminal:{}", self.terminals[*i].name),
                     Hit::File(i) => self.files[*i].clone(),
                     Hit::Place(i) => self.places[*i].name.clone(),
+                    Hit::Format(i) => FORMATS[*i].name.to_string(),
                 })
                 .collect(),
         };
@@ -287,8 +329,9 @@ impl Palette {
             Mode::Commands => "commands",
             Mode::Open => "open",
             Mode::Folder => "folder",
+            Mode::Format => "format",
         };
-        serde_json::json!({ "mode": mode, "query": query, "items": items, "icons": icons, "selected": state.selected_index().map(|i| i.row), "files": self.files.len() })
+        serde_json::json!({ "mode": mode, "query": query, "items": items, "icons": icons, "selected": state.selected_index().map(|i| i.row), "files": self.files.len(), "formatters": self.formatters })
     }
 }
 
@@ -372,6 +415,13 @@ fn rank_places(query: &str, places: &[Place]) -> Vec<Hit> {
     found.into_iter().map(|(_, i)| Hit::Place(i)).collect()
 }
 
+/// The formats that match, best first; all of them, in their order, with nothing typed.
+fn rank_formats(query: &str) -> Vec<Hit> {
+    let mut found: Vec<(i64, usize)> = FORMATS.iter().enumerate().filter_map(|(i, f)| score(query, f.name).map(|s| (s, i))).collect();
+    found.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    found.into_iter().map(|(_, i)| Hit::Format(i)).collect()
+}
+
 impl Render for Palette {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let me = cx.entity().downgrade();
@@ -397,8 +447,13 @@ impl Render for Palette {
                     }
                 })
                 .empty(|_, _, _| div().p(px(14.)).text_color(c(theme::MUTED)).child("No command matches.")),
-            Mode::Open | Mode::Folder => command
-                .placeholder(if self.mode == Mode::Open { "Find a file or a terminal by name" } else { "Choose the folder the new terminal starts in" })
+            Mode::Open | Mode::Folder | Mode::Format => command
+                .placeholder(match self.mode {
+                    Mode::Folder => "Choose the folder the new terminal starts in",
+                    Mode::Format if self.source.as_ref().is_some_and(|s| s.part.is_some()) => "Format the selection as",
+                    Mode::Format => "Format as",
+                    _ => "Find a file or a terminal by name",
+                })
                 .filterable(false)
                 .items(self.hits.iter().map(|h| self.hit_item(*h)))
                 .on_query({
@@ -415,7 +470,11 @@ impl Render for Palette {
                     }
                 })
                 .empty({
-                    let none = if self.mode == Mode::Open { "No file or terminal matches." } else { "No folder matches." };
+                    let none = match self.mode {
+                        Mode::Folder => "No folder matches.",
+                        Mode::Format => "No format matches.",
+                        _ => "No file or terminal matches.",
+                    };
                     move |_, _, _| div().p(px(14.)).text_color(c(theme::MUTED)).child(none)
                 }),
         };
@@ -441,7 +500,7 @@ impl Render for Palette {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: that brings in GPUI's `test` macro in place of the standard one.
-    use super::{Hit, Place, TerminalEntry, list_all, rank, rank_places, score};
+    use super::{FORMATS, Hit, Place, TerminalEntry, list_all, rank, rank_formats, rank_places, score};
     use std::path::PathBuf;
 
     #[test]
@@ -478,6 +537,17 @@ mod tests {
         assert_eq!(rank_places("back", &places), vec![Hit::Place(1)]);
         assert_eq!(rank_places("raptorxfront", &places), vec![Hit::Place(0)], "by its folder too");
         assert!(rank_places("zzz", &places).is_empty());
+    }
+
+    #[test]
+    fn finds_a_format_by_name() {
+        let names = |q: &str| rank_formats(q).iter().filter_map(|h| if let Hit::Format(i) = h { Some(FORMATS[*i].name) } else { None }).collect::<Vec<_>>();
+        assert_eq!(names("").len(), FORMATS.len());
+        assert_eq!(names("json"), ["JSON"]);
+        assert_eq!(names("js")[0], "JSON");
+        assert!(names("js").contains(&"JavaScript"));
+        assert_eq!(names("c")[0], "C", "the shortest name first");
+        assert!(names("zzz").is_empty());
     }
 
     #[test]

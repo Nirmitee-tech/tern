@@ -105,7 +105,7 @@ checksums, and `--universal` to build one app for Apple silicon and Intel Macs, 
 | `src/marks.rs`, `src/minimap.rs` | What stands out in an open file: the other uses of the word at the cursor, or Find's matches; and the outline beside the text that marks them too |
 | `src/definition/` | Go to definition, with no language server: what a source file declares and imports (`outline.rs`), the file an import names (`modules.rs`), following a name to where it is declared (`mod.rs`) |
 | `src/markdown.rs` | A Markdown file shown formatted: checking it before it is drawn, its links and pictures |
-| `src/palette.rs`, `src/format.rs` | The command palette and quick open; Format document (finding and running formatters) |
+| `src/palette.rs`, `src/format.rs` | The command palette and quick open; Format document (what text is formatted as, finding and running formatters, indenting JSON) |
 | `src/store.rs` | Saved workspaces (`state.json`) |
 | `src/codeworkspace.rs` | A VS Code workspace file: reading it, and a section's projects matched to its folders |
 | `src/settings.rs`, `src/theme.rs` | `settings.json`, and the colours in use: their names, and the dark and light themes' |
@@ -165,6 +165,7 @@ node tests/trust.mjs                         # a folder whose git settings name 
 node tests/git-many-changes.mjs              # 3,000 changed files: only the rows on screen are built, a frame stays fast, rows still scroll, open, stage and revert
 node tests/conflicts.mjs                     # conflicts: a merge, rebase and cherry-pick that stop, choosing sides, a pull that stops, a rejected push
 node tests/palette.mjs                       # ⇧⌘P and ⌘P with real keys, Format document (rustfmt), ⌘1…⌘9 and ⌥⌘1…⌥⌘9
+node tests/format.mjs                        # Format document in a new file and on a selection: the list of formats, JSON, XML, a stand-in for prettier, undo
 node tests/markdown.mjs                      # a Markdown file shown formatted: palette, edits, links, pictures, a document the parser can't read (uses your clipboard)
 node tests/definition.mjs                    # Go to definition: ⌘ over a name, ⌘-click on calls, imports and import paths, F12, the palette, a name found through the project
 node tests/marks.mjs                         # the uses of a clicked word, Find's matches, and the minimap: its rows, marks, clicks, drags and wheel
@@ -191,7 +192,7 @@ The control socket accepts test commands only when Tern was started with `TERN_T
 `type`, `key` (with `mods` such as `"cmd-shift"`, and `up` to let it go too, which is when Space presses a button), `mouse` (click, move, scroll, drag, file drop), `open_urls` (as
 macOS hands over what is dropped on the Dock icon), `action`, `tab`,
 `project`, `focus` (Focus Mode's tasks and the card that adds one), `chat` (an agent's chat: writing, sending, its files), `explorer`, `git`, `branch`,
-`settings`, `settings_page`, `editor_bounds` (where some of the open file's text is, to point at it), `update`, `screenshot` and `quit`. They're implemented in `src/control.rs` and `test_command` in `src/workspace.rs`. A new
+`settings`, `settings_page`, `editor_bounds` (where some of the open file's text is, to point at it), `editor_select` (selects some of it), `update`, `screenshot` and `quit`. They're implemented in `src/control.rs` and `test_command` in `src/workspace.rs`. A new
 feature should come with a test in this style, and new logic with unit tests. End a test with `cleanUp`
 (`tests/fixtures/cleanup.mjs`), which waits for shells still writing in its temporary folder.
 

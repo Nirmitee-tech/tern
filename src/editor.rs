@@ -303,6 +303,18 @@ impl DefinitionProvider for Lookups {
     }
 }
 
+/// Text to format, as it was when that was asked for: a file's, or the part of it that is selected.
+pub struct Source {
+    tab: TabId,
+    /// What messages call it: the file's name, or `format::SELECTION`.
+    pub what: String,
+    /// The file. One not saved yet has a name with no ending, in the project's folder.
+    pub file: PathBuf,
+    pub text: String,
+    /// The selected part, if there is one.
+    pub part: Option<Range<usize>>,
+}
+
 /// Tabs on their way from one project's editor to another's (see `EditorArea::take_tabs`).
 pub struct Moved(Vec<Tab>);
 
@@ -490,6 +502,63 @@ impl EditorArea {
     pub fn active_text(&self, cx: &App) -> Option<String> {
         match self.active.and_then(|i| self.tabs.get(i)).map(|t| &t.body) {
             Some(Body::Text { state, .. }) => Some(state.read(cx).text().to_string()),
+            _ => None,
+        }
+    }
+
+    /// What Format document works on: the text on screen, or the part of it selected. None with no text open.
+    pub fn to_format(&self, cx: &App) -> Option<Source> {
+        let tab = self.active.and_then(|i| self.tabs.get(i))?;
+        let Body::Text { state, rendered, .. } = &tab.body else { return None };
+        let text = state.read(cx).text().to_string();
+        // A selection in the source doesn't show while the file is shown formatted.
+        let selected = rendered.is_none().then(|| state.read(cx).selected_range());
+        let part = selected.filter(|range| text.get(range.clone()).is_some_and(|t| !t.trim().is_empty()));
+        let what = if part.is_some() { crate::format::SELECTION.to_string() } else { paths::file_name(&tab.path) };
+        let file = match &self.folder {
+            Some(folder) if tab.untitled => folder.join(&tab.path),
+            None if tab.untitled => paths::home().join(&tab.path),
+            _ => tab.path.clone(),
+        };
+        Some(Source { tab: tab.id, what, file, text, part })
+    }
+
+    /// Whether what was taken from `to_format` is still the text on screen.
+    pub fn shows(&self, source: &Source, cx: &App) -> bool {
+        let tab = self.active.and_then(|i| self.tabs.get(i)).filter(|t| t.id == source.tab);
+        matches!(tab.map(|t| &t.body), Some(Body::Text { state, .. }) if *state.read(cx).text() == source.text.as_str())
+    }
+
+    /// Put `formatted` in place of what was taken from `to_format`, as one edit that Undo takes back.
+    pub fn put_formatted(&mut self, source: &Source, formatted: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ix) = self.active.filter(|_| self.shows(source, cx)) else { return };
+        let Some(Body::Text { state, saved, dirty, .. }) = self.tabs.get_mut(ix).map(|t| &mut t.body) else { return };
+        state.update(cx, |s, cx| match source.part.clone() {
+            Some(part) => {
+                let end = part.start + formatted.len();
+                s.set_selected_range(part.clone(), cx);
+                s.replace(formatted, window, cx);
+                // Selected still, from its end, so the view shows where it begins.
+                s.set_selected_range_with_direction(part.start..end, true, cx);
+            }
+            None => s.replace_all(formatted, window, cx),
+        });
+        *dirty = *state.read(cx).text() != saved.as_str();
+        self.keep(ix, cx);
+        cx.notify();
+    }
+
+    /// Select from one offset of the active file's text to another (tests).
+    pub fn test_select(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
+        if let Some(Body::Text { state, .. }) = self.active.and_then(|i| self.tabs.get(i)).map(|t| &t.body) {
+            state.update(cx, |s, cx| s.set_selected_range(range, cx));
+        }
+    }
+
+    /// The text selected in the active file (tests).
+    pub fn test_selected(&self, cx: &App) -> Option<String> {
+        match self.active.and_then(|i| self.tabs.get(i)).map(|t| &t.body) {
+            Some(Body::Text { state, .. }) => Some(state.read(cx).selected_value().to_string()),
             _ => None,
         }
     }
