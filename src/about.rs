@@ -1,5 +1,5 @@
 //! What Tern says about itself: what is new in the version that runs, what a bug report needs to know, and where to
-//! send one (Settings > About Tern, and the line under the project list).
+//! send one (Settings > About Tern).
 //!
 //! What's new is compiled in, from assets/whats-new.md, which each release writes (scripts/whats-new.mjs). So it is
 //! always this build's, it shows offline, and Tern asks GitHub for nothing.

@@ -76,6 +76,7 @@ try {
 
   let s = await waitFor((w) => w.files.includes('src') && screen(w).trim().length > 0);
   check(s.files.join() === 'node_modules,src,.gitignore,README.md,Screen Shot (1).png', `the tree lists the project (${s.files})`);
+  check(s.fileIcons.join() === 'folder,folder,git,readme,image', `each folder and file has the icon for what it is (${s.fileIcons})`);
 
   // Search: text in files, skipping what git ignores.
   await send({ cmd: 'explorer', op: 'search', text: 'greeting' });
@@ -84,6 +85,7 @@ try {
     JSON.stringify(s.files) === JSON.stringify(['# 4 lines in 3 files', '/README.md', '  2: Say greeting.', 'src/app.ts', "  1: export const greeting = 'hello';", '  2: console.log(greeting);', 'src/util/helpers.ts', '  1: // greeting helpers']),
     `search finds every line with the text, grouped by file, without node_modules (${JSON.stringify(s.files)})`,
   );
+  check(s.fileIcons.join() === ',readme,,typescript,,,typescript,', `the files found have their icons too (${s.fileIcons})`);
   await shot('files-1-search.png');
   await send({ cmd: 'mouse', x: LIST_X, y: ROW(5) }); // "2: console.log(greeting);"
   s = await waitFor((w) => w.tabs.includes('app.ts'));
@@ -116,6 +118,8 @@ try {
   s = await waitFor((w) => w.tabs.includes('todo.md') && w.files.includes('  todo.md'));
   check(fs.statSync(path.join(proj, 'notes/todo.md')).isFile(), 'the file is created, with its folder');
   check(s.tabs.includes('todo.md') && s.files.join().includes('notes,  todo.md'), `the new file opens and shows in the tree (${s.files})`);
+  const iconOf = (name) => s.fileIcons[s.files.indexOf(name)];
+  check(iconOf('notes') === 'folder-open' && iconOf('node_modules') === 'folder' && iconOf('  todo.md') === 'markdown', `an open folder's icon differs from a closed one's (${s.fileIcons})`);
 
   // The new file is the one selected now, so New file would go in notes/: in the project's folder again, a name
   // that exists is refused and the box stays; Escape drops it.
@@ -167,7 +171,7 @@ try {
   // is selected once made, so the next new item goes inside it.
   await send({ cmd: 'explorer', op: 'new_folder' });
   s = await waitFor((w) => w.files.includes('    [new]'));
-  await send({ cmd: 'mouse', x: LIST_X, y: ROW(s.files.indexOf('    [new]')) });
+  await send({ cmd: 'mouse', x: LIST_X + 60, y: ROW(s.files.indexOf('    [new]')) }); // right of its icon
   await sleep(200);
   s = await state();
   check(s.selected === path.join(proj, 'src/util/format.ts') && s.files.includes('    [new]'), `a click in the name box keeps the selection (${s.selected})`);

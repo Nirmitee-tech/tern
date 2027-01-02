@@ -14,7 +14,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::actions::*;
-use crate::settings::Settings;
+use crate::settings::{EditorPosition, Settings};
 
 /// Commands' bindings as settings.json has them: by the command's id, such as `"nextProject": ["mouse5"]`.
 pub type Chosen = BTreeMap<String, Vec<String>>;
@@ -333,10 +333,9 @@ pub fn commands() -> Vec<Command> {
     };
     let theme = |id: &str, label: &str, theme: &str| cmd(id, label, General, &[], Box::new(SetTheme { theme: theme.into() }));
     let place = |id: &str, label: &str, at: &str| cmd(id, label, Projects, &[], Box::new(SetProjectList { at: at.into() }));
-    let editor_at = |id: &str, label: &str, at: &str| {
-        let icon = if at == "beside" { "icons/columns-2.svg" } else { "icons/rows-2.svg" };
-        cmd(id, label, Editor, &[], Box::new(SetEditorPosition { at: at.into() }))
-            .listed(icon, &["layout", "position", "top", "bottom", "right", "side by side", "horizontal", "vertical", "split"])
+    // Named after the terminal's side; `words` has the editor's, as the setting does.
+    let terminal_at = |id: &str, label: &str, at: EditorPosition, words| {
+        cmd(id, label, Editor, &[], Box::new(SetEditorPosition { at: at.key().into() })).listed(at.icon(), words)
     };
     let detail = |id: &str, label: &str, detail: &str| cmd(id, label, Projects, &[], Box::new(ToggleListDetail { detail: detail.into() }));
     let mut list = vec![
@@ -411,9 +410,15 @@ pub fn commands() -> Vec<Command> {
         theme("systemTheme", "Match the system's theme", "system"),
         place("projectsOnTheLeft", "Show projects on the left", "left"),
         place("projectsOnTop", "Show projects on top", "top"),
-        editor_at("editorBeside", "Show the editor beside the terminal", "beside"),
-        editor_at("editorAbove", "Show the editor above the terminal", "above"),
-        editor_at("editorBelow", "Show the editor below the terminal", "below"),
+        terminal_at(
+            "editorBeside",
+            "Show the terminal on the left",
+            EditorPosition::Beside,
+            &["editor beside", "editor right", "layout", "position", "side by side", "split"],
+        ),
+        terminal_at("editorLeft", "Show the terminal on the right", EditorPosition::Left, &["editor left", "layout", "position", "side by side", "split"]),
+        terminal_at("editorBelow", "Show the terminal on top", EditorPosition::Below, &["editor below", "editor bottom", "layout", "position", "split"]),
+        terminal_at("editorAbove", "Show the terminal at the bottom", EditorPosition::Above, &["editor above", "editor top", "layout", "position", "split"]),
         detail("showFolder", "Each project shows its folder", "folder"),
         detail("showBranch", "Each project shows its branch", "branch"),
         detail("showProgram", "Each project shows its running program", "program"),

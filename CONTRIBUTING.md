@@ -95,6 +95,7 @@ checksums, and `--universal` to build one app for Apple silicon and Intel Macs, 
 | `src/chat/view/picker.rs` | Those menus: the list above the field when it begins with `/`, and the model button |
 | `src/chat/mod.rs`, `src/chat/rows.rs`, `src/chat/view.rs` | Reading it in a process of its own (`tern --read-chat`), what is said and done as rows with the files changed, and drawing them with the field to write in |
 | `src/explorer.rs`, `src/search.rs` | The file tree, search, new files and folders |
+| `src/fileicons.rs`, `assets/file-icons/` | The icon for a folder or a type of file, from its name; the icons, from Material Icon Theme |
 | `src/gitpanel.rs`, `src/branches.rs`, `src/git.rs` | Git changes (stage, revert, commit, push), history graph, branch switcher, and running git |
 | `src/trust.rs` | Whether git may run in a folder: the programs its own git settings name, and those the user agreed to (`trusted.json`) |
 | `src/repos.rs` | The Git panel of a workspace: one block per repository, or a project's one panel |
@@ -105,7 +106,7 @@ checksums, and `--universal` to build one app for Apple silicon and Intel Macs, 
 | `src/syntax.rs`, `src/blocks.rs` | An open file's syntax tree: its colours and the blocks in it; folding them, and the lines you are inside kept at the top |
 | `src/definition/` | Go to definition, with no language server: what a source file declares and imports (`outline.rs`), the file an import names (`modules.rs`), following a name to where it is declared (`mod.rs`) |
 | `src/markdown.rs` | A Markdown file shown formatted: checking it before it is drawn, its links and pictures |
-| `src/palette.rs`, `src/format.rs` | The command palette and quick open; Format document (finding and running formatters) |
+| `src/palette.rs`, `src/format.rs` | The command palette and quick open; Format document (what text is formatted as, finding and running formatters, indenting JSON) |
 | `src/store.rs` | Saved workspaces (`state.json`) |
 | `src/codeworkspace.rs` | A VS Code workspace file: reading it, and a section's projects matched to its folders |
 | `src/settings.rs`, `src/theme.rs` | `settings.json`, and the colours in use: their names, and the dark and light themes' |
@@ -153,10 +154,11 @@ node tests/empty-project.mjs                 # a project with no terminal: it st
 node tests/focus.mjs                         # Focus Mode: adding tasks, only their terminals as tabs, switching, editing, a closed terminal, a restart, leaving
 node tests/splits.mjs                        # several terminals in one tab: the list, dragging in and out, the dividers, naming, a restart
 node tests/splits-tabs.mjs                   # those tabs in Focus Mode, groups and workspaces; moved and closed whole; a dropped file and links in a pane
-node tests/editor-position.mjs               # the editor beside, above and below the terminal: its divider, a low window, the setting
+node tests/editor-position.mjs               # the editor on each side of the terminal: its divider, a low window, the setting
+node tests/terminal-side.mjs                 # the title bar's button for one project's side: its menu, other projects, a restart, back to the setting
 node tests/panes.mjs                         # each project's own files and panels over a restart, from an older state.json, and as groups change
 node tests/update.mjs                        # the updater against a release made on disk: when it checks, offer, checksum, install, restart
-node tests/about.mjs                         # the version under the project list, Settings → About Tern, Report an issue (uses your clipboard)
+node tests/about.mjs                         # Settings → About Tern: the version, what's new, Report an issue (uses your clipboard)
 node tests/remote.mjs                        # Remote Access with stand-ins for brew and tether: install, start, a Tether account, the link, stop (uses your clipboard)
 node tests/paste.mjs                         # ⌘V: text, and an image as Ctrl+V for Claude Code and Codex (uses your clipboard)
 node tests/gitpanel.mjs                      # the Git header: a long branch name, pull and push; reverting a folder
@@ -164,6 +166,7 @@ node tests/trust.mjs                         # a folder whose git settings name 
 node tests/git-many-changes.mjs              # 3,000 changed files: only the rows on screen are built, a frame stays fast, rows still scroll, open, stage and revert
 node tests/conflicts.mjs                     # conflicts: a merge, rebase and cherry-pick that stop, choosing sides, a pull that stops, a rejected push
 node tests/palette.mjs                       # ⇧⌘P and ⌘P with real keys, Format document (rustfmt), ⌘1…⌘9 and ⌥⌘1…⌥⌘9
+node tests/format.mjs                        # Format document in a new file and on a selection: the list of formats, JSON, XML, a stand-in for prettier, undo
 node tests/markdown.mjs                      # a Markdown file shown formatted: palette, edits, links, pictures, a document the parser can't read (uses your clipboard)
 node tests/definition.mjs                    # Go to definition: ⌘ over a name, ⌘-click on calls, imports and import paths, F12, the palette, a name found through the project
 node tests/marks.mjs                         # the uses of a clicked word, Find's matches, and the minimap: its rows, marks, clicks, drags and wheel
@@ -191,7 +194,7 @@ The control socket accepts test commands only when Tern was started with `TERN_T
 `type`, `key` (with `mods` such as `"cmd-shift"`, and `up` to let it go too, which is when Space presses a button), `mouse` (click, move, scroll, drag, file drop), `open_urls` (as
 macOS hands over what is dropped on the Dock icon), `action`, `tab`,
 `project`, `focus` (Focus Mode's tasks and the card that adds one), `chat` (an agent's chat: writing, sending, its files), `explorer`, `git`, `branch`,
-`settings`, `settings_page`, `editor_bounds` (where some of the open file's text is, to point at it), `update`, `screenshot` and `quit`. They're implemented in `src/control.rs` and `test_command` in `src/workspace.rs`. A new
+`settings`, `settings_page`, `editor_bounds` (where some of the open file's text is, to point at it), `editor_select` (selects some of it), `update`, `screenshot` and `quit`. They're implemented in `src/control.rs` and `test_command` in `src/workspace.rs`. A new
 feature should come with a test in this style, and new logic with unit tests. End a test with `cleanUp`
 (`tests/fixtures/cleanup.mjs`), which waits for shells still writing in its temporary folder.
 

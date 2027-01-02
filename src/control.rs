@@ -136,7 +136,7 @@ fn handle(req: &Value, testing: bool, cx: &mut App) -> Value {
         "settings" => {
             // Settings as the menus change them: "theme" (a theme's name or system),
             // "system_theme" (the theme "system" uses, by its name), "detail"
-            // (folder/branch/program, toggled), "projects" (left/top), "editor_position" (beside/above/below),
+            // (folder/branch/program, toggled), "projects" (left/top), "editor_position" (beside/left/above/below),
             // "minimap" (on/off),
             // "check" (read settings.json now), "open" (in the editor).
             let value = req["value"].as_str().unwrap_or("");
@@ -192,8 +192,8 @@ fn handle(req: &Value, testing: bool, cx: &mut App) -> Value {
             let req = req.clone();
             handle.update(cx, |_, window, cx| send_input(&req, window, cx)).unwrap_or(json!({"error": "window closed"}))
         }
-        "type" | "action" | "editor_set" | "editor_bounds" | "editor_save_as" | "git_open" | "conflict" | "screenshot" | "tab" | "project" | "explorer"
-        | "git" | "branch" | "settings_page" | "palette" | "focus" | "chat" => {
+        "type" | "action" | "editor_set" | "editor_select" | "editor_bounds" | "editor_save_as" | "git_open" | "conflict" | "screenshot" | "tab"
+        | "project" | "explorer" | "git" | "branch" | "settings_page" | "palette" | "focus" | "chat" => {
             let Some((handle, view)) = target else { return json!({"error": "no workspace window"}) };
             let req = req.clone();
             handle
