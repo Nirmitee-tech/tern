@@ -127,6 +127,7 @@ try {
   await query('readme');
   s = await waitFor((s) => s.palette?.query === 'readme');
   check(JSON.stringify(s.palette.items) === '["README.md"]', `a file is found by its name (${JSON.stringify(s.palette.items)})`);
+  check(JSON.stringify(s.palette.icons) === '["readme"]', `with the icon for what it is (${JSON.stringify(s.palette.icons)})`);
   await shot('palette-4-quick-open.png');
   await key('enter');
   s = await waitFor((s) => !s.palette && s.tabs.includes('README.md'));

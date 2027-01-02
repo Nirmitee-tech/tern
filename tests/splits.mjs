@@ -305,7 +305,7 @@ try {
   s = await state();
   const keys = (id) => s.bindings?.rows.find((r) => r.id === id)?.bindings;
   check(same(keys('splitTerminal'), ['cmd-d in terminal']) && keys('nextPane')?.length === 2 && keys('previousPane')?.length === 2 && keys('ownTab')?.length === 1, `their shortcuts are in Input bindings (${['splitTerminal', 'nextPane', 'previousPane', 'ownTab'].map((id) => `${id}: ${keys(id)}`).join('; ')})`);
-  check(['editorBeside', 'editorAbove', 'editorBelow'].every((id) => same(keys(id), [])), "and so are the editor's places, to give a key");
+  check(['editorBeside', 'editorLeft', 'editorAbove', 'editorBelow'].every((id) => same(keys(id), [])), "and so are the terminal's sides, to give a key");
   close();
 } catch (e) {
   failures.push(String(e?.stack ?? e));

@@ -16,8 +16,10 @@ use gpui_kit::*;
 use crate::actions::ToggleRendered;
 use crate::bindings::Bindings;
 use crate::editor::Source;
+use crate::fileicons;
 use crate::format::{self, FORMATS, Format};
 use crate::theme::{self, c};
+use crate::ui;
 
 /// File names read for quick open at most; a bigger folder (a home folder) is cut there.
 const MAX_FILES: usize = 50_000;
@@ -246,23 +248,34 @@ impl Palette {
         cx.emit(PaletteEvent::Close);
     }
 
+    /// The icon of a file or a folder. None: a terminal, or a format.
+    fn file_icon(&self, hit: &Hit) -> Option<fileicons::Name> {
+        match hit {
+            Hit::Terminal(_) | Hit::Format(_) => None,
+            Hit::File(i) => Some(fileicons::of(self.files[*i].rsplit('/').next().unwrap_or_default())),
+            Hit::Place(_) => Some(fileicons::FOLDER),
+        }
+    }
+
     /// A quick open row: an icon, the name, where it is, and "Terminal" for a terminal.
     fn hit_item(&self, hit: Hit) -> CommandItem {
-        let (icon, name, detail, kind) = match hit {
+        let file_icon = self.file_icon(&hit);
+        let other_icon = if matches!(hit, Hit::Format(_)) { "icons/wand-sparkles.svg" } else { "icons/square-terminal.svg" };
+        let (name, detail, kind) = match hit {
             Hit::Terminal(i) => {
                 let t = &self.terminals[i];
-                ("icons/square-terminal.svg", t.name.clone(), t.folder.clone(), "Terminal")
+                (t.name.clone(), t.folder.clone(), "Terminal")
             }
             Hit::File(i) => {
                 let p = &self.files[i];
                 let (dir, name) = p.rsplit_once('/').unwrap_or(("", p));
-                ("icons/file.svg", name.to_string(), dir.to_string(), "")
+                (name.to_string(), dir.to_string(), "")
             }
             Hit::Place(i) => {
                 let p = &self.places[i];
-                ("icons/folder.svg", p.name.clone(), p.folder.clone(), "")
+                (p.name.clone(), p.folder.clone(), "")
             }
-            Hit::Format(i) => ("icons/wand-sparkles.svg", FORMATS[i].name.to_string(), self.formatters.get(i).cloned().unwrap_or_default(), ""),
+            Hit::Format(i) => (FORMATS[i].name.to_string(), self.formatters.get(i).cloned().unwrap_or_default(), ""),
         };
         CommandItem::new().label(name.clone()).child(move |_, _| {
             div()
@@ -271,7 +284,10 @@ impl Palette {
                 .flex()
                 .items_center()
                 .gap(px(10.))
-                .child(svg().path(icon).size(px(15.)).flex_none().text_color(c(theme::MUTED)))
+                .child(match file_icon {
+                    Some(icon) => fileicons::icon(icon).into_any_element(),
+                    None => ui::icon(other_icon, 16.).into_any_element(),
+                })
                 .child(div().flex_none().text_color(c(theme::TEXT)).child(name.clone()))
                 .child(div().flex_1().min_w_0().truncate().text_size(px(12.)).text_color(c(theme::FAINT)).child(detail.clone()))
                 .when(!kind.is_empty(), |d| d.child(div().flex_none().text_size(px(11.5)).text_color(c(theme::FAINT)).child(kind)))
@@ -308,13 +324,14 @@ impl Palette {
                 })
                 .collect(),
         };
+        let icons: Vec<_> = self.hits.iter().map(|h| self.file_icon(h)).collect();
         let mode = match self.mode {
             Mode::Commands => "commands",
             Mode::Open => "open",
             Mode::Folder => "folder",
             Mode::Format => "format",
         };
-        serde_json::json!({ "mode": mode, "query": query, "items": items, "selected": state.selected_index().map(|i| i.row), "files": self.files.len(), "formatters": self.formatters })
+        serde_json::json!({ "mode": mode, "query": query, "items": items, "icons": icons, "selected": state.selected_index().map(|i| i.row), "files": self.files.len(), "formatters": self.formatters })
     }
 }
 

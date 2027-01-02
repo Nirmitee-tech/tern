@@ -16,6 +16,7 @@ mod control;
 mod definition;
 mod editor;
 mod explorer;
+mod fileicons;
 mod format;
 mod git;
 mod gitpanel;
@@ -83,11 +84,22 @@ gpui_kit::assets::icon_assets!(
     ]
 );
 
+/// Tern's own icons: which side of the editor the terminal is on.
+const OWN_ICONS: [(&str, &[u8]); 4] = [
+    ("icons/terminal-left.svg", include_bytes!("../assets/icons/terminal-left.svg")),
+    ("icons/terminal-right.svg", include_bytes!("../assets/icons/terminal-right.svg")),
+    ("icons/terminal-top.svg", include_bytes!("../assets/icons/terminal-top.svg")),
+    ("icons/terminal-bottom.svg", include_bytes!("../assets/icons/terminal-bottom.svg")),
+];
+
 /// The component library's icons plus the few extra ones Tern uses.
 struct Assets;
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<std::borrow::Cow<'static, [u8]>>> {
+        if let Some((_, bytes)) = OWN_ICONS.iter().find(|(own, _)| *own == path) {
+            return Ok(Some((*bytes).into()));
+        }
         if let Some(bytes) = ExtraIcons.load(path)? {
             return Ok(Some(bytes));
         }
@@ -97,6 +109,7 @@ impl AssetSource for Assets {
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
         let mut all = gpui_kit::assets::Assets.list(path)?;
         all.extend(ExtraIcons.list(path)?);
+        all.extend(OWN_ICONS.iter().filter(|(own, _)| own.starts_with(path)).map(|(own, _)| SharedString::from(*own)));
         all.sort();
         all.dedup();
         Ok(all)

@@ -439,6 +439,23 @@ Scope rule: few features. A new feature has to serve one of the four above.
     82–120 MB after (the swing described under item 27), settled 112–115 MB before and 94–111 MB after; 0–0.6% CPU
     before and 0–0.1% after in those three; four hidden projects printing 0.6–0.7% before and 0.6–1.1% after; the burst
     0.83–0.92 s before and 0.87–0.94 s after; startup 0.52–0.99 s before and 0.51–1.59 s after.
+45. **The terminal on any side, for every project or one** (2027-01-01, issue #118). Asked for: the terminal left,
+    right, on top or at the bottom, as a setting and for one project, and the version and **Report an issue** gone from
+    under the project list. Item 43 had the editor's place as one setting, "a habit, not a property of a project"; the
+    setting is still that, and a project can now differ. Its own place is saved with its files and panel
+    (`ProjectView::editor_position`), and there is none until one is chosen, so a project follows the setting when that
+    changes. The button is in the title bar, beside the other things that belong to the project on screen, and shows the
+    side as a picture. The View menu and the command palette change the setting, not the project.
+    People are shown the terminal's side, which is what was asked for, while `editor.position` still names the
+    editor's: its values are in settings files already, so the fourth is `"left"` beside `"beside"`, which is right.
+    The four pictures are Tern's own (`assets/icons`): Lucide has panels on each side, but the one on the left is the
+    sidebar's button. The line with the version and the report (item 42) is taken out in all three forms of the list;
+    **Settings → About Tern** has both, and the Help menu and the command palette have the report.
+    Measured with `tests/bench-projects.mjs` on an M4 Pro (release builds, two runs each of `main` and this change,
+    alternating, with other builds running on the Mac): idle 80–81 MB before and 80 MB after, every project open
+    99–104 MB and 83–104 MB, settled 111–115 MB and 95–113 MB; idle CPU 0.3–0.4% and 0–0.5%, four hidden projects
+    printing 0.3% and 0.3–0.5%, the burst 0.85–0.9 s and 0.8–0.97 s; startup 0.55–1.71 s and 0.44–0.63 s. A forced frame
+    takes 0.41–0.44 ms before and 0.39–0.46 ms after. The release binary is the same size.
 
 ## Decisions and why
 
@@ -634,6 +651,7 @@ Scope rule: few features. A new feature has to serve one of the four above.
 | A repository's hooks are not asked about | Git runs them for a commit, a pull or a push, which people click, and many projects set some up. A fetch, which Tern also does by itself, runs none |
 | Submodules are listed when they are at another commit, not when files in them changed | To find those, git runs in each submodule by that one's settings, which would need a question of their own. Their files can't be committed from the outer repository either |
 | All git calls start in `git::command`, and all but reading the branch's name go through `git::trusted` | A call that starts git another way isn't held back |
+| File types have Material Icon Theme's icons, in their own colours rather than theme tokens | Issue #119. Folders and files looked alike in Files, and the icons people know from VS Code are known by their colours, so these are the one exception to colours coming from `theme.rs`. 121 of its 1,200 are compiled in (76 KB with 7 stand-ins for those too pale on a light theme), for the types most projects have; any other file gets the plain one. Each is made into a picture, 4 KB, in the frame that first shows it: GPUI's own loading does that in the background, and a folder clicked open showed no icon until the next frame. A file's icon is picked from its name when its folder is read, not while drawing. Release builds on an M4 Pro: one frame with 29 types listed is 0.52–0.55 ms, against 0.48–0.49 ms before, the first such frame 6.0–9.7 ms against 5.3–5.9 ms, and the binary is 96 KB bigger. `tests/bench-projects.mjs`, four alternating runs of each: every project open 83–105 MB (99–108 MB before), settled 116–119 MB (111–116 MB), idle 80–97 MB (80 MB; measured before any icon is drawn), CPU the same. One of the four took 12.8 s to start and the others about 0.5 s; why wasn't found |
 
 Measure memory and CPU (`node tests/measure.mjs`) before and after changes: several obvious choices measured worse.
 

@@ -140,6 +140,8 @@ their history. How both comparisons were measured, and how to run them yourself,
 ### Files
 
 - **Project tree** (⌘B) for the active terminal's project. Hover a folder for a button that opens a terminal there.
+- **Icons** for folders and for each type of file, by its extension or its name (`package.json`, `Dockerfile`), in the
+  tree, in search results and in ⌘P.
 - **Search** across file names and the text inside files. It skips what git ignores, binary files and files over
   1 MB, and searched a folder of 21,000 files in under a second in testing.
 - **New file and new folder**, from the panel header or by right-clicking a folder. The header's buttons create in
@@ -163,9 +165,10 @@ their history. How both comparisons were measured, and how to run them yourself,
 - **A minimap**, off until you turn it on in **Settings → Text editor**: the whole file as an outline beside its text,
   a plain bar for each line, with marks where the highlighted words or Find's matches are. Click or drag in it to
   scroll.
-- **Beside the terminal, or above or below it**: **Settings → Text editor → Editor and terminal**, the **View** menu
-  or the command palette puts the editor across the window above or below the terminal, as many editors do. Drag the
-  line between them to resize.
+- **The terminal on any side of it**: left, right, top or bottom, from **Settings → Text editor**, **View → Show the
+  terminal** or the command palette, for every project. The button before **Remote Access** in the title bar shows the
+  side, and its menu chooses another for the project you are in; **Same as Settings** undoes that. Drag the line
+  between them to resize.
 - **Right-click a file's tab** to show the file in Finder or in Files, copy its path (full, or relative to the project)
   or close it. Drag the tab onto a terminal to type its path.
 - **A new text file** to paste into and read (**Text** in the title bar, ⌥⌘N, or **File → New text file**). It is
@@ -288,9 +291,9 @@ their history. How both comparisons were measured, and how to run them yourself,
   checks it and puts it in place of the app; **Restart** then opens the new version, with your terminals back in their
   folders.
   **Tern → Check for Updates…** and **Settings → Updates** check at once.
-- **The version you run, and what is new in it.** The version is at the bottom of the project list; click it for
-  **Settings → About Tern**, which lists that version's features, improvements and fixes, also offline.
-- **Report an issue**, next to the version (and in the command palette and the **Help** menu), opens Tern's issue
+- **The version you run, and what is new in it**: **Settings → About Tern** lists that version's features, improvements
+  and fixes, also offline.
+- **Report an issue**, there and in the command palette and the **Help** menu, opens Tern's issue
   templates on GitHub in your default browser. Tern adds nothing to it: **Copy** in **Settings → About Tern** copies
   your Tern and macOS versions, to paste in if you want to.
 
@@ -438,7 +441,7 @@ current value, so the file always shows what you can set.
 | `fontFamily` | A font installed on your Mac, or `"auto"` (JetBrains Mono, else SF Mono, else Menlo) |
 | `fontSize` | The terminal's text size, 6–40. ⌘= and ⌘- change it until you quit; ⌘0 returns to this |
 | `terminalList` | `projects`: `"left"` (a list on the left) or `"top"` (a bar under the title bar). Also which lines each project shows under its name, and how strongly a terminal's colour tints its tab (0–1). |
-| `editor` | `minimap`: `true` for an outline of the open file beside its text. `position`: where open files go, `"beside"` the terminal, or across the window `"above"` or `"below"` it |
+| `editor` | `minimap`: `true` for an outline of the open file beside its text. `position`: where open files go, `"beside"` the terminal (right of it), `"left"` of it, or across the window `"above"` or `"below"` it. A project with a side chosen in the title bar keeps that |
 | `colors` | Colours to change in a theme, under the theme's name as in `theme`, as `"name": "#rrggbb"` |
 | `bindings` | Keys and mouse buttons changed in **Settings → Input bindings**, by action; an action that isn't here has its defaults, and `[]` gives it none. A key is `cmd-p`, `shift-cmd-g` or `f7`, a button `click`, `right-click`, `middle-click`, `mouse4` or `mouse5`, with the same `ctrl-`, `alt-`, `shift-` and `cmd-` before it. After it, `in terminal`, `in editor`, or for a button also `in terminalTabs`, `in editorTabs` or `in projectList`, keeps it to that part of the window |
 | `openLinksIn` | What opens a web link ⌘-clicked in a terminal: `"chrome"` (Google Chrome, or the default browser if Chrome isn't installed) or `"system"` (the default browser) |
@@ -551,4 +554,6 @@ with an AI agent? [AGENTS.md](AGENTS.md) gives it the same rules.
 [MIT](LICENSE). Tern is built on [GPUI](https://github.com/zed-industries/zed) and
 [GPUI Kit](https://github.com/longbridge/gpui-kit) (Apache-2.0), [alacritty_terminal](https://github.com/alacritty/alacritty)
 (Apache-2.0), the [ignore](https://github.com/BurntSushi/ripgrep/tree/master/crates/ignore) and memchr crates
-(MIT or Unlicense) and [Lucide](https://lucide.dev) icons (ISC).
+(MIT or Unlicense), [Lucide](https://lucide.dev) icons (ISC) and, for file types,
+[Material Icon Theme](https://github.com/material-extensions/vscode-material-icon-theme) icons
+([MIT](assets/file-icons/LICENSE)).

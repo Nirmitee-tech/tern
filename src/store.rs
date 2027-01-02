@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::settings::EditorPosition;
 use crate::splits::{self, Split};
 
 /// Colours a terminal or group can be marked with (see theme::tab_color).
@@ -160,6 +161,9 @@ pub struct ProjectView {
     pub preview: Option<PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub panel: Option<Panel>,
+    /// Where its editor goes, when that isn't what the setting says.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub editor_position: Option<EditorPosition>,
 }
 
 impl ProjectView {
@@ -539,7 +543,8 @@ impl Workspace {
     fn adopt_legacy_view(mut self) -> Self {
         if self.projects.is_empty() && (!self.open_files.is_empty() || self.layout.panel.is_some()) {
             let shown = self.terminals.iter().find(|t| self.active_terminal_id.as_ref() == Some(&t.id)).map(|t| project_key(&t.group)).unwrap_or_default();
-            let view = ProjectView { open_files: self.open_files.clone(), active_file: self.active_file.clone(), preview: None, panel: self.layout.panel };
+            let view =
+                ProjectView { open_files: self.open_files.clone(), active_file: self.active_file.clone(), panel: self.layout.panel, ..Default::default() };
             self.projects.insert(shown, view);
         }
         self
@@ -897,8 +902,27 @@ mod tests {
         assert_eq!(w.projects.len(), 1);
         assert_eq!(
             w.projects["g2"],
-            ProjectView { open_files: vec![PathBuf::from("/q/b.ts")], active_file: Some(PathBuf::from("/q/b.ts")), preview: None, panel: Some(Panel::Git) }
+            ProjectView {
+                open_files: vec![PathBuf::from("/q/b.ts")],
+                active_file: Some(PathBuf::from("/q/b.ts")),
+                panel: Some(Panel::Git),
+                ..Default::default()
+            }
         );
+    }
+
+    #[test]
+    fn a_project_keeps_its_own_editor_position() {
+        let s = parse_state(
+            r#"{"workspaces":[{"id":"w","name":"x","terminals":[{"id":"a","cwd":"/p","group":"g1"},{"id":"b","cwd":"/q","group":"g2"}],
+              "groups":[{"id":"g1","name":"api"},{"id":"g2","name":"web"}],
+              "projects":{"g1":{"editorPosition":"left"},"g2":{"panel":"git"}}}]}"#,
+        );
+        let projects = &s.workspaces[0].projects;
+        assert_eq!(projects["g1"].editor_position, Some(EditorPosition::Left), "also with nothing open in it");
+        assert_eq!(projects["g2"].editor_position, None, "one without follows the setting");
+        assert_eq!(serde_json::to_string(&projects["g1"]).unwrap(), r#"{"editorPosition":"left"}"#);
+        assert!(!serde_json::to_string(&projects["g2"]).unwrap().contains("editorPosition"));
     }
 
     #[test]
