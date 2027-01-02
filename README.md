@@ -80,9 +80,9 @@ their history. How both comparisons were measured, and how to run them yourself,
   project becomes a square with its initials in its colour, and the terminals take the room. Click a square to switch to it; the shown one is filled, and a
   number says how many terminals a project has. The same keys expand it again. Each workspace remembers it.
 - **Drag to sort and group.** Drag projects up and down the list, and tabs along the tab bar. Sections are named
-  headings that hold projects ("Move to section → New section…" in a project's menu): drop a project on a section to
-  file it there, next to a project to put it in that project's section, and drag a section to move it with its
-  projects. A tab dropped on another project moves the terminal there, and past the end of the list it becomes a
+  headings that hold projects and workspaces ("Move to section → New section…" in the menu of either): drop one on a
+  section to file it there, or next to another to put it in that one's section, and drag a section to move it with
+  all it holds. A tab dropped on another project moves the terminal there, and past the end of the list it becomes a
   project of its own. With the projects on top, drag them across the bar the same way.
 - **Workspaces: several repositories as one.** Open a VS Code workspace file (`app.code-workspace`) with ⌘O, ⌘N, a
   drop on the window or the Dock icon, Finder's **Open With** or `tern app.code-workspace`, and its folders are one

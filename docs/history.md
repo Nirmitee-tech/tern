@@ -495,6 +495,18 @@ Scope rule: few features. A new feature has to serve one of the four above.
     readings each of only that gave 61–62 MB for both, but for one of 88 MB before; every project open 83–99 MB and 64–100
     MB; idle CPU 0–0.3% and 0.1%; four hidden projects printing 0.7–0.8% and 0.6–0.7%; the burst 0.82–0.93 s of CPU and
     0.91–1.18 s; settled 95–113 MB and 76–111 MB. Release binary 67 KB larger.
+48. **A workspace goes into a section** (2027-01-02, issue #127). Reported as a bug: since item 46 a workspace's row looks
+    like a project's, but it couldn't be dropped into a section, as it is saved as a section itself (one with a `file`).
+    A workspace now names the `section` it is filed under, as a project does, and the order of the list keeps three
+    levels together (`arrange::tidy`): a section, a workspace in it, a project's terminals. Sections in sections, and a
+    workspace in a workspace, are left out: `state.json` is repaired when it is read, so there is never a loop to follow.
+    A folder that leaves the workspace's file while it has a terminal stays in the same section, beside the workspace.
+    Also fixed: what was put into a section further down the list brought the whole section up to where it had been,
+    as it was filed before it was moved.
+    `tests/bench-projects.mjs` on an M4 Pro, two alternating runs of `main` and this change (it has no workspace in it):
+    idle 80–97 MB before and 80 MB after, every project open 99–103 MB and 103–104 MB, settled 105–115 MB and 115 MB;
+    CPU at most 0.3% idle or settled, four hidden projects printing 0.6–0.9% and 0.6%; the burst 0.94 s of CPU before
+    (one run read 0.03 s, which can't be right) and 0.94–0.95 s after. The release binary is the same size.
 
 ## Decisions and why
 

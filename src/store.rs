@@ -87,7 +87,7 @@ fn no_path(p: &Path) -> bool {
     p.as_os_str().is_empty()
 }
 
-/// A named heading in the project list that holds several projects (groups), or with a `file` a
+/// A named heading in the project list that holds projects (groups) and workspaces, or with a `file` a
 /// workspace: the folders a VS Code workspace file lists, shown together.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -105,6 +105,9 @@ pub struct Section {
     /// What that file says about terminals, as it was last read.
     #[serde(default, skip_serializing_if = "no_start")]
     pub terminals: TerminalStart,
+    /// The section a workspace is filed under, as a project is. A heading is in none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub section: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -410,6 +413,19 @@ impl Workspace {
         self.sections.iter().any(|s| s.id == sid && s.file.is_some())
     }
 
+    /// The section whose heading `sid` is listed under, when it is a workspace filed under one.
+    pub fn heading_of(&self, sid: &str) -> Option<&str> {
+        self.sections.iter().find(|s| s.id == sid).and_then(|s| s.section.as_deref())
+    }
+
+    /// Drop the sections with nothing in them: no project, nor a workspace that has one.
+    pub fn drop_empty_sections(&mut self) {
+        let mut filed: std::collections::HashSet<String> = self.groups.iter().filter_map(|g| g.section.clone()).collect();
+        let holders: Vec<String> = self.sections.iter().filter(|s| filed.contains(&s.id)).filter_map(|s| s.section.clone()).collect();
+        filed.extend(holders);
+        self.sections.retain(|s| filed.contains(&s.id));
+    }
+
     /// The colour a project is shown in: its own, or its workspace's, which is one for all its folders.
     pub fn color_of<'a>(&'a self, group: &'a Group) -> Option<&'a str> {
         let workspace = self.sections.iter().find(|s| s.file.is_some() && group.section.as_ref() == Some(&s.id));
@@ -490,8 +506,12 @@ impl Workspace {
                 g.section = None;
             }
         }
-        let filed: std::collections::HashSet<String> = self.groups.iter().filter_map(|g| g.section.clone()).collect();
-        self.sections.retain(|s| filed.contains(&s.id));
+        // Only a workspace is in a section, and only in a heading.
+        let headings: Vec<String> = self.sections.iter().filter(|s| s.file.is_none()).map(|s| s.id.clone()).collect();
+        for s in &mut self.sections {
+            s.section = s.section.take().filter(|h| s.file.is_some() && headings.contains(h));
+        }
+        self.drop_empty_sections();
         for s in &mut self.sections {
             if s.name.trim().is_empty() {
                 s.name = "Section".into();
@@ -1104,6 +1124,22 @@ mod tests {
         let store = Store { file: PathBuf::from("/tmp/none.json"), state };
         assert_eq!(store.with_code_workspace(Path::new("/p/app.code-workspace")).map(|w| w.id.as_str()), Some("w"));
         assert!(store.with_code_workspace(Path::new("/p/other.code-workspace")).is_none());
+    }
+
+    #[test]
+    fn a_workspace_is_filed_under_a_heading_only() {
+        let text = r#"{"workspaces":[{"id":"w","name":"w","folder":"/p/a",
+            "groups":[{"id":"ga","name":"a","folder":"/p/a","section":"s1"},{"id":"gb","name":"b","folder":"/p/b","section":"s3"},
+                {"id":"gc","name":"c","folder":"/p/c","section":"s4"},{"id":"gd","name":"d","folder":"/p/d","section":"s5"}],
+            "sections":[{"id":"s1","name":"app","file":"/p/app.code-workspace","section":"s2"},{"id":"s2","name":"Work"},
+                {"id":"s3","name":"in a workspace","file":"/p/b.code-workspace","section":"s1"},{"id":"s4","name":"a heading","section":"s2"},
+                {"id":"s5","name":"in one that is gone","file":"/p/d.code-workspace","section":"gone"},
+                {"id":"s6","name":"empty","file":"/p/e.code-workspace","section":"s7"},{"id":"s7","name":"holds an empty one"}]}]}"#;
+        let ws = &parse_state(text).workspaces[0];
+        let filed: Vec<(&str, Option<&str>)> = ws.sections.iter().map(|s| (s.id.as_str(), ws.heading_of(&s.id))).collect();
+        assert_eq!(filed, [("s1", Some("s2")), ("s2", None), ("s3", None), ("s4", None), ("s5", None)], "s2 holds only a workspace, and stays");
+        let json = serde_json::to_string(ws).unwrap();
+        assert_eq!(parse_state(&format!(r#"{{"workspaces":[{json}]}}"#)).workspaces[0], *ws, "saved and read back");
     }
 
     #[test]

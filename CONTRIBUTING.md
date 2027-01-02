@@ -149,6 +149,7 @@ node tests/complete.mjs                      # Tab reaching the shell, path sugg
 node tests/projects.mjs                      # the tabs layout: projects, tabs, ⌘T, ⌘1…⌘9, a new project, ⇧⌘N, each project's own files and panels
 node tests/drag.mjs                          # dragging projects, sections and tabs, and terminals into groups, with real drags
 node tests/workspaces.mjs                    # a VS Code workspace file: opening it, its folders in Files and Git, following it, closing it, from the Dock icon
+node tests/workspace-sections.mjs            # workspaces in sections: dragged in, around and out, on the left and on top, their menu, folding, a restart
 node tests/workspace-terminals.mjs           # where a workspace's terminals start: the folder its file names, or the one picked; its repository picked in the title bar
 node tests/worktrees.mjs                     # a branch opened in a worktree: a new one, one it has, a remote branch, git's refusal; a workspace's colour and menu
 node tests/empty-project.mjs                 # a project with no terminal: it stays in the list, its screen, ⌘T, Close project, a restart
