@@ -376,6 +376,24 @@ try {
   await a.says('', { prompt: '!ls' });
   typed = await a.gets(() => say('Not in the shell'), '\x15\x15\x15\x7fNot in the shell\r');
   check(typed === '\x15\x15\x15\x7fNot in the shell\r', `after a command to the shell it is no longer set for that (${JSON.stringify(typed)})`);
+  // A message too tall for the prompt: only its end shows, and the top edge with it or not (issue #130).
+  const tall = Array.from({ length: 70 }, (_, i) => (i % 7 ? `Line ${i + 1} of a long message, हिन्दी 👩‍💻` : '')).join('\n').trim();
+  const asTyped = (t) => Buffer.from(t.replaceAll('\n', '\x1b\r')).toString('latin1');
+  for (const [scrolls, how] of [[true, 'scrolls in the prompt'], [false, 'grows past the top of the screen']]) {
+    await a.says('', { prompt: '', scrolls });
+    typed = await a.gets(() => say(tall), `${asTyped(tall)}\r`);
+    check(typed === `${asTyped(tall)}\r`, `a message that ${how} is sent (${typed.length} bytes, ${JSON.stringify(typed.slice(-12))})`);
+    await a.says('', { prompt: tall });
+    await shot(`chat-tall-${scrolls ? 'scrolls' : 'grows'}.png`);
+    const clears = '\x15'.repeat(2 * tall.split('\n').length + 1);
+    typed = await a.gets(() => say('Shorter'), `${clears}Shorter\r`);
+    check(typed === `${clears}Shorter\r`, `and the next one takes its place when Claude gave it back (${JSON.stringify(typed.slice(-12))})`);
+    await a.says('', { prompt: `${tall}\nand more` });
+    typed = await a.types(() => say('Go on'));
+    check(typed === '' && /(own prompt|on its screen)/.test((await chat()).problem), 'but not that of another text');
+    await op('write', { value: '' });
+  }
+  await a.says('', { prompt: '' });
   await a.says('.');
   await is(async () => (await chat()).sent.length, 0, 'what never shows up in the conversation is not shown as sent for good');
 
