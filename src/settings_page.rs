@@ -358,18 +358,20 @@ impl SettingsPage {
 
     fn editor(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let (minimap, at) = (cx.global::<Settings>().file.editor.minimap, cx.global::<Settings>().file.editor.position);
-        let place = |id: &'static str, label: &'static str, p: EditorPosition| {
-            (id, label, at == p, Box::new(move |cx: &mut App| crate::app::set_editor_position(p.key(), cx)) as Box<dyn Fn(&mut App)>)
+        let side = |id: &'static str, label: &'static str, p: EditorPosition| {
+            let pick = Box::new(move |cx: &mut App| crate::app::set_editor_position(p.key(), cx)) as Box<dyn Fn(&mut App)>;
+            (Some(p.icon()), (id, label, at == p, pick))
         };
         let layout = group(
             "Layout",
             vec![row(
-                "Editor and terminal",
-                "Side by side, or one above the other across the window.",
-                segmented(vec![
-                    place("editor-beside", "Side by side", EditorPosition::Beside),
-                    place("editor-above", "Editor above", EditorPosition::Above),
-                    place("editor-below", "Editor below", EditorPosition::Below),
+                "Terminal",
+                "Which side it is on when files are open. A button in the title bar sets it for one project.",
+                segments(vec![
+                    side("terminal-left", "Left", EditorPosition::Beside),
+                    side("terminal-right", "Right", EditorPosition::Left),
+                    side("terminal-top", "Top", EditorPosition::Below),
+                    side("terminal-bottom", "Bottom", EditorPosition::Above),
                 ]),
             )],
         );
@@ -731,6 +733,11 @@ pub type Segment = (&'static str, &'static str, bool, Box<dyn Fn(&mut App)>);
 
 /// Buttons side by side, one of them chosen.
 pub fn segmented(options: Vec<Segment>) -> AnyElement {
+    segments(options.into_iter().map(|o| (None, o)).collect())
+}
+
+/// The same, with an icon before the labels that have one.
+fn segments(options: Vec<(Option<&'static str>, Segment)>) -> AnyElement {
     div()
         .flex()
         .p(px(2.))
@@ -739,18 +746,20 @@ pub fn segmented(options: Vec<Segment>) -> AnyElement {
         .border_1()
         .border_color(c(theme::LINE))
         .bg(c(theme::BG))
-        .children(options.into_iter().map(|(id, label, on, pick)| {
+        .children(options.into_iter().map(|(icon, (id, label, on, pick))| {
             div()
                 .id(id)
                 .h(px(26.))
                 .px(px(11.))
                 .flex()
                 .items_center()
+                .gap(px(6.))
                 .rounded(px(6.))
                 .text_size(px(12.5))
                 .when(on, |d| d.bg(c(theme::RAISED)).text_color(c(theme::TEXT)).font_weight(FontWeight::MEDIUM))
                 .when(!on, |d| d.text_color(c(theme::MUTED)).hover(|st| st.text_color(c(theme::TEXT))))
                 .on_click(move |_, _, cx| pick(cx))
+                .children(icon.map(|i| ui::icon(i, 16.).text_color(c(if on { theme::AMBER } else { theme::MUTED }))))
                 .child(label)
         }))
         .into_any_element()

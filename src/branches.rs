@@ -36,6 +36,7 @@ pub struct BranchPicker {
     open: bool,
     filter: Entity<InputState>,
     branches: Option<Vec<Branch>>,
+    scroll: ScrollHandle,
     /// The branch something is being done with, and what its row says meanwhile.
     busy: Option<(String, &'static str)>,
     error: Option<String>,
@@ -66,6 +67,7 @@ impl BranchPicker {
             open: false,
             filter,
             branches: None,
+            scroll: ScrollHandle::new(),
             busy: None,
             error: None,
             repositories: vec![],
@@ -199,7 +201,7 @@ impl BranchPicker {
     }
 
     /// Branch names as listed, the current one marked with * and one in another worktree with +, the last error, and
-    /// the repositories to pick from with the picked one (for tests).
+    /// the repositories to pick from with the picked one; where the list's rows are, headings too (for tests).
     pub fn test_state(&self) -> serde_json::Value {
         let mark = |b: &Branch| match (b.current, &b.worktree) {
             (true, _) => "*",
@@ -208,8 +210,15 @@ impl BranchPicker {
         };
         let names: Vec<String> = self.branches.iter().flatten().map(|b| format!("{}{}", b.name, mark(b))).collect();
         let listed: Vec<String> = self.repositories.iter().filter(|_| self.has_choice()).map(|r| format!("{} {}", r.name, r.head)).collect();
+        let off = self.scroll.offset();
+        let rects = (0..).map_while(|i| self.scroll.bounds_for_item(i)).map(|b| {
+            serde_json::json!({
+                "x": f32::from(b.origin.x + off.x), "y": f32::from(b.origin.y + off.y), "w": f32::from(b.size.width), "h": f32::from(b.size.height)
+            })
+        });
+        let rows: Vec<serde_json::Value> = rects.filter(|_| self.open).collect();
         serde_json::json!({
-            "label": self.label, "open": self.open, "branches": names, "error": self.error,
+            "label": self.label, "open": self.open, "branches": names, "error": self.error, "rows": rows,
             "repository": self.repository().filter(|_| self.has_choice()), "repositories": listed, "picking": self.picking,
         })
     }
@@ -295,7 +304,7 @@ impl BranchPicker {
                     .into_any_element(),
             );
         }
-        div().id("branch-list").max_h(px(360.)).overflow_y_scroll().pb(px(4.)).children(rows).into_any_element()
+        div().id("branch-list").max_h(px(360.)).overflow_y_scroll().track_scroll(&self.scroll).pb(px(4.)).children(rows).into_any_element()
     }
 }
 

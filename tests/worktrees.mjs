@@ -119,11 +119,13 @@ try {
   await t.shot('worktrees-1-branches.png');
 
   // A branch in a worktree, by the button its row shows under the mouse, which doesn't switch to it as the row does.
-  const first = s.branch.branches.indexOf('feature/login');
-  await t.send({ cmd: 'mouse', kind: 'move', x: 950, y: 111 + 28 * first });
+  // (The list's first row is its heading.)
+  const at = 1 + s.branch.branches.indexOf('feature/login');
+  const row = (await t.waitFor((s) => s.branch.rows.length > at)).branch.rows[at];
+  await t.send({ cmd: 'mouse', kind: 'move', x: row.x + row.w / 2, y: row.y + row.h / 2 });
   await sleep(300);
   await t.send({ cmd: 'screenshot', path: path.join(shots, 'worktrees-1-hover.png') });
-  await t.send({ cmd: 'mouse', kind: 'click', x: 1000, y: 111 + 28 * first });
+  await t.send({ cmd: 'mouse', kind: 'click', x: row.x + row.w - 22, y: row.y + row.h / 2 });
   const login = path.join(beside, 'feature-login');
   // Beside the repository, as a project, with nothing else changed.
   s = await t.waitFor((s) => active(s)?.cwd === login && s.branch.label === 'feature/login');

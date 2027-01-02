@@ -83,33 +83,64 @@ pub enum ProjectList {
     Top,
 }
 
-/// Where the editor goes when files are open: beside the terminal, or across the window above or
-/// below it, as many editors have it.
+/// Where the editor goes when files are open: to the right of the terminal (`beside`, from before it
+/// could go left) or left of it, or across the window above or below it. People are shown the terminal's
+/// side, which is the other one.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum EditorPosition {
     #[default]
     Beside,
+    Left,
     Above,
     Below,
 }
 
 impl EditorPosition {
+    /// In the order they are offered: the terminal on the left, right, top and bottom.
+    pub const ALL: [EditorPosition; 4] = [EditorPosition::Beside, EditorPosition::Left, EditorPosition::Below, EditorPosition::Above];
+
     pub fn key(self) -> &'static str {
         match self {
             EditorPosition::Beside => "beside",
+            EditorPosition::Left => "left",
             EditorPosition::Above => "above",
             EditorPosition::Below => "below",
         }
     }
 
     pub fn from_key(key: &str) -> Option<EditorPosition> {
-        [EditorPosition::Beside, EditorPosition::Above, EditorPosition::Below].into_iter().find(|p| p.key() == key)
+        EditorPosition::ALL.into_iter().find(|p| p.key() == key)
+    }
+
+    /// Where that leaves the terminal.
+    pub fn terminal(self) -> &'static str {
+        match self {
+            EditorPosition::Beside => "Terminal on the left",
+            EditorPosition::Left => "Terminal on the right",
+            EditorPosition::Below => "Terminal on top",
+            EditorPosition::Above => "Terminal at the bottom",
+        }
+    }
+
+    /// A picture of it, with the terminal's side filled.
+    pub fn icon(self) -> &'static str {
+        match self {
+            EditorPosition::Beside => "icons/terminal-left.svg",
+            EditorPosition::Left => "icons/terminal-right.svg",
+            EditorPosition::Below => "icons/terminal-top.svg",
+            EditorPosition::Above => "icons/terminal-bottom.svg",
+        }
     }
 
     /// The editor and the terminal are stacked, one above the other.
     pub fn stacked(self) -> bool {
-        self != EditorPosition::Beside
+        matches!(self, EditorPosition::Above | EditorPosition::Below)
+    }
+
+    /// The editor comes before the terminal, from the left or from the top.
+    pub fn editor_first(self) -> bool {
+        matches!(self, EditorPosition::Left | EditorPosition::Above)
     }
 }
 
@@ -495,15 +526,16 @@ mod tests {
     }
 
     #[test]
-    fn the_editor_beside_above_or_below() {
+    fn the_editor_on_any_side_of_the_terminal() {
         assert_eq!(parse("{}").unwrap().0.editor.position, EditorPosition::Beside);
-        for p in [EditorPosition::Beside, EditorPosition::Above, EditorPosition::Below] {
+        for p in EditorPosition::ALL {
             let (f, problems) = parse(&format!(r#"{{"editor": {{"position": "{}"}}}}"#, p.key())).unwrap();
             assert_eq!((f.editor.position, problems.len()), (p, 0));
             assert_eq!(EditorPosition::from_key(p.key()), Some(p));
         }
-        assert!(EditorPosition::Below.stacked() && !EditorPosition::Beside.stacked());
-        assert_eq!(EditorPosition::from_key("left"), None);
+        assert_eq!(EditorPosition::ALL.map(EditorPosition::stacked), [false, false, true, true]);
+        assert_eq!(EditorPosition::ALL.map(EditorPosition::editor_first), [false, true, false, true]);
+        assert_eq!(EditorPosition::from_key("right"), None);
     }
 
     #[test]

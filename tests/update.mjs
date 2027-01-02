@@ -70,7 +70,7 @@ const plistVersion = (app) => execFileSync('plutil', ['-extract', 'CFBundleShort
 const layout = { panel: null, panelWidth: 280, railWidth: 220, editorFraction: 0.5 };
 const savedState = JSON.stringify({ version: 1, openWindows: ['w'], workspaces: [{ id: 'w', name: 'update', folder: work, terminals: [{ id: 't1', cwd: work }], activeTerminalId: 't1', openFiles: [], layout }] });
 
-const FLOATING_LATER = { x: 1370, y: 795 }; // the card's close button, at the bottom right
+const FLOATING_LATER = { x: 1369, y: 787 }; // the card's close button, at the bottom right
 
 const failures = [];
 const check = (ok, what) => {
@@ -233,7 +233,7 @@ try {
     return s;
   };
   const click = (p) => send({ cmd: 'mouse', kind: 'click', x: p.x, y: p.y });
-  const CARD_RESTART = { x: 72, y: 786 }; // the card's button, above the settings button
+  const CARD_RESTART = { x: 72, y: 806 }; // the card's button, above the settings button
   const PAGE_RESTART = { x: 854, y: 209 }; // Settings > Updates
   const running = () => child.exitCode === null && child.signalCode === null;
   const program = (s) => s.workspaces[0]?.terminals[0]?.process;

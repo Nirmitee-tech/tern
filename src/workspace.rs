@@ -56,10 +56,13 @@ enum Drag {
         x0: f32,
         w0: f32,
     },
+    /// The divider between an editor left or right of the terminal; `right` is to dragging right what
+    /// `down` is to dragging down below.
     Editor {
         x0: f32,
         f0: f32,
         total: f32,
+        right: f32,
     },
     /// The divider between an editor above or below the terminal; `down` is +1 when dragging down
     /// makes the editor taller (it is above), -1 when it is below.
@@ -249,13 +252,21 @@ struct Pane {
     /// The Git panel: a project's repository, or each of a workspace's.
     git: Entity<Repos>,
     panel: Option<Panel>,
+    /// Where its editor goes, when that isn't what the setting says.
+    editor_position: Option<EditorPosition>,
     _subs: Vec<Subscription>,
 }
 
 impl Pane {
     fn view(&self, cx: &App) -> ProjectView {
         let ed = self.editor.read(cx);
-        ProjectView { open_files: ed.open_files(), active_file: ed.active_file(), preview: ed.preview_file(), panel: self.panel }
+        ProjectView {
+            open_files: ed.open_files(),
+            active_file: ed.active_file(),
+            preview: ed.preview_file(),
+            panel: self.panel,
+            editor_position: self.editor_position,
+        }
     }
 }
 
@@ -734,7 +745,7 @@ impl WorkspaceView {
         let editor = cx.new(EditorArea::new);
         let _subs = Self::pane_subs(&explorer, &git, &editor, cx);
         editor.update(cx, |ed, cx| ed.restore(&saved.open_files, saved.active_file.as_ref(), saved.preview.as_ref(), window, cx));
-        Pane { editor, explorer, git, panel: saved.panel, _subs }
+        Pane { editor, explorer, git, panel: saved.panel, editor_position: saved.editor_position, _subs }
     }
 
     fn pane_subs(explorer: &Entity<Explorer>, git: &Entity<Repos>, editor: &Entity<EditorArea>, cx: &mut Context<Self>) -> Vec<Subscription> {
@@ -871,6 +882,7 @@ impl WorkspaceView {
             if renamed {
                 self.ws.projects.remove(&left.key());
                 if let Some(saved) = self.ws.projects.remove(&owner.key()) {
+                    self.pane.editor_position = saved.editor_position;
                     self.pane.editor.update(cx, |ed, cx| ed.restore(&saved.open_files, None, None, window, cx));
                 }
             } else {
@@ -933,7 +945,7 @@ impl WorkspaceView {
         for (project, to) in moves {
             let saved = self.ws.projects.remove(&project.key());
             match (self.away.remove(&project), to) {
-                (Some(pane), Some(to)) => match self.editor_of(&to) {
+                (Some(mut pane), Some(to)) => match self.editor_of(&to) {
                     Some(there) => {
                         let tabs = pane.editor.update(cx, |ed, cx| ed.take_tabs(false, cx));
                         there.update(cx, |ed, cx| ed.adopt(tabs, window, cx));
@@ -941,6 +953,7 @@ impl WorkspaceView {
                     None => {
                         // It becomes that owner's pane, with the files saved for it too.
                         if let Some(v) = self.ws.projects.remove(&to.key()) {
+                            pane.editor_position = v.editor_position;
                             pane.editor.update(cx, |ed, cx| ed.restore(&v.open_files, None, None, window, cx));
                         }
                         self.away.insert(to, pane);
@@ -956,7 +969,8 @@ impl WorkspaceView {
                     match self.editor_of(&to) {
                         Some(there) => there.update(cx, |ed, cx| ed.restore(&v.open_files, None, None, window, cx)),
                         None => {
-                            let there = self.ws.projects.entry(to.key()).or_default();
+                            let new = || ProjectView { editor_position: v.editor_position, ..Default::default() };
+                            let there = self.ws.projects.entry(to.key()).or_insert_with(new);
                             for f in v.open_files {
                                 if !there.open_files.contains(&f) {
                                     there.open_files.push(f);
@@ -3101,7 +3115,7 @@ impl WorkspaceView {
                 None => "",
             },
             "panel": self.pane.panel, "gitCount": self.git_count, "panes": 1 + self.away.len(),
-            "files": self.pane.explorer.read(cx).row_names(), "selected": self.pane.explorer.read(cx).selected(), "createIn": self.pane.explorer.read(cx).create_dir(),
+            "files": self.pane.explorer.read(cx).row_names(), "fileIcons": self.pane.explorer.read(cx).row_icons(), "selected": self.pane.explorer.read(cx).selected(), "createIn": self.pane.explorer.read(cx).create_dir(),
             "git": git.as_ref().map(|g| g.read(cx).file_names()).unwrap_or_default(),
             "gitRows": git.as_ref().map(|g| g.read(cx).test_rows()).unwrap_or_default(),
             "gitInfo": git.as_ref().map(|g| g.read(cx).test_info(cx)), "branch": self.branch.read(cx).test_state(),
@@ -3124,6 +3138,7 @@ impl WorkspaceView {
         state["marks"] = marks.unwrap_or_default();
         state["minimap"] = minimap.unwrap_or_default();
         state["splits"] = self.test_splits(cx);
+        state["editorPosition"] = serde_json::json!({"shown": self.editor_position(cx), "own": self.pane.editor_position});
         state
     }
 
@@ -3763,6 +3778,7 @@ impl WorkspaceView {
                             }))
                             .on_click(cx.listener(|this, _, window, cx| this.toggle_panel(Panel::Git, window, cx))),
                     )
+                    .child(self.layout_button(cx))
                     .child(remote::button(self.remote.is_some(), cx).on_click(cx.listener(|this, _, window, cx| this.toggle_remote(window, cx)))),
             );
         // Files dropped from Finder on the title bar open in the editor.
@@ -3774,6 +3790,45 @@ impl WorkspaceView {
             .child(bar)
             .children(ui::drop_light(cx))
             .into_any_element()
+    }
+
+    /// Where the shown project's editor goes: its own place, else what the setting says.
+    fn editor_position(&self, cx: &App) -> EditorPosition {
+        self.pane.editor_position.unwrap_or(cx.global::<Settings>().file.editor.position)
+    }
+
+    /// Give the shown project's editor a place of its own, or with None leave it to the setting again.
+    fn set_own_editor_position(&mut self, at: Option<EditorPosition>, cx: &mut Context<Self>) {
+        self.pane.editor_position = at;
+        self.save(cx);
+        cx.notify();
+    }
+
+    /// The title bar's picture of which side the terminal is on in the shown project, with a menu to change it there.
+    fn layout_button(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let (own, usual) = (self.pane.editor_position, cx.global::<Settings>().file.editor.position);
+        let at = own.unwrap_or(usual);
+        let ws = cx.entity().downgrade();
+        // Its icon as large as those beside it: the button's own icon is smaller, and too small to tell the sides apart.
+        let picture = |at: EditorPosition| ui::icon(at.icon(), 16.);
+        Button::new("layout-btn")
+            .ghost()
+            .compact()
+            .h(px(28.))
+            .px(px(8.))
+            .child(div().flex().items_center().gap(px(5.)).child(picture(at)).child(ui::icon("icons/chevron-down.svg", 12.)))
+            .tooltip(format!("{}{}", at.terminal(), if own.is_some() { ", in this project" } else { ", as in Settings" }))
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                let item = |label: &'static str, shows: EditorPosition, to: Option<EditorPosition>| {
+                    PopupMenuItem::element(move |_, _| div().flex().flex_1().items_center().gap(px(8.)).child(picture(shows)).child(label))
+                        .accessibility_label(label)
+                        .checked(own == to)
+                        .on_click(on_ws(&ws, move |v, _, cx| v.set_own_editor_position(to, cx)))
+                };
+                let sides = EditorPosition::ALL.into_iter().map(|at| item(at.terminal(), at, Some(at)));
+                let menu = sides.fold(menu.check_side(gpui_kit::component::Side::Right), PopupMenu::item);
+                menu.separator().item(item("Same as Settings", usual, None))
+            })
     }
 
     /// The settings button under the project list (or at the end of the bar on top), with a dot
@@ -3791,29 +3846,6 @@ impl WorkspaceView {
                 }
             }))
             .into_any_element()
-    }
-
-    /// The running version, small, wherever the settings button is. It opens what is new in it.
-    fn version_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        div()
-            .id("rail-version")
-            .flex_none()
-            .px(px(4.))
-            .rounded(px(5.))
-            .text_size(px(11.))
-            .text_color(c(theme::MUTED))
-            .hover(|s| s.bg(c(theme::HOVER)).text_color(c(theme::TEXT)))
-            .tooltip(ui::tooltip(format!("Tern {}: what's new", crate::update::current())))
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.open_settings_page(window, cx);
-                this.show_settings_section(crate::settings_page::Section::About, cx);
-            }))
-            .child(format!("v{}", crate::update::current()))
-    }
-
-    /// Report an issue as an icon, where there is no room for its name.
-    fn report_button(&self, cx: &App) -> Stateful<Div> {
-        ui::icon_button("rail-report", "icons/bug.svg", bindings::tip("Report an issue", "reportIssue", cx)).on_click(|_, _, cx| crate::about::report_issue(cx))
     }
 
     /// Adds a project, or in Focus Mode a task.
@@ -3924,9 +3956,7 @@ impl WorkspaceView {
                     .border_color(c(theme::LINE))
                     .child(self.new_project_button(cx))
                     .child(self.focus_button(cx))
-                    .child(self.report_button(cx))
-                    .child(self.settings_button(cx))
-                    .child(self.version_button(cx).px(px(2.)).text_size(px(10.))),
+                    .child(self.settings_button(cx)),
             )
             .relative()
             .child(bindings::layer(Scope::Projects, |_, _| {}))
@@ -3957,21 +3987,6 @@ impl WorkspaceView {
             .on_click(cx.listener(|this, _, window, cx| this.on_new_project(&NewProject, window, cx)))
             .child(ui::icon("icons/plus.svg", 16.))
             .child("New project");
-        let report = div()
-            .id("rail-report")
-            .min_w_0()
-            .flex()
-            .items_center()
-            .gap(px(4.))
-            .px(px(4.))
-            .rounded(px(5.))
-            .text_size(px(11.))
-            .text_color(c(theme::MUTED))
-            .hover(|s| s.bg(c(theme::HOVER)).text_color(c(theme::TEXT)))
-            .tooltip(ui::tooltip(bindings::tip("Report a problem or an idea on GitHub", "reportIssue", cx)))
-            .on_click(|_, _, cx| crate::about::report_issue(cx))
-            .child(ui::icon("icons/bug.svg", 12.))
-            .child(div().min_w_0().truncate().child("Report an issue"));
         div()
             .w(px(self.ws.layout.rail_width))
             .h_full()
@@ -4001,16 +4016,15 @@ impl WorkspaceView {
             .child(
                 div()
                     .flex()
-                    .flex_col()
                     .flex_none()
-                    .gap(px(5.))
-                    .px(px(8.))
-                    .pt(px(8.))
-                    .pb(px(5.))
+                    .items_center()
+                    .gap(px(4.))
+                    .p(px(8.))
                     .border_t_1()
                     .border_color(c(theme::LINE))
-                    .child(div().flex().items_center().gap(px(4.)).child(new_button).child(self.focus_button(cx)).child(self.settings_button(cx)))
-                    .child(div().flex().items_center().justify_between().gap(px(4.)).child(self.version_button(cx)).child(report)),
+                    .child(new_button)
+                    .child(self.focus_button(cx))
+                    .child(self.settings_button(cx)),
             )
             .relative()
             .child(bindings::layer(Scope::Projects, |_, _| {}))
@@ -4278,8 +4292,6 @@ impl WorkspaceView {
             )
             .child(self.new_project_button(cx))
             .child(self.focus_button(cx))
-            .child(self.version_button(cx))
-            .child(self.report_button(cx))
             .child(self.settings_button(cx))
             .relative()
             .child(bindings::layer(Scope::Projects, |_, _| {}))
@@ -4616,8 +4628,8 @@ impl WorkspaceView {
             })))
     }
 
-    /// The terminal and, with files open, the editor: beside it on the right, or across the window
-    /// above or below it (the editor's `position` setting), with a divider to drag between them.
+    /// The terminal and, with files open, the editor: on either side of it, or across the window
+    /// above or below it, with a divider to drag between them.
     fn render_work_area(
         &self,
         terminal: AnyElement,
@@ -4626,7 +4638,7 @@ impl WorkspaceView {
         layout: &crate::store::Layout,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let at = cx.global::<Settings>().file.editor.position;
+        let at = self.editor_position(cx);
         let stacked = at.stacked();
         let terminal = div().flex_1().when(stacked, |d| d.min_h(px(120.)).w_full()).when(!stacked, |d| d.min_w(px(200.)).h_full()).child(terminal);
         let area = div().flex().flex_1().min_w_0().min_h_0().h_full().when(stacked, |d| d.flex_col());
@@ -4646,17 +4658,15 @@ impl WorkspaceView {
         } else {
             ui::splitter("split-editor").on_mouse_down(MouseButton::Left, cx.listener(|this, e, window, cx| this.start_drag("editor", e, window, cx)))
         };
-        match at {
-            EditorPosition::Above => area.child(editor).child(divider).child(terminal),
-            EditorPosition::Beside | EditorPosition::Below => area.child(terminal).child(divider).child(editor),
-        }
-        .into_any_element()
+        if at.editor_first() { area.child(editor).child(divider).child(terminal) } else { area.child(terminal).child(divider).child(editor) }.into_any_element()
     }
 
     fn start_drag(&mut self, kind: &'static str, e: &MouseDownEvent, window: &Window, cx: &App) {
         let x = f32::from(e.position.x);
         let rail = self.rail_width(cx);
         let l = &self.ws.layout;
+        // Right or down makes an editor that comes first larger, and one that comes last smaller.
+        let grows = if self.editor_position(cx).editor_first() { 1. } else { -1. };
         self.drag = Some(match kind {
             "rail" => Drag::Rail { x0: x, w0: l.rail_width },
             "panel" => Drag::Panel { x0: x, w0: l.panel_width },
@@ -4668,13 +4678,12 @@ impl WorkspaceView {
             }
             "editor-height" => {
                 let used = TITLE_BAR + if self.projects_on_top(cx) { 40. } else { 0. } + 5.;
-                let down = if cx.global::<Settings>().file.editor.position == EditorPosition::Above { 1. } else { -1. };
                 let total = (f32::from(window.viewport_size().height) - used).max(200.);
-                Drag::EditorHeight { y0: f32::from(e.position.y), f0: l.editor_height, total, down }
+                Drag::EditorHeight { y0: f32::from(e.position.y), f0: l.editor_height, total, down: grows }
             }
             _ => {
                 let used = rail + if l.panel.is_some() { l.panel_width + 5. } else { 0. } + 10.;
-                Drag::Editor { x0: x, f0: l.editor_fraction, total: (f32::from(window.viewport_size().width) - used).max(300.) }
+                Drag::Editor { x0: x, f0: l.editor_fraction, total: (f32::from(window.viewport_size().width) - used).max(300.), right: grows }
             }
         });
     }
@@ -4691,7 +4700,7 @@ impl WorkspaceView {
         match drag {
             Drag::Rail { x0, w0 } => l.rail_width = (w0 + x - x0).clamp(150., 420.),
             Drag::Panel { x0, w0 } => l.panel_width = (w0 + x - x0).clamp(180., 640.),
-            Drag::Editor { x0, f0, total } => l.editor_fraction = (f0 - (x - x0) / total).clamp(0.15, 0.85),
+            Drag::Editor { x0, f0, total, right } => l.editor_fraction = (f0 + right * (x - x0) / total).clamp(0.15, 0.85),
             Drag::EditorHeight { y0, f0, total, down } => l.editor_height = (f0 + down * (f32::from(e.position.y) - y0) / total).clamp(0.15, 0.85),
             Drag::Subtabs { x0, w0, most } => l.subtabs_width = (w0 + x0 - x).clamp(*SUBTABS_WIDTH.start(), most),
             Drag::Pane { a, b, x0, share, each } => self.ws.splits.iter_mut().for_each(|split| split.set_share(&a, &b, share + (x - x0) * each)),
