@@ -74,8 +74,10 @@ their history. How both comparisons were measured, and how to run them yourself,
   and panel as they were and **New terminal** where the terminal was; **Close project** in the same menu takes it out.
   **Settings** (⌘, or the gear under the list) hides the lines you don't need, down to names only.
 - **Projects on the left or on top.** Choose **On top** (**Settings → Projects**, or **View → Show projects**) and
-  the projects move to a bar across the window under the title bar, above the tabs, the panels and the editor.
-  Everything works there as in the list: sections, renaming, colours, the menus and dragging.
+  the projects become the window's first row, sharing its width equally: one takes all of it, two take half each.
+  When there are too many to read, the row scrolls. The project's buttons are in the row under them, with new project,
+  Focus Mode and Settings; the workspace's name is hidden, and its menu is in **File**. Everything works there as in
+  the list: sections, renaming, colours, the menus and dragging.
 - **Collapse the list to squares** with the button at the left of the title bar, ⌃⌘S or **View → Sidebar**. Each
   project becomes a square with its initials in its colour, and the terminals take the room. Click a square to switch to it; the shown one is filled, and a
   number says how many terminals a project has. The same keys expand it again. Each workspace remembers it.
@@ -83,7 +85,7 @@ their history. How both comparisons were measured, and how to run them yourself,
   headings that hold projects and workspaces ("Move to section → New section…" in the menu of either): drop one on a
   section to file it there, or next to another to put it in that one's section, and drag a section to move it with
   all it holds. A tab dropped on another project moves the terminal there, and past the end of the list it becomes a
-  project of its own. With the projects on top, drag them across the bar the same way.
+  project of its own. With the projects on top, drag them across their row the same way.
 - **Workspaces: several repositories as one.** Open a VS Code workspace file (`app.code-workspace`) with ⌘O, ⌘N, a
   drop on the window or the Dock icon, Finder's **Open With** or `tern app.code-workspace`, and its folders are one
   entry of the list, with a name, a colour and a menu like a project's: every terminal of its folders as a tab, every

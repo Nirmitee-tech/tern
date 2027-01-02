@@ -400,7 +400,7 @@ impl SettingsPage {
                 vec![row(
                     "Show projects",
                     if top {
-                        "In a bar along the top. The shown project's terminals are tabs under it."
+                        "Along the top, sharing the window's width. The shown project's terminals are tabs under them."
                     } else {
                         "In a list on the left. The shown project's terminals are tabs on top."
                     },

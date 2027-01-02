@@ -577,30 +577,13 @@ impl WorkspaceView {
         let tip = tally.add_to(format!("{project}{}{note}", nth_key("project", n, cx)));
         let (click_id, more_id, menu_id) = (id.clone(), id.clone(), id.clone());
         let (weak, more_weak) = (cx.entity().downgrade(), cx.entity().downgrade());
-        div()
-            .id(SharedString::from(format!("task-{id}")))
-            .relative()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(7.))
-            .h(px(28.))
-            .max_w(px(300.))
-            .pl(px(10.))
-            .pr(px(3.))
-            .rounded(px(7.))
-            .when(active, |d| {
-                d.bg(c(theme::RAISED)).child(div().absolute().left(px(10.)).right(px(10.)).bottom_0().h(px(2.)).rounded(px(1.)).bg(c(theme::AMBER)))
-            })
-            .when(!active, |d| d.hover(|s| s.bg(c(theme::HOVER))))
+        share(div().id(SharedString::from(format!("task-{id}"))), active)
             .tooltip(ui::tooltip(tip))
             .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| match e.click_count() >= 2 {
                 true => this.start_rename_task(&click_id, window, cx),
                 false => this.select_task(&click_id, window, cx),
             }))
-            .child(swatch(group.and_then(|g| self.ws.color_of(g))))
-            .child(title)
-            .children(ui::status_dots(tally))
+            .child(share_middle().child(swatch(group.and_then(|g| self.ws.color_of(g)))).child(title).children(ui::status_dots(tally)))
             .child(
                 Button::new(SharedString::from(format!("task-more-{id}")))
                     .icon(IconName::Ellipsis)

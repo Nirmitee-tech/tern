@@ -344,15 +344,21 @@ pub struct WorkspaceView {
     _disk: Task<()>,
 }
 
-/// Height of the title bar.
+/// Height of the title bar, and of the projects' row above it when they are on top.
 const TITLE_BAR: f32 = 40.;
+
+/// The room macOS's close, minimize and zoom buttons take at the left of the window's first row.
+const WINDOW_BUTTONS: f32 = 80.;
+
+/// The least a project or task on top is drawn at. They share the row's width; when it holds no more, it scrolls.
+const LEAST_SHARE: f32 = 160.;
 
 /// Width of the collapsed list on the left.
 const COLLAPSED_RAIL: f32 = 52.;
 
-/// The title bar's left padding in full screen, where macOS hides the close, minimize and zoom buttons that the
-/// title bar otherwise keeps room for: the sidebar button then sits centred over the collapsed list.
-const FULL_SCREEN_TITLE_INSET: f32 = 9.;
+/// The title bar's left padding where there are no close, minimize and zoom buttons to keep room for: in full screen,
+/// where macOS hides them (the sidebar button then sits centred over the collapsed list), and under the projects.
+const TITLE_INSET: f32 = 9.;
 
 /// A project in the project list: its row, and what its square shows.
 struct RailEntry {
@@ -1884,6 +1890,11 @@ impl WorkspaceView {
         cx.global::<Settings>().file.terminal_list.projects == ProjectList::Top
     }
 
+    /// How much of the window's top the title bar takes, with the projects' row when they are on top.
+    fn title_height(&self, cx: &App) -> f32 {
+        if self.projects_on_top(cx) { 2. * TITLE_BAR } else { TITLE_BAR }
+    }
+
     /// How wide the project list on the left is drawn: none when the projects are on top.
     fn rail_width(&self, cx: &App) -> f32 {
         match (self.projects_on_top(cx), self.ws.layout.rail_collapsed) {
@@ -2074,6 +2085,8 @@ impl WorkspaceView {
 
     /// A click on an owner's row shows it, and a second one renames it.
     fn click_owner(&mut self, owner: &Owner, clicks: usize, window: &mut Window, cx: &mut Context<Self>) {
+        // On top, the projects stay in sight over the Settings page.
+        self.leave_settings(cx);
         match owner {
             Owner::Project(Some(gid)) if clicks >= 2 => self.start_rename_group(gid, window, cx),
             Owner::Workspace(sid) if clicks >= 2 => self.start_rename_section(sid, window, cx),
@@ -3513,6 +3526,7 @@ impl WorkspaceView {
                     "toggle_files" => self.toggle_panel(Panel::Files, window, cx),
                     "toggle_git" => self.toggle_panel(Panel::Git, window, cx),
                     "toggle_remote" => self.toggle_remote(window, cx),
+                    "rename_workspace" => self.start_rename_workspace(window, cx),
                     "save" => self.on_save(&SaveFile, window, cx),
                     "close_tab" => self.on_close_tab(&CloseTab, window, cx),
                     "next_terminal" => self.cycle(1, window, cx),
@@ -3782,38 +3796,54 @@ impl WorkspaceView {
             .into_any_element()
     }
 
+    /// The workspace's name, with its menu. With the projects on top they take its place, and the File menu has what
+    /// its menu holds; there is only the field to rename it in, while it is renamed.
+    fn workspace_name(&self, cx: &App) -> Option<AnyElement> {
+        if let Some(Rename::Workspace(input)) = &self.rename {
+            return Some(div().w(px(220.)).child(Input::new(input).small()).into_any_element());
+        }
+        if self.projects_on_top(cx) {
+            return None;
+        }
+        let id = self.ws.id.clone();
+        let name = Button::new("ws-name").label(self.ws.name.clone()).ghost().compact().dropdown_menu(move |mut menu, _, cx| {
+            menu = menu.menu("Rename workspace…", Box::new(RenameWorkspace)).separator();
+            let recent: Vec<_> = cx.global::<AppState>().store.recent().into_iter().filter(|w| w.id != id).take(8).collect();
+            let home = paths::home();
+            for w in recent {
+                let wid = w.id.clone();
+                let hint = paths::abbreviate(&w.folder, &home, 2);
+                menu = menu.item(PopupMenuItem::new(format!("{}    {}", w.name, hint)).on_click(move |_, _, cx| app::open_workspace(&wid, None, cx)));
+            }
+            menu.separator().menu("Open folder or workspace…", Box::new(OpenFolder)).menu("New window", Box::new(NewWindow))
+        });
+        Some(name.into_any_element())
+    }
+
+    /// The top of the window: the workspace's name, and the buttons for the project on screen. With the projects on top
+    /// they are the first row, and the title bar comes under them with the buttons the list on the left has at its end.
     fn render_titlebar(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let panel = self.pane.panel;
-        let name: AnyElement = match &self.rename {
-            Some(Rename::Workspace(input)) => div().w(px(220.)).child(Input::new(input).small()).into_any_element(),
-            _ => {
-                let id = self.ws.id.clone();
-                Button::new("ws-name")
-                    .label(self.ws.name.clone())
-                    .ghost()
-                    .compact()
-                    .dropdown_menu(move |mut menu, _, cx| {
-                        menu = menu.menu("Rename workspace…", Box::new(RenameWorkspace)).separator();
-                        let recent: Vec<_> = cx.global::<AppState>().store.recent().into_iter().filter(|w| w.id != id).take(8).collect();
-                        let home = paths::home();
-                        for w in recent {
-                            let wid = w.id.clone();
-                            let hint = paths::abbreviate(&w.folder, &home, 2);
-                            menu =
-                                menu.item(PopupMenuItem::new(format!("{}    {}", w.name, hint)).on_click(move |_, _, cx| app::open_workspace(&wid, None, cx)));
-                        }
-                        menu.separator().menu("Open folder or workspace…", Box::new(OpenFolder)).menu("New window", Box::new(NewWindow))
-                    })
-                    .into_any_element()
-            }
-        };
+        let top = self.projects_on_top(cx);
+        let projects = top.then(|| self.render_project_bar(window, cx));
+        let list_buttons = top.then(|| {
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(4.))
+                .pr(px(10.))
+                .child(div().w(px(1.)).h(px(18.)).mr(px(4.)).bg(c(theme::LINE_STRONG)))
+                .child(self.new_project_button(cx))
+                .child(self.focus_button(cx))
+                .child(self.settings_button(cx))
+        });
         let count = self.git_count.filter(|n| *n > 0);
         let bar = TitleBar::new()
-            .h(px(TITLE_BAR))
+            .h(px(TITLE_BAR - 1.))
             .bg(c(theme::RAIL))
-            .border_b_1()
-            .border_color(c(theme::LINE))
-            .when(window.is_fullscreen(), |bar| bar.pl(px(FULL_SCREEN_TITLE_INSET)))
+            .border_b_0()
+            .when(top || window.is_fullscreen(), |bar| bar.pl(px(TITLE_INSET)))
             .child(
                 div()
                     .flex()
@@ -3822,8 +3852,8 @@ impl WorkspaceView {
                     .min_w_0()
                     .pl(px(4.))
                     // On top, the projects have no list on the left to collapse.
-                    .when(!self.projects_on_top(cx), |d| d.child(self.sidebar_button(cx)))
-                    .child(name),
+                    .when(!top, |d| d.child(self.sidebar_button(cx)))
+                    .children(self.workspace_name(cx)),
             )
             .child(
                 div()
@@ -3870,12 +3900,22 @@ impl WorkspaceView {
                     .child(self.layout_button(cx))
                     .child(remote::button(self.remote.is_some(), cx).on_click(cx.listener(|this, _, window, cx| this.toggle_remote(window, cx)))),
             );
+        // In a narrow window a long branch name pushes the last of the bar's buttons out of sight, but not the list's.
+        let bar = div()
+            .flex()
+            .items_center()
+            .bg(c(theme::RAIL))
+            .border_b_1()
+            .border_color(c(theme::LINE))
+            .child(div().flex_1().min_w_0().overflow_hidden().child(bar))
+            .children(list_buttons);
         // Files dropped from Finder on the title bar open in the editor.
         div()
             .flex_none()
             .w_full()
             .relative()
             .on_drop(cx.listener(|this, p: &ExternalPaths, window, cx| this.open_dropped(p.paths(), window, cx)))
+            .children(projects)
             .child(bar)
             .children(ui::drop_light(cx))
             .into_any_element()
@@ -3920,7 +3960,7 @@ impl WorkspaceView {
             })
     }
 
-    /// The settings button under the project list (or at the end of the bar on top), with a dot
+    /// The settings button under the project list (or at the end of the title bar when they are on top), with a dot
     /// when a new version is waiting; then it opens Settings at Updates.
     fn settings_button(&self, cx: &mut Context<Self>) -> AnyElement {
         let update = crate::update::needs_attention(cx);
@@ -4326,26 +4366,32 @@ impl WorkspaceView {
         .into_any_element()
     }
 
-    /// The projects along the top, when the settings put them there: one item per project in the
-    /// list's order (a section's name comes first and folds its projects away), then new project
-    /// and settings. It holds what the list on the left holds and drags the same way, across.
-    fn render_project_bar(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    /// The projects along the top, when the settings put them there: the window's first row, which they share equally,
+    /// one item per project in the list's order (a section's name comes first and folds its projects away). It holds
+    /// what the list on the left holds and drags the same way, across.
+    fn render_project_bar(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let focus = self.ws.focus.on;
         let rows = if focus { self.task_chips(cx) } else { self.project_rows(true, cx) };
         let (targets, items): (Vec<Target>, Vec<AnyElement>) = rows.into_iter().unzip();
         self.rail_rows = targets;
         let end_mark = matches!(self.rail_drop, Some((Target::End, _)));
+        // The room round the window's buttons moves the window, as a title bar does. The projects are beside it rather
+        // than in it: there, a press on one would move the window and a second click zoom it.
+        let handle = div()
+            .id("window-buttons")
+            .flex_none()
+            .w(px(if window.is_fullscreen() { TITLE_INSET } else { WINDOW_BUTTONS }))
+            .child(TitleBar::new().h(px(TITLE_BAR - 1.)).p_0().bg(c(theme::RAIL)).border_b_0());
         div()
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(4.))
-            .h(px(40.))
-            .pl(px(6.))
-            .pr(px(8.))
+            .h(px(TITLE_BAR))
+            .pr(px(6.))
             .bg(c(theme::RAIL))
             .border_b_1()
             .border_color(c(theme::LINE))
+            .child(handle)
             .child(
                 div()
                     .id("rail-list")
@@ -4371,11 +4417,9 @@ impl WorkspaceView {
                         ))
                     }),
             )
-            .child(self.new_project_button(cx))
-            .child(self.focus_button(cx))
-            .child(self.settings_button(cx))
             .relative()
-            .child(bindings::layer(Scope::Projects, |_, _| {}))
+            // Not over the Settings page, where a mouse button may be pressed to choose it for a command.
+            .when(!self.settings_open, |d| d.child(bindings::layer(Scope::Projects, |_, _| {})))
             .into_any_element()
     }
 
@@ -4408,34 +4452,24 @@ impl WorkspaceView {
             nth_key("project", n, cx)
         ));
         let clicked = owner.clone();
-        let chip = div()
-            .id(SharedString::from(format!("project-{key}")))
-            .relative()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(7.))
-            .h(px(28.))
-            .max_w(px(260.))
-            .pl(px(10.))
-            .pr(px(3.))
-            .rounded(px(7.))
-            .when(active, |d| {
-                d.bg(c(theme::RAISED)).child(div().absolute().left(px(10.)).right(px(10.)).bottom_0().h(px(2.)).rounded(px(1.)).bg(c(theme::AMBER)))
-            })
-            .when(!active, |d| d.hover(|s| s.bg(c(theme::HOVER))))
+        let chip = share(div().id(SharedString::from(format!("project-{key}"))), active)
             // A project filed under a section sits on a line that runs on from the section's name.
             .when(in_section, |d| d.child(div().absolute().left(px(-2.)).right(px(-2.)).bottom(px(-5.)).h(px(2.)).bg(c(theme::LINE_STRONG))))
             .when(rename.is_none(), |d| d.on_drag(owner.dragged(), move |_, at, _, cx| cx.new(|_| ui::DragLabel::new(label.clone(), at))))
             .tooltip(ui::tooltip(tip))
             .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| this.click_owner(&clicked, e.click_count(), window, cx)))
-            .child(swatch(color))
-            .child(name)
-            .children(ui::status_dots(tally))
-            .when(!members.is_empty(), |d| d.child(div().flex_none().text_size(px(11.5)).text_color(c(theme::FAINT)).child(members.len().to_string())))
-            .when(!running.is_empty(), |d| {
-                d.child(div().flex_none().max_w(px(96.)).truncate().text_size(px(11.5)).text_color(hue(color)).child(running.join(", ")))
-            });
+            .child(
+                share_middle()
+                    .child(swatch(color))
+                    .child(name)
+                    .children(ui::status_dots(tally))
+                    .when(!members.is_empty(), |d| d.child(div().flex_none().text_size(px(11.5)).text_color(c(theme::FAINT)).child(members.len().to_string())))
+                    .when(!running.is_empty(), |d| {
+                        // In a narrow share this goes before any of the name does.
+                        let running = div().flex_shrink(100.).min_w_0().max_w(px(96.)).truncate().child(running.join(", "));
+                        d.child(running.text_size(px(11.5)).text_color(hue(color)))
+                    }),
+            );
         let weak = cx.entity().downgrade();
         let (more_weak, more_owner, menu_owner) = (weak.clone(), owner.clone(), owner.clone());
         drop_mark(chip, mark(&self.rail_drop, &owner.target()), true)
@@ -4758,7 +4792,7 @@ impl WorkspaceView {
                 Drag::Subtabs { x0: x, w0, most: most.clamp(*SUBTABS_WIDTH.start(), *SUBTABS_WIDTH.end()) }
             }
             "editor-height" => {
-                let used = TITLE_BAR + if self.projects_on_top(cx) { 40. } else { 0. } + 5.;
+                let used = self.title_height(cx) + 5.;
                 let total = (f32::from(window.viewport_size().height) - used).max(200.);
                 Drag::EditorHeight { y0: f32::from(e.position.y), f0: l.editor_height, total, down: grows }
             }
@@ -4811,20 +4845,20 @@ impl Render for WorkspaceView {
         let editor = self.pane.editor.clone();
         let has_editor = !editor.read(cx).is_empty();
         let titlebar = self.render_titlebar(window, cx);
-        // The projects: a list on the left (perhaps collapsed to squares) or a bar along the top.
+        // The projects: a list on the left (perhaps collapsed to squares), or on top, drawn with the title bar.
         let top = self.projects_on_top(cx);
         let collapsed = self.ws.layout.rail_collapsed;
-        let (rail, project_bar) = match (top, collapsed) {
-            (true, _) => (None, Some(self.render_project_bar(cx))),
-            (false, true) => (Some(self.render_rail_collapsed(cx)), None),
-            (false, false) => (Some(self.render_rail(cx)), None),
+        let rail = match (top, collapsed) {
+            (true, _) => None,
+            (false, true) => Some(self.render_rail_collapsed(cx)),
+            (false, false) => Some(self.render_rail(cx)),
         };
         // In the corner, one above the other.
         let (update, notice) = (self.render_update(cx), self.render_notice(cx));
         let corner = (update.is_some() || notice.is_some())
             .then(|| div().absolute().bottom(px(16.)).right(px(16.)).flex().flex_col().items_end().gap(px(10.)).children(update).children(notice));
         // Under the title bar, and cut off at the window's edge while it slides in.
-        let remote = self.remote.as_ref().map(|(panel, _)| div().absolute().top(px(TITLE_BAR)).bottom_0().right_0().child(panel.clone()));
+        let remote = self.remote.as_ref().map(|(panel, _)| div().absolute().top(px(self.title_height(cx))).bottom_0().right_0().child(panel.clone()));
         let page = self.settings_page.clone().filter(|_| self.settings_open);
         // A mouse button pressed for a new binding doesn't run the one it has.
         let choosing = page.as_ref().is_some_and(|p| p.read(cx).is_choosing(cx));
@@ -4931,7 +4965,7 @@ impl Render for WorkspaceView {
             .child(titlebar)
             .when_some(page, |d, page| d.child(div().flex_1().min_h_0().child(page)))
             .when(!self.settings_open, |d| {
-                d.children(project_bar).child(
+                d.child(
                     div()
                         .flex()
                         .flex_1()
@@ -5067,6 +5101,26 @@ fn drop_mark<E: ParentElement + Styled>(el: E, side: Option<Side>, across: bool)
         Some(Side::Into) => el.bg(theme::ca(theme::AMBER, 0.16)),
         None => el,
     }
+}
+
+/// A project or a task in the row along the top: an equal share of its width, whatever its name.
+fn share(el: Stateful<Div>, active: bool) -> Stateful<Div> {
+    el.relative()
+        .flex()
+        .flex_1()
+        .min_w(px(LEAST_SHARE))
+        .items_center()
+        .h(px(28.))
+        .pl(px(10.))
+        .pr(px(3.))
+        .rounded(px(7.))
+        .when(active, |d| d.bg(c(theme::RAISED)).child(div().absolute().left(px(10.)).right(px(10.)).bottom_0().h(px(2.)).rounded(px(1.)).bg(c(theme::AMBER))))
+        .when(!active, |d| d.hover(|s| s.bg(c(theme::HOVER))))
+}
+
+/// What a share of the row along the top says, in its middle; its menu's button is at its end.
+fn share_middle() -> Div {
+    div().flex().flex_1().min_w_0().items_center().justify_center().gap(px(7.))
 }
 
 fn swatch(name: Option<&str>) -> Div {

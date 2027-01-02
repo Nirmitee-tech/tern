@@ -1,7 +1,7 @@
 // Checks collapsing the project list on the left to a strip of squares, through the control socket (TERN_TEST=1)
 // with real clicks: ⌃⌘S collapses it, each project gets a square, a click on a square shows that project, ⌘1…⌘9
 // follow the same order, the terminal takes the room the list left, the same keys expand it again, and a collapsed
-// list stays collapsed after a restart. Also the projects on top: a row under the title bar that a click switches,
+// list stays collapsed after a restart. Also the projects on top: the window's first row, which a click switches,
 // the terminal taking the whole width, and nothing for ⌃⌘S to collapse.
 // Build first: cargo build --features test-support   Usage: node tests/sidebar.mjs [binary]
 // Screenshots go to $TERN_SHOTS (default /tmp).
@@ -101,13 +101,13 @@ try {
   s = await waitFor((s) => active(s) === 't1');
   check(active(s) === 't1', `⌘1 picks the first square (${active(s)})`);
 
-  // The projects on top: a row under the title bar, no list on the left, so the terminal takes the whole width;
+  // The projects on top: the window's first row, no list on the left, so the terminal takes the whole width;
   // a click on a project shows it, and ⌃⌘S has nothing to collapse.
   await send({ cmd: 'settings', op: 'projects', value: 'top' });
   s = await waitFor((s) => s.projectsOnTop && s.rail.length === 3 && s.rail.every((r) => r.w > 60));
   const row = s.rail.every((r, i) => Math.abs(r.y - s.rail[0].y) < 1 && (i === 0 || r.x > s.rail[i - 1].x));
-  check(squares(s) === 'project:notes project:blog project:demo-api' && row && s.rail[0].y < 90,
-    `on top, the projects are a row under the title bar (${squares(s)} at ${s.rail.map((r) => `${Math.round(r.x)},${Math.round(r.y)}`).join(' ')})`);
+  check(squares(s) === 'project:notes project:blog project:demo-api' && row && s.rail[0].y < 40,
+    `on top, the projects are the window's first row (${squares(s)} at ${s.rail.map((r) => `${Math.round(r.x)},${Math.round(r.y)}`).join(' ')})`);
   check(s.tabRects.length > 0 && s.tabRects[0].y > s.rail[0].y, 'with the tabs under them');
   s = await waitFor((s) => left(s) < 40, 4000);
   check(left(s) < 40, `the terminal takes the whole width (text starts at x=${Math.round(left(s))})`);

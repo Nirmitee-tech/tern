@@ -153,6 +153,13 @@ try {
   await click({ x: 1040, y: 241 });
   s = await state();
   check(s.opened.at(-1)?.url === 'https://brew.sh', `Open brew.sh opens it (${JSON.stringify(s.opened)})`);
+  // With the projects on top there is a row more above it: the panel starts under both.
+  await send({ cmd: 'settings', op: 'projects', value: 'top' });
+  await shot('remote-1-projects-on-top.png');
+  await click({ x: 1040, y: 281 });
+  s = await state();
+  check(s.opened.filter((o) => o.url === 'https://brew.sh').length === 2, `with the projects on top the panel is a row lower (${JSON.stringify(s.opened)})`);
+  await send({ cmd: 'settings', op: 'projects', value: 'left' });
   script(path.join(tools, 'brew'), brewScript);
   await click({ x: 1162, y: 241 });
   s = await waitFor((t) => t.phase === 'missing');
