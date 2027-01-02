@@ -95,6 +95,7 @@ checksums, and `--universal` to build one app for Apple silicon and Intel Macs, 
 | `src/chat/view/picker.rs` | Those menus: the list above the field when it begins with `/`, and the model button |
 | `src/chat/mod.rs`, `src/chat/rows.rs`, `src/chat/view.rs` | Reading it in a process of its own (`tern --read-chat`), what is said and done as rows with the files changed, and drawing them with the field to write in |
 | `src/explorer.rs`, `src/search.rs` | The file tree, search, new files and folders |
+| `src/fileicons.rs`, `assets/file-icons/` | The icon for a folder or a type of file, from its name; the icons, from Material Icon Theme |
 | `src/gitpanel.rs`, `src/branches.rs`, `src/git.rs` | Git changes (stage, revert, commit, push), history graph, branch switcher, and running git |
 | `src/trust.rs` | Whether git may run in a folder: the programs its own git settings name, and those the user agreed to (`trusted.json`) |
 | `src/repos.rs` | The Git panel of a workspace: one block per repository, or a project's one panel |

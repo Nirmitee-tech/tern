@@ -140,6 +140,8 @@ their history. How both comparisons were measured, and how to run them yourself,
 ### Files
 
 - **Project tree** (⌘B) for the active terminal's project. Hover a folder for a button that opens a terminal there.
+- **Icons** for folders and for each type of file, by its extension or its name (`package.json`, `Dockerfile`), in the
+  tree, in search results and in ⌘P.
 - **Search** across file names and the text inside files. It skips what git ignores, binary files and files over
   1 MB, and searched a folder of 21,000 files in under a second in testing.
 - **New file and new folder**, from the panel header or by right-clicking a folder. The header's buttons create in
@@ -549,4 +551,6 @@ with an AI agent? [AGENTS.md](AGENTS.md) gives it the same rules.
 [MIT](LICENSE). Tern is built on [GPUI](https://github.com/zed-industries/zed) and
 [GPUI Kit](https://github.com/longbridge/gpui-kit) (Apache-2.0), [alacritty_terminal](https://github.com/alacritty/alacritty)
 (Apache-2.0), the [ignore](https://github.com/BurntSushi/ripgrep/tree/master/crates/ignore) and memchr crates
-(MIT or Unlicense) and [Lucide](https://lucide.dev) icons (ISC).
+(MIT or Unlicense), [Lucide](https://lucide.dev) icons (ISC) and, for file types,
+[Material Icon Theme](https://github.com/material-extensions/vscode-material-icon-theme) icons
+([MIT](assets/file-icons/LICENSE)).

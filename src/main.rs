@@ -16,6 +16,7 @@ mod control;
 mod definition;
 mod editor;
 mod explorer;
+mod fileicons;
 mod format;
 mod git;
 mod gitpanel;
