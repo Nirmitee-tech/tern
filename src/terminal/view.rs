@@ -49,6 +49,8 @@ const PATIENCE: Duration = Duration::from_secs(10);
 const AGENT_STARTS: Duration = Duration::from_secs(8);
 /// Between a message typed for an agent and the Return that sends it: together they would be taken for a paste.
 const BEFORE_RETURN: Duration = Duration::from_millis(150);
+/// How many keys that delete an agent takes at once. Claude Code ignores 64, as it would a paste with nothing in it.
+const KEYS_AT_ONCE: usize = 32;
 /// Why a message isn't sent while an agent asks something.
 pub fn asking(agent: Agent) -> String {
     format!("{} is asking something. Answer that first.", agent.name())
@@ -671,9 +673,9 @@ impl TerminalView {
         Seen { pids: self.agent_pids(), screen: screen.unwrap_or_default() }
     }
 
-    /// What is written in the agent's own prompt. None when the prompt isn't on its screen.
-    pub fn agent_prompt(&self) -> Option<String> {
-        self.agent_screen()?.1.map(|prompt| prompt.text)
+    /// The agent's own prompt, and what is written in it. None when it isn't on its screen.
+    fn agent_prompt(&self) -> Option<prompt::Prompt> {
+        self.agent_screen()?.1
     }
 
     /// What the agent has drawn, wherever the terminal is scrolled to, and where its prompt is in that.
@@ -687,7 +689,13 @@ impl TerminalView {
                 if !cell.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
                     line.all.push(cell.c);
                     // A cursor the agent draws itself stands on the first letter of a hint.
-                    line.written.push(if cell.flags.intersects(Flags::DIM | Flags::INVERSE) { ' ' } else { cell.c });
+                    let hint = cell.flags.intersects(Flags::DIM | Flags::INVERSE);
+                    line.written.push(if hint { ' ' } else { cell.c });
+                    // Accents and parts of an emoji, which take no room of their own.
+                    for extra in cell.zerowidth().into_iter().flatten() {
+                        line.all.push(*extra);
+                        line.written.extend((!hint).then_some(*extra));
+                    }
                 }
             }
             line
@@ -725,13 +733,16 @@ impl TerminalView {
             return Err("The last message is still being sent.".into());
         }
         self.can_say()?;
-        let there = self.agent_prompt().ok_or_else(|| format!("{}'s prompt isn't on its screen. Go on in the terminal.", self.agent_name()))?;
         // Pictures pasted for this message are there already. One the chat sent, which the agent gave back when it was
         // stopped, is in the way.
-        let given_back = !there.is_empty() && self.said.as_ref().is_some_and(|said| prompt::same(said, &there));
-        if !given_back && !transcript::without_marks(&there).trim().is_empty() {
-            return Err(format!("Something is written in {}'s own prompt. Send or delete it there first.", self.agent_name()));
-        }
+        let given_back = self.holds_message();
+        let there = match self.agent_prompt() {
+            Some(prompt) if !prompt.cut && (given_back || transcript::without_marks(&prompt.text).trim().is_empty()) => prompt.text,
+            // Only the end of it shows.
+            _ if given_back => self.said.clone().unwrap_or_default(),
+            Some(_) => return Err(format!("Something is written in {}'s own prompt. Send or delete it there first.", self.agent_name())),
+            None => return Err(format!("{}'s prompt isn't on its screen. Go on in the terminal.", self.agent_name())),
+        };
         let mut takes_pastes = false;
         if let Some(s) = &self.session {
             let mut term = s.term.lock();
@@ -742,6 +753,7 @@ impl TerminalView {
         // A command is one when it is typed.
         let pasted = self.agent == Some(Agent::Codex) && takes_pastes && !text.starts_with(['/', '!']);
         let typed = if pasted { keys::pasted_message(text) } else { keys::typed_bytes(text) };
+        let text = text.to_string();
         self.saying = Some(cx.spawn(async move |this, cx| {
             let mut there = there;
             let mut outcome = Ok(());
@@ -750,13 +762,19 @@ impl TerminalView {
                 let lines = 2 * there.lines().count() + 1;
                 // The mark of a command to the shell takes one more key.
                 let keys = [b"\x15".repeat(lines), if there.starts_with('!') { b"\x7f".to_vec() } else { vec![] }].concat();
-                let _ = this.update(cx, |this, _| this.write(keys));
-                outcome = Self::prompt_is(&this, |now| now.is_empty(), cx).await;
+                for (n, some) in keys.chunks(KEYS_AT_ONCE).enumerate() {
+                    if n > 0 {
+                        cx.background_executor().timer(BEFORE_RETURN).await;
+                    }
+                    let _ = this.update(cx, |this, _| this.write(some.to_vec()));
+                }
+                let empty = |this: &Self| this.agent_prompt().is_some_and(|now| !now.cut && now.text.is_empty());
+                outcome = Self::until_prompt(&this, empty, cx).await;
                 there.clear();
             }
             if outcome.is_ok() && !typed.is_empty() {
                 let _ = this.update(cx, |this, _| this.write(typed));
-                outcome = Self::prompt_is(&this, |now| now != there, cx).await;
+                outcome = Self::until_prompt(&this, |this| this.shows_typed(&there, &text), cx).await;
             }
             let _ = this.update(cx, |this, cx| {
                 this.saying = None;
@@ -774,17 +792,25 @@ impl TerminalView {
 
     /// Wait for the agent to have drawn its prompt as it should be after what was typed. That it isn't means something
     /// else took it.
-    async fn prompt_is(this: &WeakEntity<Self>, wanted: impl Fn(&str) -> bool, cx: &mut AsyncApp) -> Result<(), String> {
+    async fn until_prompt(this: &WeakEntity<Self>, wanted: impl Fn(&Self) -> bool, cx: &mut AsyncApp) -> Result<(), String> {
         let name = this.read_with(cx, |this, _| this.agent_name()).unwrap_or("The agent");
         let not_taken = || format!("{name} didn't take this message. Look at its terminal, then send it again.");
         for _ in 0..TAKES {
             cx.background_executor().timer(BEFORE_RETURN).await;
-            let now = this.update(cx, |this, _| this.can_say().map(|()| this.agent_prompt())).map_err(|_| not_taken())??;
-            if now.is_some_and(|now| wanted(&now)) {
+            if this.update(cx, |this, _| this.can_say().map(|()| wanted(this))).map_err(|_| not_taken())?? {
                 return Ok(());
             }
         }
         Err(not_taken())
+    }
+
+    /// Whether the agent's prompt shows what was typed in it after what was `there`.
+    fn shows_typed(&self, there: &str, text: &str) -> bool {
+        match self.agent_screen() {
+            Some((_, Some(now))) if !now.cut => now.text != there,
+            Some((screen, now)) => self.agent.is_some_and(|agent| prompt::holds(agent, &screen, now.as_ref(), &format!("{there}{text}"))),
+            None => false,
+        }
     }
 
     pub fn is_saying(&self) -> bool {
@@ -793,7 +819,8 @@ impl TerminalView {
 
     /// Whether the last message the chat sent is in the agent's prompt, unsent or given back.
     pub fn holds_message(&self) -> bool {
-        self.said.as_ref().zip(self.agent_prompt()).is_some_and(|(said, there)| !there.is_empty() && prompt::same(said, &there))
+        let (Some(agent), Some(said), Some((screen, now))) = (self.agent, &self.said, self.agent_screen()) else { return false };
+        prompt::holds(agent, &screen, now.as_ref(), said)
     }
 
     /// Have the agent take the picture on the clipboard, for the next message.
