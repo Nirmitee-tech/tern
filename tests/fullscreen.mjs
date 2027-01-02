@@ -1,7 +1,7 @@
 // Checks the title bar in full screen, through the control socket (TERN_TEST=1) with real clicks: in a window the
 // title bar keeps room on its left for the close, minimize and zoom buttons, and the sidebar button sits after it;
 // in full screen macOS hides those buttons, so the sidebar button moves to the left edge, over the project list;
-// back in a window it moves back.
+// back in a window it moves back. With the projects on top it is their row that keeps the room, and takes it back.
 // Build first: cargo build --features test-support   Usage: node tests/fullscreen.mjs [binary]
 // Screenshots go to $TERN_SHOTS (default /tmp).
 import { spawn } from 'node:child_process';
@@ -92,11 +92,20 @@ try {
   await sleep(1500);
   await shot('fullscreen-2-full.png');
   check(await buttonAt(FULL), `in full screen the sidebar button is at x=${FULL.x}, at the left edge`);
+  await send({ cmd: 'settings', op: 'projects', value: 'top' });
+  await shot('fullscreen-2-full-top.png');
+  s = await waitFor((s) => s.projectsOnTop && s.rail[0]?.y < 40);
+  check(s.rail[0].y < 40 && s.rail[0].x < 20, `in full screen the projects on top start at the left edge (x=${Math.round(s.rail[0].x)})`);
 
   await fullScreen();
   s = await waitFor((s) => !s.fullScreen, 8000);
   check(!s.fullScreen, 'the window leaves full screen');
   await sleep(1500);
+  await shot('fullscreen-3-window-top.png');
+  s = await state();
+  check(s.rail[0].x >= 80, `back in a window the projects on top keep room for its buttons (x=${Math.round(s.rail[0].x)})`);
+  await send({ cmd: 'settings', op: 'projects', value: 'left' });
+  await waitFor((s) => !s.projectsOnTop);
   await shot('fullscreen-3-window-again.png');
   check(await buttonAt(WINDOWED), `back in a window the sidebar button is at x=${WINDOWED.x} again`);
   check(!(await buttonAt(FULL)), `back in a window nothing is at x=${FULL.x}`);

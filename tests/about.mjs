@@ -109,7 +109,7 @@ try {
   await send({ cmd: 'settings', op: 'projects', value: 'top' });
   await waitFor((s) => s.workspaces[0].projectsOnTop);
   await shot('about-3-top.png');
-  await showsSettings(SETTINGS.top, 'and at the end of the bar on top');
+  await showsSettings(SETTINGS.top, 'and at the end of the title bar with the projects on top');
   await send({ cmd: 'settings', op: 'projects', value: 'left' });
 
   await send({ cmd: 'key', key: 'p', mods: 'cmd-shift' });

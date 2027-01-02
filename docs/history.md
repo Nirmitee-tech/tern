@@ -507,6 +507,24 @@ Scope rule: few features. A new feature has to serve one of the four above.
     idle 80–97 MB before and 80 MB after, every project open 99–103 MB and 103–104 MB, settled 105–115 MB and 115 MB;
     CPU at most 0.3% idle or settled, four hidden projects printing 0.6–0.9% and 0.6%; the burst 0.94 s of CPU before
     (one run read 0.03 s, which can't be right) and 0.94–0.95 s after. The release binary is the same size.
+49. **Projects on top are the window's first row** (2027-01-02, issue #129). Reported: with the projects on top (item 29)
+    the workspace's name and the project's buttons came first and the projects under them, so it was hard to see what
+    belonged to what. Asked for: the projects above everything, the name hidden, and the width shared equally, half
+    each for two. The title bar is now the second row, and the buttons the projects' bar had at its end (new project,
+    Focus Mode, Settings) are at the title bar's, past the part a long branch name can push out of a narrow window.
+    The rows are as high as before, so nothing under them moved. A section's name keeps its own width. A project is
+    never narrower than 160 points: past that the row scrolls, as before.
+    What the name's menu holds is in the **File** menu; the name's field shows while it is renamed. The projects stay
+    over the Settings page, since the window's close, minimize and zoom buttons are in their row, and a click on one
+    leaves it.
+    They are beside a small title bar that covers the room round those buttons, not in one: gpui-component's
+    `TitleBar` moves the window on the first pixel of a press and zooms it on a second click anywhere in it, where a
+    project is dragged and renamed. The window is moved by that room and by the empty part of the second row.
+    `tests/bench-projects.mjs` on an M4 Pro, `main` and this change alternating, two runs each with the projects on top
+    and three on the left. On top: idle 81 MB in all; every project open 83–104 MB before and 105 MB after; settled
+    98–118 MB and 119–123 MB. On the left: idle 80 MB and 80–81 MB; every project open 103–105 MB and 103–110 MB;
+    settled 115–120 MB and 115–123 MB. CPU at most 0.3% idle or settled and 0.4–0.7% with four hidden projects printing;
+    the burst 0.51–0.97 s of CPU before and 0.42–1.02 s after. Release binary 17 KB larger.
 
 ## Decisions and why
 

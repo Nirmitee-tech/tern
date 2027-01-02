@@ -77,7 +77,7 @@ checksums, and `--universal` to build one app for Apple silicon and Intel Macs, 
 | --- | --- |
 | `src/main.rs`, `src/app.rs`, `src/actions.rs` | Start-up, windows and menus |
 | `src/bindings.rs`, `src/bindings_page.rs` | Every command with its keys and mouse buttons, and the part of the Settings page that changes them |
-| `src/workspace.rs` | A window: the projects (a list on the left or a bar on top) and their tabs, sections, dragging, panels, editor area, saving |
+| `src/workspace.rs` | A window: the projects (a list on the left or the window's first row) and their tabs, sections, dragging, panels, editor area, saving |
 | `src/workspace/focus.rs` | Focus Mode: tasks in place of the projects, the card that adds one, switching between them |
 | `src/splits.rs`, `src/workspace/panes.rs` | Tabs that hold several terminals: which ones, their sizes and names, moving between them, and drawing them with the list on the right |
 | `src/arrange.rs` | The order of terminals: keeping sections and projects together, moving dragged ones |
@@ -147,6 +147,7 @@ node tests/settings.mjs                      # tinted rows, what the list shows,
 node tests/bindings.mjs                      # Settings → Input bindings: choosing keys and mouse buttons, taken ones, parts of the window, a restart
 node tests/complete.mjs                      # Tab reaching the shell, path suggestions after cd, cat, ls, Enter typing one or running the command
 node tests/projects.mjs                      # the tabs layout: projects, tabs, ⌘T, ⌘1…⌘9, a new project, ⇧⌘N, each project's own files and panels
+node tests/projects-on-top.mjs               # the projects as the window's first row: equal shares, sections, more than fit, a narrow window, the title bar under them
 node tests/drag.mjs                          # dragging projects, sections and tabs, and terminals into groups, with real drags
 node tests/workspaces.mjs                    # a VS Code workspace file: opening it, its folders in Files and Git, following it, closing it, from the Dock icon
 node tests/workspace-sections.mjs            # workspaces in sections: dragged in, around and out, on the left and on top, their menu, folding, a restart
